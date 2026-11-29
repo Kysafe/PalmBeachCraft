@@ -189,6 +189,8 @@ pub struct ChunkRenderAssets {
     pub material: Handle<shader_pack::VoxelMaterial>,
     pub water_material: Handle<shader_pack::VoxelMaterial>,
     pub tile_size: u32,
+    pub texture_layout: Arc<world::BlockTextureLayout>,
+    pub texture_layout_revision: u64,
     pub crack_materials: Vec<Handle<StandardMaterial>>,
 }
 
@@ -209,6 +211,7 @@ pub struct ChunkEntityMap {
     pub cached_spiral: Vec<(i32, i32)>,
     pub all_loaded_at: Option<(i32, i32, i32)>,
     pub last_world_id: Option<String>,
+    pub last_texture_layout_revision: Option<u64>,
 }
 
 impl ChunkEntityMap {
@@ -229,6 +232,7 @@ impl ChunkEntityMap {
         self.last_evict_radius = 0;
         self.all_loaded_at = None;
         self.last_world_id = None;
+        self.last_texture_layout_revision = None;
     }
 }
 
@@ -238,6 +242,7 @@ enum ChunkJob {
         cz: i32,
         seed: u64,
         tile_size: u32,
+        texture_layout: Arc<world::BlockTextureLayout>,
         world_id: Option<String>,
         generation: u64,
     },
@@ -245,6 +250,7 @@ enum ChunkJob {
         cx: i32,
         cz: i32,
         tile_size: u32,
+        texture_layout: Arc<world::BlockTextureLayout>,
         generation: u64,
         revision: u64,
         center: ChunkData,
@@ -335,6 +341,7 @@ impl ChunkStreamer {
                         cz,
                         seed,
                         tile_size,
+                        texture_layout,
                         world_id,
                         generation,
                     } => {
@@ -345,7 +352,12 @@ impl ChunkStreamer {
                             cx,
                             cz,
                         );
-                        let mesh = world::build_chunk_mesh(&data, &generator, tile_size);
+                        let mesh = world::build_chunk_mesh(
+                            &data,
+                            &generator,
+                            tile_size,
+                            texture_layout.as_ref(),
+                        );
                         ChunkResult::Generated {
                             cx,
                             cz,
@@ -358,13 +370,18 @@ impl ChunkStreamer {
                         cx,
                         cz,
                         tile_size,
+                        texture_layout,
                         generation,
                         revision,
                         center,
                         borders,
                     } => {
-                        let mesh =
-                            world::build_chunk_mesh_with_borders(&center, &borders, tile_size);
+                        let mesh = world::build_chunk_mesh_with_borders(
+                            &center,
+                            &borders,
+                            tile_size,
+                            texture_layout.as_ref(),
+                        );
                         ChunkResult::Rebuilt {
                             cx,
                             cz,
@@ -772,9 +789,11 @@ fn setup(
 
     let atlas = pack.build_block_atlas();
     let atlas_cell = atlas.tile_size;
+    let texture_layout = Arc::new(atlas.texture_layout);
     let texture_handle = images.add(atlas.image);
     let normal_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
+    let animation_handle = images.add(atlas.animation_image);
 
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
     let material = materials.add(shader_pack::VoxelMaterial {
@@ -807,6 +826,7 @@ fn setup(
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
+            animation_metadata_atlas: Some(animation_handle.clone()),
         },
     });
 
@@ -840,6 +860,7 @@ fn setup(
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
+            animation_metadata_atlas: Some(animation_handle),
         },
     });
 
@@ -847,6 +868,8 @@ fn setup(
         material: material.clone(),
         water_material: water_material.clone(),
         tile_size: atlas_cell,
+        texture_layout: Arc::clone(&texture_layout),
+        texture_layout_revision: 0,
         crack_materials: crack_materials.clone(),
     });
 
@@ -883,6 +906,7 @@ fn setup(
         &material,
         &water_material,
         atlas_cell,
+        texture_layout.as_ref(),
     );
 }
 
@@ -1068,6 +1092,7 @@ pub fn enter_main_menu_microscene(
         &render_assets.material,
         &render_assets.water_material,
         render_assets.tile_size,
+        render_assets.texture_layout.as_ref(),
     );
 
     day_time.0 = 1080.0;
@@ -1106,15 +1131,19 @@ pub fn reload_resource_pack_assets(
 
     let atlas = pack.build_block_atlas();
     render_assets.tile_size = atlas.tile_size;
+    render_assets.texture_layout = Arc::new(atlas.texture_layout);
+    render_assets.texture_layout_revision = render_assets.texture_layout_revision.wrapping_add(1);
     let tex_handle = images.add(atlas.image);
     let norm_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
+    let animation_handle = images.add(atlas.animation_image);
 
     for handle in [&render_assets.material, &render_assets.water_material] {
         if let Some(mut mat) = materials.get_mut(handle) {
             mat.base.base_color_texture = Some(tex_handle.clone());
             mat.extension.normal_height_atlas = Some(norm_handle.clone());
             mat.extension.orm_atlas = Some(orm_handle.clone());
+            mat.extension.animation_metadata_atlas = Some(animation_handle.clone());
         }
     }
 
@@ -1173,9 +1202,10 @@ fn spawn_loaded_chunk_meshes(
     material: &Handle<shader_pack::VoxelMaterial>,
     water_material: &Handle<shader_pack::VoxelMaterial>,
     tile_size: u32,
+    texture_layout: &world::BlockTextureLayout,
 ) {
     for (&(cx, cz), data) in &world.loaded {
-        let built = world::build_chunk_mesh(data, world, tile_size);
+        let built = world::build_chunk_mesh(data, world, tile_size, texture_layout);
         if !built.opaque.is_empty() {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
             let entity = commands
@@ -1261,6 +1291,7 @@ pub fn enter_world(
         &render_assets.material,
         &render_assets.water_material,
         render_assets.tile_size,
+        render_assets.texture_layout.as_ref(),
     );
 
     let is_debug_showcase = meta.seed == world::DEBUG_SHOWCASE_SEED;
@@ -1424,16 +1455,16 @@ fn update_shader_uniforms(
     let enabled = u32::from(shader_state.enabled);
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
 
-    if shader_state.enabled
+    let update_settings = shader_state.enabled
         || shader_state.is_changed()
         || settings.is_changed()
-        || (sun_factor - *last_sun).abs() >= 0.002
-    {
-        *last_sun = sun_factor;
-        let elapsed = time.elapsed_secs();
-        for handle in [&render_assets.material, &render_assets.water_material] {
-            if let Some(mut mat) = materials.get_mut(handle) {
-                mat.extension.settings.time = elapsed;
+        || (sun_factor - *last_sun).abs() >= 0.002;
+    let elapsed = time.elapsed_secs();
+    for handle in [&render_assets.material, &render_assets.water_material] {
+        if let Some(mut mat) = materials.get_mut(handle) {
+            // Texture animation is independent of the optional lighting/color shader effects.
+            mat.extension.settings.time = elapsed;
+            if update_settings {
                 mat.extension.settings.enabled = enabled;
                 mat.extension.settings.sun_factor = sun_factor;
                 mat.extension.settings.water_wave_strength = wave;
@@ -1446,6 +1477,9 @@ fn update_shader_uniforms(
                 mat.extension.settings.ambient_light = ambient_light;
             }
         }
+    }
+    if update_settings {
+        *last_sun = sun_factor;
     }
 
     if shader_state.is_changed() || settings.is_changed() {
@@ -1768,8 +1802,9 @@ fn stream_chunks(
     let retain_sq = retain_radius * retain_radius;
     let shadow_radius_sq = 7 * 7;
     let active_world_id = session.active_world.as_ref().map(|w| w.id.clone());
+    let world_changed = entity_map.last_world_id != active_world_id;
 
-    if entity_map.last_world_id != active_world_id || entity_map.opaque.is_empty() {
+    if world_changed || entity_map.opaque.is_empty() {
         entity_map.opaque.clear();
         entity_map.water.clear();
         entity_map.rebuild_queue.clear();
@@ -1788,6 +1823,20 @@ fn stream_chunks(
             entity_map.water.insert((water.cx, water.cz), entity);
         }
     }
+
+    let texture_layout_changed = !world_changed
+        && entity_map
+            .last_texture_layout_revision
+            .is_some_and(|revision| revision != render_assets.texture_layout_revision);
+    if texture_layout_changed {
+        // In-flight workers captured the old slot layout. Invalidate their results
+        // before queuing chunk remeshes, so no stale-UV mesh can spawn after reload.
+        streamer.reset();
+        for key in world.0.loaded.keys().copied().collect::<Vec<_>>() {
+            entity_map.queue_rebuild(key);
+        }
+    }
+    entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
 
     if entity_map.last_shadow_chunk != Some((player_cx, player_cz)) {
         entity_map.last_shadow_chunk = Some((player_cx, player_cz));
@@ -2036,6 +2085,7 @@ fn stream_chunks(
             cx: key.0,
             cz: key.1,
             tile_size: render_assets.tile_size,
+            texture_layout: Arc::clone(&render_assets.texture_layout),
             generation: streamer.generation,
             revision,
             center: data.clone(),
@@ -2174,6 +2224,7 @@ fn stream_chunks(
                 cz,
                 seed: world.0.seed,
                 tile_size: render_assets.tile_size,
+                texture_layout: Arc::clone(&render_assets.texture_layout),
                 world_id: active_world_id.clone(),
                 generation: streamer.generation,
             };

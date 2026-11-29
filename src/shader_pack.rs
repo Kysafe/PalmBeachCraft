@@ -256,6 +256,8 @@ pub struct VoxelShaderExtension {
     #[texture(103)]
     #[sampler(104)]
     pub orm_atlas: Option<Handle<Image>>,
+    #[texture(105)]
+    pub animation_metadata_atlas: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for VoxelShaderExtension {
