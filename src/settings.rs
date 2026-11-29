@@ -110,7 +110,204 @@ impl FsrMode {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MotionBlurMode {
+    #[default]
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl MotionBlurMode {
+    pub const ALL: &'static [Self] = &[Self::Off, Self::Low, Self::Medium, Self::High];
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "medium" | "med" => Self::Medium,
+            "high" => Self::High,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+
+    pub fn shutter_angle(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Low => 0.25,
+            Self::Medium => 0.45,
+            Self::High => 0.70,
+        }
+    }
+
+    pub fn samples(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        let len = Self::ALL.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        Self::ALL[next]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GraphicsApi {
+    #[default]
+    Vulkan,
+    Dx12,
+    OpenGl,
+    Auto,
+}
+
+impl GraphicsApi {
+    pub fn available() -> &'static [Self] {
+        #[cfg(target_os = "windows")]
+        {
+            &[Self::Vulkan, Self::Dx12, Self::OpenGl, Self::Auto]
+        }
+        #[cfg(target_os = "linux")]
+        {
+            &[Self::Vulkan, Self::OpenGl, Self::Auto]
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            &[Self::Auto]
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        let parsed = match raw.trim().to_ascii_lowercase().as_str() {
+            "vk" | "vulkan" => Self::Vulkan,
+            "dx12" | "directx12" | "d3d12" => Self::Dx12,
+            "gl" | "opengl" => Self::OpenGl,
+            "auto" | "primary" => Self::Auto,
+            _ => Self::Vulkan,
+        };
+        let avail = Self::available();
+        if avail.contains(&parsed) {
+            parsed
+        } else {
+            avail[0]
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vulkan => "Vulkan",
+            Self::Dx12 => "DX12",
+            Self::OpenGl => "OpenGL",
+            Self::Auto => "Auto",
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let avail = Self::available();
+        let idx = avail.iter().position(|&m| m == self).unwrap_or(0);
+        let len = avail.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        avail[next]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RenderEngineMode {
+    #[default]
+    Raster,
+    Raytracing,
+}
+
+impl RenderEngineMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rt" | "raytracing" | "pathtracing" | "solari" => Self::Raytracing,
+            _ => Self::Raster,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Raster => "Raster",
+            Self::Raytracing => "Raytracing",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Raster => "Raster (Forward+)",
+            Self::Raytracing => "Ray/PathTracing (Solari)",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Raster => Self::Raytracing,
+            Self::Raytracing => Self::Raster,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UiLanguage {
+    #[default]
+    En,
+    Pl,
+}
+
+impl UiLanguage {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pl" | "polish" | "polski" => Self::Pl,
+            _ => Self::En,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Pl => "pl",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::En => "English",
+            Self::Pl => "Polski",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::En => Self::Pl,
+            Self::Pl => Self::En,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
     pub render_distance: u8,
@@ -136,8 +333,16 @@ pub struct GameSettings {
     pub window_width: u32,
     pub window_height: u32,
     pub fullscreen: bool,
-    /// Temporal super-resolution upscaling preset ("Off", "UltraQuality", "Quality", "Balanced", "Performance").
+    /// Spatial EASU+RCAS upscaling preset ("Off", "UltraQuality", "Quality", "Balanced", "Performance").
     pub fsr_mode: String,
+    /// Per-pixel camera motion blur preset ("Off", "Low", "Medium", "High").
+    pub motion_blur: String,
+    /// Graphics backend preference ("Vulkan", "DX12", "OpenGL", "Auto"); applied on restart.
+    pub graphics_api: String,
+    /// Render engine ("Raster" or "Raytracing"); Solari RT/PT requires restart & `solari` feature.
+    pub render_engine: String,
+    /// UI language ("en" or "pl").
+    pub language: String,
 }
 
 impl Default for GameSettings {
@@ -165,6 +370,10 @@ impl Default for GameSettings {
             window_height: 720,
             fullscreen: false,
             fsr_mode: "Off".into(),
+            motion_blur: "Off".into(),
+            graphics_api: GraphicsApi::available()[0].as_str().into(),
+            render_engine: "Raster".into(),
+            language: "en".into(),
         }
     }
 }
@@ -201,6 +410,10 @@ impl GameSettings {
             FrameLimit::Unlimited => "Unlimited".into(),
         };
         settings.fsr_mode = FsrMode::parse(&settings.fsr_mode).as_str().into();
+        settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
+        settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
+        settings.render_engine = RenderEngineMode::parse(&settings.render_engine).as_str().into();
+        settings.language = UiLanguage::parse(&settings.language).as_str().into();
         settings
     }
 
@@ -284,6 +497,38 @@ impl GameSettings {
     pub fn step_fsr_mode(&mut self, forward: bool) {
         self.fsr_mode = self.fsr_mode_enum().step(forward).as_str().into();
     }
+
+    pub fn motion_blur_mode(&self) -> MotionBlurMode {
+        MotionBlurMode::parse(&self.motion_blur)
+    }
+
+    pub fn step_motion_blur(&mut self, forward: bool) {
+        self.motion_blur = self.motion_blur_mode().step(forward).as_str().into();
+    }
+
+    pub fn graphics_api_enum(&self) -> GraphicsApi {
+        GraphicsApi::parse(&self.graphics_api)
+    }
+
+    pub fn step_graphics_api(&mut self, forward: bool) {
+        self.graphics_api = self.graphics_api_enum().step(forward).as_str().into();
+    }
+
+    pub fn render_engine_mode(&self) -> RenderEngineMode {
+        RenderEngineMode::parse(&self.render_engine)
+    }
+
+    pub fn toggle_render_engine(&mut self) {
+        self.render_engine = self.render_engine_mode().toggle().as_str().into();
+    }
+
+    pub fn ui_language(&self) -> UiLanguage {
+        UiLanguage::parse(&self.language)
+    }
+
+    pub fn toggle_language(&mut self) {
+        self.language = self.ui_language().toggle().as_str().into();
+    }
 }
 
 #[cfg(test)]
@@ -311,5 +556,19 @@ mod tests {
         s.step_fsr_mode(true);
         assert_eq!(s.fsr_mode_enum(), FsrMode::UltraQuality);
         assert!((s.fsr_mode_enum().scale() - 0.77).abs() < 1e-6);
+    }
+
+    #[test]
+    fn motion_blur_engine_api_and_language_cycle() {
+        let mut s = GameSettings::default();
+        assert_eq!(s.motion_blur_mode(), MotionBlurMode::Off);
+        s.step_motion_blur(true);
+        assert_eq!(s.motion_blur_mode(), MotionBlurMode::Low);
+        s.toggle_render_engine();
+        assert_eq!(s.render_engine_mode(), RenderEngineMode::Raytracing);
+        s.toggle_language();
+        assert_eq!(s.ui_language(), UiLanguage::Pl);
+        s.step_graphics_api(true);
+        assert!(!s.graphics_api.is_empty());
     }
 }

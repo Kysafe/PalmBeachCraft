@@ -7,10 +7,9 @@ mod solari;
 use std::sync::atomic::{AtomicBool, Ordering};
 use bevy::{
     anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa},
-    core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
     ecs::system::EntityCommands,
     prelude::*,
-    render::camera::{MipBias, TemporalJitter},
+    render::camera::MipBias,
 };
 use crate::{
     RayTracingConfig,
@@ -165,10 +164,7 @@ fn sync_post_settings(
         } else if fsr.is_some() {
             commands.entity(entity).remove::<(
                 fsr::FsrUpscale,
-                TemporalJitter,
                 MipBias,
-                DepthPrepass,
-                MotionVectorPrepass,
             )>();
         }
     }

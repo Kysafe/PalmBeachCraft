@@ -257,6 +257,14 @@ impl MaterialExtension for VoxelShaderExtension {
     fn fragment_shader() -> ShaderRef {
         "shaders/voxel_shader.wesl".into()
     }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        "shaders/voxel_prepass.wesl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "shaders/voxel_prepass.wesl".into()
+    }
 }
 
 pub fn shader_pack_dir(settings_pack: Option<&str>) -> PathBuf {

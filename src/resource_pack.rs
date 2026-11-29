@@ -39,17 +39,65 @@ pub struct ItemIconAssets {
     pub icons: HashMap<String, Handle<Image>>,
 }
 
+#[derive(Resource, Default, Clone)]
+pub struct HudSpriteAssets {
+    pub heart_empty: Handle<Image>,
+    pub heart_full: Handle<Image>,
+    pub heart_half: Handle<Image>,
+    pub food_empty: Handle<Image>,
+    pub food_full: Handle<Image>,
+    pub food_half: Handle<Image>,
+    pub xp_bg: Handle<Image>,
+    pub xp_fill: Handle<Image>,
+}
+
 #[derive(Resource, Default)]
 pub struct ResourcePack {
     pub root: Option<PathBuf>,
+    pub available_packs: Vec<String>,
+    pub selected_name: Option<String>,
     pub warnings: Vec<String>,
     pub description: String,
 }
 
 impl ResourcePack {
+    pub fn discover_packs(base: &Path) -> Vec<String> {
+        let mut packs = Vec::new();
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                let valid = if path.is_dir() {
+                    path.join("pack.mcmeta").is_file()
+                } else if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+                    Self::zip_read(&path, "pack.mcmeta").is_some()
+                } else {
+                    false
+                };
+                if valid {
+                    packs.push(name);
+                }
+            }
+        }
+        packs.sort();
+        packs
+    }
+
     pub fn load_selected(base: &Path, selected: Option<&str>) -> Self {
-        let mut r = Self::default();
-        let Some(name) = selected else { return r };
+        let mut r = Self {
+            available_packs: Self::discover_packs(base),
+            selected_name: selected.map(ToOwned::to_owned),
+            ..Self::default()
+        };
+        if selected == Some("Built-in") {
+            r.selected_name = Some("Built-in".to_string());
+            return r;
+        }
+        let effective_name = selected
+            .filter(|name| base.join(name).exists())
+            .or_else(|| r.available_packs.first().map(String::as_str));
+        let Some(name) = effective_name else { return r };
+        r.selected_name = Some(name.to_string());
         let path = base.join(name);
         if !path.exists() {
             r.warnings.push(format!(
@@ -530,6 +578,46 @@ impl ResourcePack {
         ItemIconAssets { icons }
     }
 
+    pub fn build_hud_sprites(&self, images: &mut Assets<Image>) -> HudSpriteAssets {
+        let load_exact = |logical: &str| -> Option<RgbaImage> {
+            self.texture(logical).ok().map(|img| img.to_rgba8())
+        };
+
+        let heart_bg = load_exact("gui/sprites/hud/heart/container")
+            .unwrap_or_else(|| fallback_heart_rgba(0));
+        let heart_full_ov = load_exact("gui/sprites/hud/heart/full")
+            .unwrap_or_else(|| fallback_heart_rgba(2));
+        let heart_half_ov = load_exact("gui/sprites/hud/heart/half")
+            .unwrap_or_else(|| fallback_heart_rgba(1));
+        let heart_full = composite_over(&heart_bg, &heart_full_ov);
+        let heart_half = composite_over(&heart_bg, &heart_half_ov);
+
+        let food_bg = load_exact("gui/sprites/hud/food_empty")
+            .unwrap_or_else(|| fallback_food_rgba(0));
+        let food_full_ov = load_exact("gui/sprites/hud/food_full")
+            .unwrap_or_else(|| fallback_food_rgba(2));
+        let food_half_ov = load_exact("gui/sprites/hud/food_half")
+            .unwrap_or_else(|| fallback_food_rgba(1));
+        let food_full = composite_over(&food_bg, &food_full_ov);
+        let food_half = composite_over(&food_bg, &food_half_ov);
+
+        let xp_bg = load_exact("gui/sprites/hud/experience_bar_background")
+            .unwrap_or_else(|| fallback_xp_rgba(false));
+        let xp_fill = load_exact("gui/sprites/hud/experience_bar_progress")
+            .unwrap_or_else(|| fallback_xp_rgba(true));
+
+        HudSpriteAssets {
+            heart_empty: rgba_to_bevy_image(heart_bg, images),
+            heart_full: rgba_to_bevy_image(heart_full, images),
+            heart_half: rgba_to_bevy_image(heart_half, images),
+            food_empty: rgba_to_bevy_image(food_bg, images),
+            food_full: rgba_to_bevy_image(food_full, images),
+            food_half: rgba_to_bevy_image(food_half, images),
+            xp_bg: rgba_to_bevy_image(xp_bg, images),
+            xp_fill: rgba_to_bevy_image(xp_fill, images),
+        }
+    }
+
     pub fn nearest_sampler() -> ImageSamplerDescriptor {
         ImageSamplerDescriptor {
             mag_filter: ImageFilterMode::Nearest,
@@ -841,3 +929,159 @@ fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
     }
     out
 }
+
+fn rgba_to_bevy_image(rgba: RgbaImage, images: &mut Assets<Image>) -> Handle<Image> {
+    let w = rgba.width().max(1);
+    let h = rgba.height().max(1);
+    let mut img = Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba.into_raw(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ResourcePack::nearest_sampler());
+    images.add(img)
+}
+
+fn composite_over(base: &RgbaImage, overlay: &RgbaImage) -> RgbaImage {
+    let w = base.width().max(overlay.width());
+    let h = base.height().max(overlay.height());
+    let mut out = image::imageops::resize(base, w, h, image::imageops::FilterType::Nearest);
+    let over = image::imageops::resize(overlay, w, h, image::imageops::FilterType::Nearest);
+    for y in 0..h {
+        for x in 0..w {
+            let fg = over.get_pixel(x, y);
+            let bg = out.get_pixel(x, y);
+            let fa = fg[3] as f32 / 255.0;
+            let ba = bg[3] as f32 / 255.0;
+            let oa = fa + ba * (1.0 - fa);
+            if oa <= 1e-4 {
+                out.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+            } else {
+                let blend = |fc: u8, bc: u8| -> u8 {
+                    ((fc as f32 * fa + bc as f32 * ba * (1.0 - fa)) / oa).clamp(0.0, 255.0) as u8
+                };
+                out.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([
+                        blend(fg[0], bg[0]),
+                        blend(fg[1], bg[1]),
+                        blend(fg[2], bg[2]),
+                        (oa * 255.0).clamp(0.0, 255.0) as u8,
+                    ]),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn fallback_heart_rgba(fill_mode: u8) -> RgbaImage {
+    const PATTERN: [&str; 9] = [
+        ".OO...OO.",
+        "ORRO.ORRO",
+        "ORRRRRRRO",
+        "ORRRRRRRO",
+        "ORRRRRRRO",
+        ".ORRRRRO.",
+        "..ORRRO..",
+        "...ORO...",
+        "....O....",
+    ];
+    let mut img = RgbaImage::new(36, 36);
+    for (py, row) in PATTERN.iter().enumerate() {
+        for (px, ch) in row.chars().enumerate() {
+            let rgba = match ch {
+                'O' => [20, 12, 16, 255],
+                'R' => {
+                    let filled = fill_mode == 2 || (fill_mode == 1 && px <= 4);
+                    if !filled {
+                        [46, 36, 38, 220]
+                    } else if px == 2 && py == 2 {
+                        [255, 210, 210, 255]
+                    } else {
+                        [224, 34, 34, 255]
+                    }
+                }
+                _ => [0, 0, 0, 0],
+            };
+            for sy in 0..4u32 {
+                for sx in 0..4u32 {
+                    img.put_pixel(px as u32 * 4 + sx, py as u32 * 4 + sy, image::Rgba(rgba));
+                }
+            }
+        }
+    }
+    img
+}
+
+fn fallback_food_rgba(fill_mode: u8) -> RgbaImage {
+    const PATTERN: [&str; 9] = [
+        "....OOOO.",
+        "...OMMMMO",
+        "..OMMMMMO",
+        ".OMMMMMMO",
+        ".OMMMMMO.",
+        ".OMMMOO..",
+        "..OOOB...",
+        "..OBB....",
+        ".BB......",
+    ];
+    let mut img = RgbaImage::new(36, 36);
+    for (py, row) in PATTERN.iter().enumerate() {
+        for (px, ch) in row.chars().enumerate() {
+            let rgba = match ch {
+                'O' => [28, 18, 12, 255],
+                'B' => [216, 200, 178, 255],
+                'M' => {
+                    let filled = fill_mode == 2 || (fill_mode == 1 && px >= 4);
+                    if !filled {
+                        [52, 42, 34, 220]
+                    } else if py == 2 && px == 4 {
+                        [226, 152, 92, 255]
+                    } else {
+                        [182, 102, 48, 255]
+                    }
+                }
+                _ => [0, 0, 0, 0],
+            };
+            for sy in 0..4u32 {
+                for sx in 0..4u32 {
+                    img.put_pixel(px as u32 * 4 + sx, py as u32 * 4 + sy, image::Rgba(rgba));
+                }
+            }
+        }
+    }
+    img
+}
+
+fn fallback_xp_rgba(filled: bool) -> RgbaImage {
+    let w = 364u32;
+    let h = 10u32;
+    let mut img = RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+            let px = if border {
+                [18, 26, 18, 240]
+            } else if filled {
+                if y <= 3 {
+                    [168, 248, 88, 255]
+                } else {
+                    [102, 212, 46, 255]
+                }
+            } else {
+                [26, 36, 26, 200]
+            };
+            img.put_pixel(x, y, image::Rgba(px));
+        }
+    }
+    img
+}
+

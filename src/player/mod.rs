@@ -13,6 +13,8 @@ pub struct Player {
     pub pitch: f32,
     pub health: f32,
     pub hunger: f32,
+    pub xp_level: u32,
+    pub xp_progress: f32,
     pub on_ground: bool,
     pub mining: f32,
     pub selected_slot: u8,
@@ -26,9 +28,25 @@ impl Default for Player {
             pitch: 0.0,
             health: 20.0,
             hunger: 20.0,
+            xp_level: 0,
+            xp_progress: 0.0,
             on_ground: false,
             mining: 0.0,
             selected_slot: 0,
+        }
+    }
+}
+
+impl Player {
+    pub fn award_xp(&mut self, amount: f32) {
+        if amount <= 0.0 {
+            return;
+        }
+        let xp_to_next = (7 + self.xp_level * 3).max(7) as f32;
+        self.xp_progress += amount / xp_to_next;
+        while self.xp_progress >= 1.0 {
+            self.xp_progress -= 1.0;
+            self.xp_level = self.xp_level.saturating_add(1);
         }
     }
 }
@@ -355,6 +373,15 @@ pub fn block_interaction(
                     if let Some(drop) = target_block.drop_item() {
                         ctx.inventory_ui.inventory.insert(drop, 1);
                     }
+                    let xp = match target_block {
+                        crate::world::Block::DIAMOND_ORE => 5.0,
+                        crate::world::Block::IRON_ORE => 2.5,
+                        crate::world::Block::COAL_ORE => 2.0,
+                        _ if target_block.is_stone_like() => 0.4,
+                        _ if target_block.is_wood_like() => 0.5,
+                        _ => 0.15,
+                    };
+                    player.award_xp(xp);
                 }
                 clear_unsupported_above(
                     hit.block,

@@ -255,6 +255,12 @@ fn fragment(
                 base.g = base.g * (1.0 + wnoise * 0.04);
                 base.r = base.r * (1.0 - wnoise * 0.02);
             }
+            @if(VERTEX_UVS_B) {
+                if in.uv_b.y > 3.5 {
+                    let breeze = sin(t * 1.65 + wp.x * 0.45 + wp.z * 0.40 + wp.y * 0.25);
+                    base *= 1.0 + breeze * 0.032;
+                }
+            }
 
             // Sky light with the Minecraft-like curve (was pow(x, 1.6), too dark).
             let sky_curve = mix(0.10, 1.0, sky_brightness);

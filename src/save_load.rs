@@ -34,6 +34,10 @@ pub struct WorldMetadata {
     pub player_pitch: f32,
     pub health: f32,
     pub hunger: f32,
+    #[serde(default)]
+    pub xp_level: u32,
+    #[serde(default)]
+    pub xp_progress: f32,
     pub inventory: Vec<Option<SavedItemStack>>,
     pub last_played_epoch: u64,
 }
@@ -52,6 +56,8 @@ impl WorldMetadata {
             player_pitch: 0.0,
             health: 20.0,
             hunger: 20.0,
+            xp_level: 0,
+            xp_progress: 0.0,
             inventory: Vec::new(),
             last_played_epoch: current_epoch(),
         }

@@ -22,6 +22,7 @@ use bevy::pbr::MaterialPlugin;
 use bevy::post_process::{
     bloom::{Bloom, BloomPrefilter},
     dof::{DepthOfField, DepthOfFieldMode},
+    motion_blur::MotionBlur,
 };
 use bevy::prelude::*;
 use bevy::render::{
@@ -34,7 +35,7 @@ use bevy::window::{
 };
 use bevy::log::{info, warn};
 use player::{Player, PlayerInput};
-use settings::{FrameLimit, GameSettings};
+use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode, RenderEngineMode};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -51,10 +52,32 @@ pub struct RayTracingConfig {
 
 impl Default for RayTracingConfig {
     fn default() -> Self {
-        let enabled = std::env::var("VOXEL_RT")
-            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-            .unwrap_or(false);
+        Self::from_settings(&GameSettings::default())
+    }
+}
+
+impl RayTracingConfig {
+    pub fn from_settings(settings: &GameSettings) -> Self {
+        let enabled = match std::env::var("VOXEL_RT") {
+            Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            Err(_) => settings.render_engine_mode() == RenderEngineMode::Raytracing,
+        };
         Self { enabled }
+    }
+}
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct MenuMicroscene {
+    pub focus: Vec3,
+    pub base_offset: Vec3,
+}
+
+impl Default for MenuMicroscene {
+    fn default() -> Self {
+        Self {
+            focus: Vec3::new(8.5, 68.0, 12.5),
+            base_offset: Vec3::new(7.5, 6.8, -11.0),
+        }
     }
 }
 
@@ -77,8 +100,9 @@ pub enum MainMenuPage {
     #[default]
     Title,
     Singleplayer,
+    CreateWorld,
     Multiplayer,
-    Realms,
+    Mods,
 }
 
 #[derive(Resource)]
@@ -132,7 +156,9 @@ impl Default for GameSession {
 #[derive(Resource, Default)]
 pub struct MenuState {
     pub open: bool,
-    pub mods_page: bool,
+    pub options_open: bool,
+    pub draft_settings: Option<GameSettings>,
+    pub restart_notice: bool,
 }
 
 #[derive(Resource)]
@@ -356,8 +382,8 @@ impl ChunkStreamer {
 }
 
 fn main() {
-    let rt_config = RayTracingConfig::default();
     let settings = GameSettings::load_or_default("settings.json");
+    let rt_config = RayTracingConfig::from_settings(&settings);
     let mod_registry = modding::ModManager::discover("mods");
     for issue in &mod_registry.issues {
         warn!("mod loader: {issue}");
@@ -378,10 +404,11 @@ fn main() {
         &settings.shader_profile,
     );
     info!(
-        "Shader pack: {} (enabled={}, profile={}, rt={})",
+        "Shader pack: {} (enabled={}, profile={}, api={}, rt={})",
         shader_state.pack_title,
         shader_state.enabled,
         shader_state.profile.as_str(),
+        settings.graphics_api_enum().as_str(),
         rt_config.enabled
     );
     let _pcm = audio::AudioBank::synthesize();
@@ -407,6 +434,7 @@ fn main() {
         FrameLimit::VSync => PresentMode::AutoVsync,
         FrameLimit::Fps(_) | FrameLimit::Unlimited => PresentMode::AutoNoVsync,
     };
+    let chosen_backends = render_backends(&settings);
 
     App::new()
         .insert_resource(rt_config)
@@ -417,18 +445,19 @@ fn main() {
         )))
         .insert_resource(GameSession::default())
         .insert_resource(MenuState::default())
+        .insert_resource(MenuMicroscene::default())
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
         .insert_resource(ui_hud::FpsTracker::default())
-        .insert_resource(DayTime(240.0))
+        .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
         .insert_resource(ChunkEntityMap::default())
         .insert_resource(GlobalAmbientLight {
             color: Color::WHITE,
-            brightness: 100.0,
+            brightness: 16.0,
             ..default()
         })
-        .insert_resource(ClearColor(Color::srgb(0.53, 0.73, 0.93)))
+        .insert_resource(ClearColor(Color::srgb(0.025, 0.035, 0.075)))
         .insert_resource(DirectionalLightShadowMap {
             size: initial_shadow_size,
         })
@@ -440,14 +469,14 @@ fn main() {
             DefaultPlugins
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                        backends: Some(render_backends()),
+                        backends: Some(chosen_backends),
                         ..default()
                     })),
                     ..default()
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "PalmBeachCraft — PalmBeach Engine".into(),
+                        title: "PalmBeachCraft - PalmBeach Engine".into(),
                         resolution: WindowResolution::new(init_w, init_h),
                         mode: init_mode,
                         present_mode: init_present,
@@ -465,6 +494,8 @@ fn main() {
             (
                 ui_hud::update_loading_screen,
                 ui_hud::main_menu_actions,
+                ui_hud::pause_menu_actions,
+                ui_hud::options_actions,
                 ui_hud::toggle_pause,
                 ui_hud::handle_hotbar,
                 ui_hud::inventory_interactions,
@@ -475,16 +506,17 @@ fn main() {
                     .after(ui_hud::update_loading_screen)
                     .after(ui_hud::main_menu_actions)
                     .after(ui_hud::pause_menu_actions)
+                    .after(ui_hud::options_actions)
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::handle_hotbar)
                     .after(ui_hud::inventory_interactions),
-                ui_hud::pause_menu_actions,
                 ui_hud::apply_fov,
             ),
         )
         .add_systems(
             Update,
             (
+                update_menu_microscene_camera,
                 player::mouse_look,
                 player::move_player,
                 player::block_interaction,
@@ -501,16 +533,24 @@ fn main() {
         .run();
 }
 
-fn render_backends() -> Backends {
-    let requested = std::env::var("VOXEL_WGPU_BACKEND").unwrap_or_else(|_| "vulkan".to_owned());
-    match requested.to_ascii_lowercase().as_str() {
-        "vulkan" | "vk" => Backends::VULKAN,
-        "dx12" | "directx12" => Backends::DX12,
-        "gl" | "opengl" => Backends::GL,
-        other => {
-            eprintln!("Unknown VOXEL_WGPU_BACKEND='{other}', defaulting to Vulkan");
-            Backends::VULKAN
-        }
+fn render_backends(settings: &GameSettings) -> Backends {
+    if let Ok(requested) = std::env::var("VOXEL_WGPU_BACKEND") {
+        return match requested.to_ascii_lowercase().as_str() {
+            "vulkan" | "vk" => Backends::VULKAN,
+            "dx12" | "directx12" => Backends::DX12,
+            "gl" | "opengl" => Backends::GL,
+            "auto" | "primary" => Backends::PRIMARY,
+            other => {
+                eprintln!("Unknown VOXEL_WGPU_BACKEND='{other}', defaulting to Vulkan");
+                Backends::VULKAN
+            }
+        };
+    }
+    match settings.graphics_api_enum() {
+        GraphicsApi::Vulkan => Backends::VULKAN,
+        GraphicsApi::Dx12 => Backends::DX12,
+        GraphicsApi::OpenGl => Backends::GL,
+        GraphicsApi::Auto => Backends::PRIMARY,
     }
 }
 
@@ -532,23 +572,19 @@ fn setup(
         window.grab_mode = CursorGrabMode::None;
     }
 
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            let data = world.0.generate_chunk(cx, cz);
-            world.0.loaded.insert((cx, cz), data);
-        }
-    }
-    lighting::propagate_world(&mut world.0.loaded);
-    let spawn = find_surface_spawn(&world.0, 0, 1);
+    let microscene = setup_menu_microscene_chunks(&mut world.0);
+    commands.insert_resource(microscene);
 
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
     let enabled_flag = u32::from(shader_state.enabled);
 
+    let cam_pos = microscene.focus + microscene.base_offset;
+    let cam_look = microscene.focus + Vec3::new(0.0, -0.4, 2.5);
     let mut cam = commands.spawn((
         Camera3d::default(),
-        Transform::from_translation(spawn).looking_at(spawn - Vec3::Z + Vec3::Y * 0.2, Vec3::Y),
+        Transform::from_translation(cam_pos).looking_at(cam_look, Vec3::Y),
         Msaa::Off,
         Tonemapping::None,
         bevy::render::view::DebandDither::Disabled,
@@ -574,10 +610,10 @@ fn setup(
             ..Bloom::NATURAL
         },
         DistanceFog {
-            color: Color::srgba(0.62, 0.78, 0.94, 1.0),
+            color: Color::srgba(0.025, 0.035, 0.075, 1.0),
             falloff: FogFalloff::Linear {
-                start: (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.65).max(36.0),
-                end: (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(60.0),
+                start: 18.0,
+                end: 68.0,
             },
             ..default()
         },
@@ -592,6 +628,13 @@ fn setup(
 
     render_engine::configure_camera(&mut cam, &settings.0);
     let fsr_active = render_engine::fsr_active_for(&settings.0);
+    let mb_mode = settings.0.motion_blur_mode();
+    if !fsr_active && mb_mode != MotionBlurMode::Off {
+        cam.insert(MotionBlur {
+            shutter_angle: mb_mode.shutter_angle(),
+            samples: mb_mode.samples(),
+        });
+    }
 
     if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
         cam.insert(VolumetricFog {
@@ -616,6 +659,8 @@ fn setup(
         DirectionalLight {
             illuminance: 6000.0,
             shadow_maps_enabled: settings.0.shadows_enabled,
+            shadow_depth_bias: 0.03,
+            shadow_normal_bias: 1.2,
             ..default()
         },
         CascadeShadowConfigBuilder {
@@ -635,7 +680,10 @@ fn setup(
 
     commands.spawn((
         FogVolume {
-            density_factor: if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+            density_factor: if !fsr_active
+                && shader_state.enabled
+                && shader_state.profile.use_volumetric_fog()
+            {
                 0.0008
             } else {
                 0.0
@@ -643,18 +691,20 @@ fn setup(
             scattering: 0.15,
             absorption: 0.02,
             scattering_asymmetry: 0.65,
-            fog_color: Color::srgb(0.75, 0.85, 0.98),
-            light_tint: Color::srgb(1.0, 0.95, 0.85),
+            fog_color: Color::srgb(0.04, 0.06, 0.12),
+            light_tint: Color::srgb(0.75, 0.80, 0.95),
             light_intensity: 0.06,
             ..default()
         },
-        Transform::from_translation(spawn).with_scale(Vec3::new(160.0, 96.0, 160.0)),
+        Transform::from_translation(cam_pos).with_scale(Vec3::new(160.0, 96.0, 160.0)),
     ));
 
     sky::spawn_sky_dome(&mut commands, &mut meshes, &mut sky_materials, &shader_state);
 
     let item_icons = pack.build_item_icons(&mut images);
     commands.insert_resource(item_icons);
+    let hud_sprites = pack.build_hud_sprites(&mut images);
+    commands.insert_resource(hud_sprites);
 
     let atlas = pack.build_block_atlas();
     let atlas_cell = atlas.tile_size;
@@ -734,6 +784,241 @@ fn setup(
         &water_material,
         atlas_cell,
     );
+}
+
+fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
+    world.loaded.clear();
+    world.dirty_chunks.clear();
+    world.seed = 0xC0FFEE;
+
+    for cz in -1..=3 {
+        for cx in -2..=2 {
+            let data = world.generate_chunk(cx, cz);
+            world.loaded.insert((cx, cz), data);
+        }
+    }
+
+    // Find a solid reference height near the middle of chunk (0, 0) so the foreground
+    // slope transitions naturally into the distant forest/hill terrain.
+    let mut base_y = 66i32;
+    for y in (45..100).rev() {
+        let b = world.block_at_world(8, y, 12);
+        if b.solid() && b != world::Block::LEAVES && b != world::Block::SPRUCE_LEAVES {
+            base_y = y.clamp(60, 72);
+            break;
+        }
+    }
+
+    // Carve an unobstructed viewing corridor from the high camera side down toward the
+    // slope and distant hills, with a jagged terraced cliff on the left (high X) descending
+    // diagonally down to the right/valley.
+    for z in -4i32..=21 {
+        for x in -2i32..=17 {
+            let dx = x - 8;
+            let dz = z - 12;
+            let slope = ((dx as f32) * 0.58 - (dz as f32) * 0.42).round() as i32;
+            let jagged = if x >= 10 {
+                match (z.rem_euclid(5), x.rem_euclid(3)) {
+                    (0, _) | (_, 0) => 1,
+                    (2, 1) => -1,
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            let target_h = if (7..=9).contains(&x) && (11..=13).contains(&z) {
+                base_y
+            } else {
+                (base_y + slope + jagged).clamp(52, 82)
+            };
+
+            for y in 46..target_h {
+                let blk = if y == target_h - 1 {
+                    world::Block::GRASS
+                } else if y >= target_h - 3 {
+                    world::Block::DIRT
+                } else {
+                    world::Block::STONE
+                };
+                world.set_block_world(x, y, z, blk);
+            }
+            for y in target_h..world::H as i32 {
+                world.set_block_world(x, y, z, world::Block::AIR);
+            }
+        }
+    }
+
+    // Ensure the center ledge and jagged left step stay crisp and place a single torch.
+    world.set_block_world(8, base_y - 1, 12, world::Block::DIRT);
+    world.set_block_world(8, base_y, 12, world::Block::GRASS);
+    world.set_block_world(8, base_y + 1, 12, world::Block::TORCH);
+
+    // Add a subtle tuft of grass and a boulder step on the lower slope for blocky detail.
+    let low_y = (base_y - 2).max(52);
+    if world.block_at_world(5, low_y, 14).solid() {
+        world.set_block_world(5, low_y + 1, 14, world::Block::COBBLESTONE);
+    }
+    if world.block_at_world(10, base_y, 10) == world::Block::GRASS {
+        world.set_block_world(10, base_y + 1, 10, world::Block::TALL_GRASS);
+    }
+
+    // Anchor a few dark forest silhouettes on the background hills (z = 26..48) in fog.
+    for &(tx, tz, height) in &[
+        (4i32, 27i32, 7i32),
+        (13, 30, 8),
+        (-3, 33, 8),
+        (19, 36, 9),
+        (8, 39, 9),
+        (-8, 42, 8),
+        (15, 45, 9),
+    ] {
+        let mut sy = None;
+        for y in (48..105).rev() {
+            let b = world.block_at_world(tx, y, tz);
+            if b.solid() && b != world::Block::LEAVES && b != world::Block::SPRUCE_LEAVES {
+                sy = Some(y);
+                break;
+            }
+        }
+        if let Some(gy) = sy {
+            for h in 1..=height {
+                world.set_block_world(tx, gy + h, tz, world::Block::SPRUCE_LOG);
+            }
+            for ly in (gy + 3)..=(gy + height + 1) {
+                let rad = if ly >= gy + height { 1 } else { 2 };
+                for dz in -rad..=rad {
+                    for dx in -rad..=rad {
+                        if dx == 0 && dz == 0 && ly <= gy + height {
+                            continue;
+                        }
+                        if dx.abs() + dz.abs() <= rad + 1
+                            && world.block_at_world(tx + dx, ly, tz + dz) == world::Block::AIR
+                        {
+                            world.set_block_world(tx + dx, ly, tz + dz, world::Block::SPRUCE_LEAVES);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    lighting::propagate_world(&mut world.loaded);
+
+    MenuMicroscene {
+        focus: Vec3::new(8.5, base_y as f32 + 1.0, 12.5),
+        base_offset: Vec3::new(-7.8, 7.6, -11.5),
+    }
+}
+
+fn update_menu_microscene_camera(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    microscene: Res<MenuMicroscene>,
+    mut cameras: Query<&mut Transform, With<Camera3d>>,
+) {
+    if session.screen == AppScreen::Playing {
+        return;
+    }
+    let Ok(mut transform) = cameras.single_mut() else {
+        return;
+    };
+    let t = time.elapsed_secs();
+    let yaw = (t * 0.14).sin() * 0.22;
+    let pitch_bob = (t * 0.10).sin() * 0.40;
+    let rotated = Quat::from_rotation_y(yaw) * microscene.base_offset;
+    let cam_pos = microscene.focus + rotated + Vec3::Y * pitch_bob;
+    let look_target = microscene.focus + Vec3::new(0.0, -0.45, 2.2);
+    *transform = Transform::from_translation(cam_pos).looking_at(look_target, Vec3::Y);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn enter_main_menu_microscene(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    world: &mut WorldState,
+    streamer: &mut ChunkStreamer,
+    entity_map: &mut ChunkEntityMap,
+    render_assets: &ChunkRenderAssets,
+    microscene: &mut MenuMicroscene,
+    day_time: &mut DayTime,
+    session: &mut GameSession,
+    menu: &mut MenuState,
+    inventory: &mut InventoryState,
+    chunk_entities: &Query<Entity, With<ChunkMesh>>,
+    water_entities: &Query<Entity, With<ChunkWaterMesh>>,
+    windows: &mut Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    for entity in chunk_entities.iter() {
+        commands.entity(entity).despawn();
+    }
+    for entity in water_entities.iter() {
+        commands.entity(entity).despawn();
+    }
+    world.0.loaded.clear();
+    world.0.dirty_chunks.clear();
+    streamer.reset();
+    entity_map.clear();
+
+    *microscene = setup_menu_microscene_chunks(&mut world.0);
+    spawn_loaded_chunk_meshes(
+        commands,
+        meshes,
+        &world.0,
+        entity_map,
+        &render_assets.material,
+        &render_assets.water_material,
+        render_assets.tile_size,
+    );
+
+    day_time.0 = 1080.0;
+    session.active_world = None;
+    session.screen = AppScreen::MainMenu;
+    session.menu_page = MainMenuPage::Title;
+    session.status_message.clear();
+    menu.open = false;
+    menu.options_open = false;
+    menu.draft_settings = None;
+    inventory.open = false;
+
+    if let Ok(mut window) = windows.single_mut() {
+        window.visible = true;
+        window.grab_mode = CursorGrabMode::None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reload_resource_pack_assets(
+    settings: &GameSettings,
+    pack: &mut resource_pack::ResourcePack,
+    item_icons: &mut resource_pack::ItemIconAssets,
+    hud_sprites: &mut resource_pack::HudSpriteAssets,
+    render_assets: &mut ChunkRenderAssets,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<shader_pack::VoxelMaterial>,
+) {
+    let pack_dir = settings
+        .resource_pack
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("resourcepacks"));
+    *pack = resource_pack::ResourcePack::load_selected(&pack_dir, settings.selected_pack.as_deref());
+
+    let atlas = pack.build_block_atlas();
+    render_assets.tile_size = atlas.tile_size;
+    let tex_handle = images.add(atlas.image);
+    let norm_handle = images.add(atlas.normal_height_image);
+    let orm_handle = images.add(atlas.orm_image);
+
+    for handle in [&render_assets.material, &render_assets.water_material] {
+        if let Some(mat) = materials.get_mut(handle) {
+            mat.base.base_color_texture = Some(tex_handle.clone());
+            mat.extension.normal_height_atlas = Some(norm_handle.clone());
+            mat.extension.orm_atlas = Some(orm_handle.clone());
+        }
+    }
+
+    *item_icons = pack.build_item_icons(images);
+    *hud_sprites = pack.build_hud_sprites(images);
 }
 
 pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
@@ -881,6 +1166,8 @@ pub fn enter_world(
         player.velocity = Vec3::ZERO;
         player.health = meta.health;
         player.hunger = meta.hunger;
+        player.xp_level = meta.xp_level;
+        player.xp_progress = meta.xp_progress;
         player.mining = 0.0;
     }
 
@@ -902,7 +1189,8 @@ pub fn enter_world(
     session.screen = AppScreen::Playing;
     session.status_message.clear();
     menu.open = false;
-    menu.mods_page = false;
+    menu.options_open = false;
+    menu.draft_settings = None;
 
     if let Ok(mut window) = windows.single_mut() {
         window.visible = false;
@@ -927,6 +1215,8 @@ pub fn save_current_world(
         meta.player_pitch = player.pitch;
         meta.health = player.health;
         meta.hunger = player.hunger;
+        meta.xp_level = player.xp_level;
+        meta.xp_progress = player.xp_progress;
     }
     meta.creative = settings.0.creative;
     meta.day_time = day_time.0;
@@ -1051,15 +1341,26 @@ fn update_day_night(
     player_query: Query<&Transform, (With<Player>, Without<FogVolume>)>,
     mut fog_volumes: Query<(&mut FogVolume, &mut Transform), Without<Player>>,
 ) {
-    if session.screen == AppScreen::Playing && !menu.open {
+    let in_menu_scene = session.screen != AppScreen::Playing;
+    if !in_menu_scene && !menu.open && !menu.options_open {
         day_time.0 += time.delta_secs() * settings.0.day_speed;
+    } else if in_menu_scene {
+        // Keep the main menu backdrop atmospheric at midnight.
+        day_time.0 = 1080.0;
     }
     let factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let sun_dir = sky::sun_direction(day_time.0);
 
-    let (horizon, _zenith) = sky::sky_colors(factor);
+    let (mut horizon, _zenith) = sky::sky_colors(factor);
+    if in_menu_scene {
+        horizon = Color::srgb(0.022, 0.032, 0.072);
+    }
     clear_color.0 = horizon;
-    ambient.brightness = 8.0 + 172.0 * factor;
+    ambient.brightness = if in_menu_scene {
+        16.0
+    } else {
+        8.0 + 172.0 * factor
+    };
 
     let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
     let sun_col = Color::srgb(
@@ -1069,7 +1370,11 @@ fn update_day_night(
     );
 
     if let Ok((mut light, mut transform)) = suns.single_mut() {
-        light.illuminance = 2000.0 * factor * factor + 6000.0 * factor;
+        light.illuminance = if in_menu_scene {
+            45.0
+        } else {
+            2000.0 * factor * factor + 6000.0 * factor
+        };
         light.color = sun_col;
         let up = if sun_dir.y.abs() < 0.9 {
             Vec3::Y
@@ -1080,11 +1385,19 @@ fn update_day_night(
     }
     if let Ok(mut fog) = fogs.single_mut() {
         fog.color = horizon;
-        let end = (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0);
-        fog.falloff = FogFalloff::Linear {
-            start: (end * 0.65).max(36.0),
-            end,
-        };
+        if in_menu_scene {
+            let drift = (time.elapsed_secs() * 0.35).sin() * 2.5;
+            fog.falloff = FogFalloff::Linear {
+                start: 16.0 + drift,
+                end: 64.0 + drift * 1.5,
+            };
+        } else {
+            let end = (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0);
+            fog.falloff = FogFalloff::Linear {
+                start: (end * 0.65).max(36.0),
+                end,
+            };
+        }
     }
     if let Ok((mut vol, mut vol_tf)) = fog_volumes.single_mut() {
         if let Ok(ptf) = player_query.single() {
@@ -1121,6 +1434,7 @@ fn sync_quality_profile(
     };
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
     let fsr_active = render_engine::fsr_active_for(&settings.0);
+    let mb_mode = settings.0.motion_blur_mode();
 
     for cam_entity in &cameras {
         let mut ec = commands.entity(cam_entity);
@@ -1128,6 +1442,15 @@ fn sync_quality_profile(
             ec.insert(ShadowFilteringMethod::Gaussian);
         } else {
             ec.insert(ShadowFilteringMethod::Hardware2x2);
+        }
+
+        if !fsr_active && mb_mode != MotionBlurMode::Off {
+            ec.insert(MotionBlur {
+                shutter_angle: mb_mode.shutter_angle(),
+                samples: mb_mode.samples(),
+            });
+        } else {
+            ec.remove::<MotionBlur>();
         }
 
         if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {

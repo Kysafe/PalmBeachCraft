@@ -961,30 +961,57 @@ fn emit_cross_plane(
         (fx + 0.88, fz + 0.12, fx + 0.12, fz + 0.88)
     };
 
-    let positions = [
-        [x0, fy, z0],
-        [x0, fy + height, z0],
-        [x1, fy + height, z1],
-        [x1, fy, z1],
-    ];
-    let back_normal = [-normal[0], normal[1], -normal[2]];
+    // Tiny micro-offset separates front and back faces along the plane normal to prevent
+    // shadow-map and depth-buffer z-fighting / flicker, while upward normals give soft,
+    // uniform foliage shading without a black backface.
+    let eps = 0.0012_f32;
+    let ox = normal[0] * eps;
+    let oz = normal[2] * eps;
+    let foliage_normal = [0.0f32, 1.0, 0.0];
 
-    for &facing_normal in &[normal, back_normal] {
-        let base = mesh.positions.len() as u32;
-        if facing_normal[0] > 0.0 || facing_normal[2] > 0.0 {
-            mesh.positions.extend(positions);
-            mesh.colors.extend([col_bot, col_top, col_top, col_bot]);
-        } else {
-            mesh.positions
-                .extend([positions[3], positions[2], positions[1], positions[0]]);
-            mesh.colors.extend([col_bot, col_top, col_top, col_bot]);
-        }
-        mesh.normals.extend([facing_normal; 4]);
-        mesh.uvs.extend(uvs);
-        mesh.light_uvs.extend([luv_veg; 4]);
-        mesh.indices
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
+    let front_positions = [
+        [x0 + ox, fy, z0 + oz],
+        [x0 + ox, fy + height, z0 + oz],
+        [x1 + ox, fy + height, z1 + oz],
+        [x1 + ox, fy, z1 + oz],
+    ];
+    let back_positions = [
+        [x1 - ox, fy, z1 - oz],
+        [x1 - ox, fy + height, z1 - oz],
+        [x0 - ox, fy + height, z0 - oz],
+        [x0 - ox, fy, z0 - oz],
+    ];
+    let back_uvs = [uvs[3], uvs[2], uvs[1], uvs[0]];
+
+    let base_front = mesh.positions.len() as u32;
+    mesh.positions.extend(front_positions);
+    mesh.normals.extend([foliage_normal; 4]);
+    mesh.colors.extend([col_bot, col_top, col_top, col_bot]);
+    mesh.uvs.extend(uvs);
+    mesh.light_uvs.extend([luv_veg; 4]);
+    mesh.indices.extend([
+        base_front,
+        base_front + 1,
+        base_front + 2,
+        base_front,
+        base_front + 2,
+        base_front + 3,
+    ]);
+
+    let base_back = mesh.positions.len() as u32;
+    mesh.positions.extend(back_positions);
+    mesh.normals.extend([foliage_normal; 4]);
+    mesh.colors.extend([col_bot, col_top, col_top, col_bot]);
+    mesh.uvs.extend(back_uvs);
+    mesh.light_uvs.extend([luv_veg; 4]);
+    mesh.indices.extend([
+        base_back,
+        base_back + 1,
+        base_back + 2,
+        base_back,
+        base_back + 2,
+        base_back + 3,
+    ]);
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -495,6 +495,88 @@ pub fn recipe_matches_grid(
     true
 }
 
+pub fn is_tool(id: &str) -> bool {
+    id.ends_with("_sword")
+        || id.ends_with("_pickaxe")
+        || id.ends_with("_axe")
+        || id.ends_with("_shovel")
+}
+
+pub fn all_creative_items() -> &'static [&'static str] {
+    &[
+        "grass_block",
+        "dirt",
+        "stone",
+        "cobblestone",
+        "sand",
+        "sandstone",
+        "red_sand",
+        "terracotta",
+        "red_terracotta",
+        "orange_terracotta",
+        "mud",
+        "clay",
+        "podzol",
+        "moss_block",
+        "snow",
+        "ice",
+        "packed_ice",
+        "blue_ice",
+        "oak_log",
+        "oak_leaves",
+        "spruce_log",
+        "spruce_leaves",
+        "birch_log",
+        "birch_leaves",
+        "acacia_log",
+        "acacia_leaves",
+        "jungle_log",
+        "jungle_leaves",
+        "cherry_log",
+        "cherry_leaves",
+        "dark_oak_log",
+        "dark_oak_leaves",
+        "cactus",
+        "coal_ore",
+        "iron_ore",
+        "diamond_ore",
+        "oak_planks",
+        "crafting_table",
+        "torch",
+        "tall_grass",
+        "fern",
+        "bush",
+        "dead_bush",
+        "flower_red",
+        "flower_yellow",
+        "pink_tulip",
+        "blue_orchid",
+        "pebbles",
+        "small_rock",
+        "stick",
+        "coal",
+        "raw_iron",
+        "iron_ingot",
+        "diamond",
+        "wooden_sword",
+        "stone_sword",
+        "iron_sword",
+        "diamond_sword",
+        "wooden_pickaxe",
+        "stone_pickaxe",
+        "iron_pickaxe",
+        "diamond_pickaxe",
+        "wooden_axe",
+        "stone_axe",
+        "iron_axe",
+        "diamond_axe",
+        "wooden_shovel",
+        "stone_shovel",
+        "iron_shovel",
+        "diamond_shovel",
+    ]
+}
+
 pub fn display_name(id: &str) -> &str {
     match id {
         "grass_block" => "Grass Block",

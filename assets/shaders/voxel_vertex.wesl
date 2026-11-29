@@ -23,25 +23,16 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         var swayed_pos = world_pos;
 
         @if(VERTEX_UVS_B) {
-            if vertex.uv_b.y > 3.5 {
-                // Tree canopy leaves: continuous world-space 3D breeze so adjacent
-                // greedy-merged quads stay watertight and textures stay locked to out.world_position.
-                let t = globals.time;
-                let phase = world_pos.x * 0.45 + world_pos.y * 0.35 + world_pos.z * 0.40;
-                let sway_x = sin(t * 1.45 + phase) * 0.045 + cos(t * 2.5 + phase * 1.2) * 0.018;
-                let sway_y = sin(t * 1.85 + phase * 1.1) * 0.022;
-                let sway_z = cos(t * 1.30 + phase * 0.85) * 0.040;
-                swayed_pos.x += sway_x;
-                swayed_pos.y += sway_y;
-                swayed_pos.z += sway_z;
-            } else if vertex.uv_b.y > 1.5 {
-                // Cross-quad vegetation encodes (uv_b.y > 1.5). Only sway upper vertices (fract(y) > 0.1).
+            // Only sway upper vertices of cross-quad plants (1.5 < uv_b.y < 3.5).
+            // Tree canopy leaves keep exact vertex positions so greedy-merged leaf faces
+            // never split apart or reveal gaps against trunks and neighboring leaves.
+            if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
                 let local_h = fract(vertex.position.y);
                 if local_h > 0.1 {
                     let t = globals.time;
                     let phase = world_pos.x * 0.65 + world_pos.z * 0.55;
-                    let sway_x = sin(t * 1.7 + phase) * 0.065 + cos(t * 2.9 + phase * 1.3) * 0.025;
-                    let sway_z = cos(t * 1.4 + phase * 0.9) * 0.055;
+                    let sway_x = sin(t * 1.7 + phase) * 0.038 + cos(t * 2.9 + phase * 1.3) * 0.015;
+                    let sway_z = cos(t * 1.4 + phase * 0.9) * 0.032;
                     swayed_pos.x += sway_x * local_h;
                     swayed_pos.z += sway_z * local_h;
                 }
