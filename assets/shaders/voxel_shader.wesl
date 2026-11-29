@@ -78,14 +78,19 @@ fn hemisphere_gi(normal: vec3<f32>, sun_factor: f32, intensity: f32) -> vec3<f32
     return mix(ground_col, sky_col, sky_weight) * intensity;
 }
 
-// Minecraft-like light curve: maps a normalized light level (0..1, i.e.
-// level/15) to perceived brightness. Minecraft's light table is roughly
-// linear with slightly lifted mid levels (level 7/15 ~= 50% bright).
-// The old code used pow(x, 2.2) for torch light and pow(x, 1.6) for sky
-// light, which crushed mid levels (7/15 -> 19% / 30%) and made torches
-// useless beyond 2-3 blocks. pow(x, 0.75) approximates the vanilla curve.
-fn minecraft_brightness(level: f32) -> f32 {
-    return pow(clamp(level, 0.0, 1.0), 0.75);
+// Smooth sky-light attenuation curve: keeps deep caves genuinely dim (5%
+// ambient floor) while preserving clear gradients at cave entrances.
+fn smooth_sky_curve(level: f32) -> f32 {
+    let l = clamp(level, 0.0, 1.0);
+    return mix(0.05, 1.0, pow(l, 1.15));
+}
+
+// Smooth inverse-square/cubic falloff for voxel torch light without a hard step.
+fn smooth_torch_falloff(level: f32) -> f32 {
+    let t = clamp(level, 0.0, 1.0);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return mix(t3, t2, 0.65);
 }
 
 fn voxel_tbn(n_world: vec3<f32>) -> mat3x3<f32> {
@@ -170,17 +175,11 @@ fn fragment(
         }
     }
 
-    // Voxel light (Minecraft-style): sky and torch light are combined by max().
-    // Computed outside the `enabled` check so torches still light the world
-    // when the shader pack is disabled.
-    let sky_brightness = minecraft_brightness(sky_light);
-    let torch_brightness = minecraft_brightness(block_light);
-    let combined_brightness = max(sky_brightness, torch_brightness);
-    // Scale sky brightness by sun_factor so torches placed outdoors still glow at night.
-    let effective_sky = sky_brightness * clamp(shader_cfg.sun_factor, 0.08, 1.0);
-    let torch_excess = clamp(torch_brightness - effective_sky, 0.0, 1.0);
-    // Albedo (texture colour) saved before base_color is overwritten below.
+    let sky_curve = smooth_sky_curve(sky_light);
+    let torch_glow = smooth_torch_falloff(block_light);
+    // Albedo (texture colour + vertex AO) saved before base_color is adjusted below.
     let albedo = pbr_input.material.base_color.rgb;
+    var contact_ao = 1.0;
 
     if shader_cfg.enabled != 0u {
         let t = shader_cfg.time;
@@ -206,17 +205,20 @@ fn fragment(
                 shader_cfg.sun_factor,
             );
             let crest = max(0.0, wave) * 0.22;
-            var water_rgb = mix(pbr_input.material.base_color.rgb, sky_tint, fresnel * 0.60)
-                + vec3<f32>(crest);
-            // Voxel light (sky/torch) so water goes dark in caves and glows near torches.
-            water_rgb = water_rgb * max(combined_brightness, 0.10);
+            let reflected_sky = sky_tint * sky_curve;
+            let water_rgb = mix(pbr_input.material.base_color.rgb, reflected_sky, fresnel * 0.60)
+                + vec3<f32>(crest * sky_curve);
             pbr_input.material.base_color = vec4<f32>(water_rgb, pbr_input.material.base_color.a);
             pbr_input.material.perceptual_roughness = 0.06;
+            pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve);
+            pbr_input.specular_occlusion *= sky_curve;
+            pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
         } else {
             var base = albedo;
 
             let orm = textureSampleGrad(orm_atlas, orm_sampler, atlas_uv, grad_ddx, grad_ddy);
-            base = base * mix(1.0, orm.r, 0.45 * shader_cfg.ao_strength);
+            contact_ao = mix(1.0, orm.r, 0.45 * shader_cfg.ao_strength);
+            base = base * contact_ao;
             if !is_vegetation {
                 pbr_input.material.perceptual_roughness = mix(orm.g, 0.25, orm.b);
             }
@@ -262,18 +264,20 @@ fn fragment(
                 }
             }
 
-            // Sky light with the Minecraft-like curve (was pow(x, 1.6), too dark).
-            let sky_curve = mix(0.10, 1.0, sky_brightness);
+            // Attenuate ambient sky/IBL and sun shadowing inside caves without
+            // dimming material albedo so dynamic PointLights (held torch) illuminate
+            // underground stone at full fidelity.
             let gi = hemisphere_gi(pbr_input.N, shader_cfg.sun_factor, shader_cfg.hemisphere_intensity);
-            base = base * sky_curve + gi * sky_curve * 0.20;
-
-            // Warm tint baked into the albedo where torch light dominates.
-            // (The actual torch brightness is added after PBR lighting below,
-            // so it is not dimmed by sun/ambient at night.)
-            base = base * mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.92, 0.68), torch_excess * 0.6);
+            pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve) * (vec3<f32>(1.0) + gi * 0.85);
+            pbr_input.specular_occlusion *= sky_curve;
+            pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
 
             pbr_input.material.base_color = vec4<f32>(base, pbr_input.material.base_color.a);
         }
+    } else {
+        pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve);
+        pbr_input.specular_occlusion *= sky_curve;
+        pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
     }
 
     var out: FragmentOutput;
@@ -283,17 +287,29 @@ fn fragment(
         out.color = pbr_input.material.base_color;
     }
 
-    // Torch glow is added AFTER PBR lighting (emissive-like), so it is not
-    // multiplied by sun/ambient and stays visible at night / in caves.
-    // It fills the gap between sky brightness and torch brightness, like
-    // Minecraft's max(sky, block) light combine. Runs even when the shader
-    // pack is disabled so torches always work.
-    if torch_excess > 0.01 {
-        let torch_color = vec3<f32>(1.0, 0.60, 0.26);
-        out.color = vec4<f32>(
-            out.color.rgb + albedo * torch_color * torch_excess * 1.15,
-            out.color.a,
+    // Soft, warm voxel torch illumination with contact AO, surface-normal
+    // micro-relief, and gentle attenuation in bright outdoor daylight.
+    if torch_glow > 0.0001 {
+        let warm_far = vec3<f32>(0.98, 0.83, 0.66);
+        let warm_near = vec3<f32>(1.00, 0.72, 0.42);
+        let torch_tint = mix(warm_far, warm_near, smoothstep(0.08, 0.85, torch_glow));
+
+        let day_sky = sky_curve * shader_cfg.sun_factor;
+        let ambient_mask = clamp(1.0 - day_sky * 0.76, 0.20, 1.0);
+
+        let relief_n = normalize(pbr_input.N);
+        let relief = clamp(
+            0.92 + relief_n.y * 0.14 + (relief_n.x + relief_n.z) * 0.06,
+            0.78,
+            1.16,
         );
+
+        let surf_albedo = albedo * contact_ao;
+        var torch_contrib = surf_albedo * torch_tint * (torch_glow * 0.44 * ambient_mask * relief);
+        if shader_cfg.is_water != 0u {
+            torch_contrib *= 0.65;
+        }
+        out.color = vec4<f32>(out.color.rgb + torch_contrib, out.color.a);
     }
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

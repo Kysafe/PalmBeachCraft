@@ -1,12 +1,20 @@
 use bevy::{
     app::AppExit,
+    diagnostic::{
+        DiagnosticsStore, FrameTimeDiagnosticsPlugin, SystemInfo,
+        SystemInformationDiagnosticsPlugin,
+    },
     ecs::system::SystemParam,
     input::mouse::MouseWheel,
     prelude::*,
+    render::{
+        diagnostic::MeshAllocatorDiagnosticPlugin,
+        renderer::{RenderAdapterInfo, RenderDevice},
+    },
     ui_widgets::Button,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 
 use crate::{
     audio::AudioState,
@@ -40,6 +48,87 @@ pub struct FpsTracker {
     pub elapsed: f32,
     pub frames: u32,
     pub displayed_fps: f32,
+    pub debug_open: bool,
+    pub vram_poll_elapsed: f32,
+    pub cached_vram_alloc_bytes: Option<u64>,
+    pub cached_vram_reserved_bytes: Option<u64>,
+    pub cached_sys_vram_used: Option<u64>,
+    pub cached_sys_vram_total: Option<u64>,
+    pub cached_sys_gpu_busy: Option<u8>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CachedSysGpuMetrics {
+    vram_used_bytes: Option<u64>,
+    vram_total_bytes: Option<u64>,
+    gpu_busy_percent: Option<u8>,
+}
+
+fn read_sysfs_u64(path: &Path) -> Option<u64> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
+fn poll_linux_drm_gpu_metrics() -> CachedSysGpuMetrics {
+    let mut out = CachedSysGpuMetrics::default();
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("card") || name_str.contains('-') {
+            continue;
+        }
+        let dev = entry.path().join("device");
+        let vram_used = read_sysfs_u64(&dev.join("mem_info_vram_used"));
+        let vram_total = read_sysfs_u64(&dev.join("mem_info_vram_total"));
+        let gpu_busy =
+            read_sysfs_u64(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as u8);
+        if vram_total.is_some() || vram_used.is_some() || gpu_busy.is_some() {
+            out.vram_used_bytes = vram_used;
+            out.vram_total_bytes = vram_total;
+            out.gpu_busy_percent = gpu_busy;
+            break;
+        }
+    }
+    out
+}
+
+fn format_bytes_iec(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn sanitize_ascii(input: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(input.len().min(max_len));
+    for ch in input.chars() {
+        if ch.is_ascii() && !ch.is_ascii_control() {
+            out.push(ch);
+        }
+    }
+    let trimmed = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.len() <= max_len {
+        trimmed
+    } else {
+        let mut cut = trimmed[..max_len.saturating_sub(3)].trim_end().to_string();
+        cut.push_str("...");
+        cut
+    }
 }
 
 // ---------- Visibility / Layout Marker Components ----------
@@ -2705,12 +2794,24 @@ pub struct HudReadContext<'w, 's> {
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
 }
 
+#[derive(SystemParam)]
+pub struct DebugStatsParams<'w, 's> {
+    diagnostics: Option<Res<'w, DiagnosticsStore>>,
+    sys_info: Option<Res<'w, SystemInfo>>,
+    render_device: Option<Res<'w, RenderDevice>>,
+    adapter_info: Option<Res<'w, RenderAdapterInfo>>,
+    streamer: Option<Res<'w, ChunkStreamer>>,
+    visible_chunks: Query<'w, 's, &'static ViewVisibility, With<ChunkMesh>>,
+    visible_water: Query<'w, 's, &'static ViewVisibility, With<ChunkWaterMesh>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refresh_hud(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut fps_tracker: ResMut<FpsTracker>,
     ctx: HudReadContext,
+    debug: DebugStatsParams,
     hover_state: Res<CreativeHoverState>,
     icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
@@ -2736,6 +2837,36 @@ pub fn refresh_hud(
         fps_tracker.displayed_fps = fps_tracker.frames as f32 / fps_tracker.elapsed;
         fps_tracker.elapsed = 0.0;
         fps_tracker.frames = 0;
+    }
+    if session.screen == AppScreen::Playing
+        && keys.just_pressed(KeyCode::F3)
+        && !session.editing_name
+        && !session.editing_seed
+    {
+        fps_tracker.debug_open = !fps_tracker.debug_open;
+        if fps_tracker.debug_open {
+            // Poll allocator and DRM sysfs metrics immediately on open.
+            fps_tracker.vram_poll_elapsed = 1.0;
+        }
+    }
+    if session.screen == AppScreen::Playing && fps_tracker.debug_open {
+        fps_tracker.vram_poll_elapsed += time.delta_secs();
+        if fps_tracker.vram_poll_elapsed >= 0.35 {
+            fps_tracker.vram_poll_elapsed = 0.0;
+            if let Some(dev) = debug.render_device.as_deref() {
+                if let Some(report) = dev.wgpu_device().generate_allocator_report() {
+                    fps_tracker.cached_vram_alloc_bytes = Some(report.total_allocated_bytes);
+                    fps_tracker.cached_vram_reserved_bytes = Some(report.total_reserved_bytes);
+                } else {
+                    fps_tracker.cached_vram_alloc_bytes = None;
+                    fps_tracker.cached_vram_reserved_bytes = None;
+                }
+            }
+            let sys_gpu = poll_linux_drm_gpu_metrics();
+            fps_tracker.cached_sys_vram_used = sys_gpu.vram_used_bytes;
+            fps_tracker.cached_sys_vram_total = sys_gpu.vram_total_bytes;
+            fps_tracker.cached_sys_gpu_busy = sys_gpu.gpu_busy_percent;
+        }
     }
     let fps = fps_tracker.displayed_fps;
     let lang = settings.0.ui_language();
@@ -2775,25 +2906,263 @@ pub fn refresh_hud(
                 if session.screen != AppScreen::Playing {
                     continue;
                 }
-                if keys.pressed(KeyCode::F3) {
+                if fps_tracker.debug_open {
                     let wx = transform.translation.x.floor() as i32;
                     let wz = transform.translation.z.floor() as i32;
                     let biome = world.0.biome_at(wx, wz);
+
+                    let diag = debug.diagnostics.as_deref();
+                    let diag_fps = diag
+                        .and_then(|d| d.get(&FrameTimeDiagnosticsPlugin::FPS))
+                        .and_then(|d| d.smoothed())
+                        .unwrap_or(fps as f64);
+                    let avg_fps = diag
+                        .and_then(|d| d.get(&FrameTimeDiagnosticsPlugin::FPS))
+                        .and_then(|d| d.average())
+                        .unwrap_or(diag_fps);
+                    let frame_ms = diag
+                        .and_then(|d| d.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME))
+                        .and_then(|d| d.smoothed())
+                        .or_else(|| {
+                            let dt = time.delta_secs() as f64;
+                            (dt > 0.0).then_some(dt * 1000.0)
+                        });
+                    let frame_ms_str = frame_ms
+                        .map(|ms| format!("{ms:.2} ms"))
+                        .unwrap_or_else(|| "N/A".to_string());
+
+                    let app_cpu = diag
+                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::PROCESS_CPU_USAGE))
+                        .and_then(|d| d.smoothed())
+                        .map(|v| format!("{v:.1}%"))
+                        .unwrap_or_else(|| "N/A".to_string());
+                    let sys_cpu = diag
+                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::SYSTEM_CPU_USAGE))
+                        .and_then(|d| d.smoothed())
+                        .map(|v| format!("{v:.1}%"))
+                        .unwrap_or_else(|| "N/A".to_string());
+                    let app_ram = diag
+                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE))
+                        .and_then(|d| d.value())
+                        .map(|v| format!("{v:.2} GiB"))
+                        .unwrap_or_else(|| "N/A".to_string());
+                    let sys_ram_pct = diag
+                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::SYSTEM_MEM_USAGE))
+                        .and_then(|d| d.value())
+                        .map(|v| format!("{v:.1}%"))
+                        .unwrap_or_else(|| "N/A".to_string());
+
+                    let cpu_name = debug
+                        .sys_info
+                        .as_deref()
+                        .map(|s| sanitize_ascii(&s.cpu, 34))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "CPU".to_string());
+                    let cores_str = debug
+                        .sys_info
+                        .as_deref()
+                        .map(|s| sanitize_ascii(&s.core_count, 8))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "?".to_string());
+                    let sys_mem_total = debug
+                        .sys_info
+                        .as_deref()
+                        .map(|s| sanitize_ascii(&s.memory, 16))
+                        .filter(|s| !s.is_empty());
+                    let sys_ram_str = match sys_mem_total {
+                        Some(tot) => format!("{sys_ram_pct} of {tot}"),
+                        None => sys_ram_pct,
+                    };
+
+                    let gpu_name = debug
+                        .adapter_info
+                        .as_deref()
+                        .map(|a| sanitize_ascii(&a.name, 34))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Unknown GPU".to_string());
+                    let gpu_backend = debug
+                        .adapter_info
+                        .as_deref()
+                        .map(|a| sanitize_ascii(&format!("{:?}", a.backend), 12))
+                        .unwrap_or_else(|| settings.0.graphics_api_enum().as_str().to_string());
+
+                    let mut gpu_ms_sum = 0.0f64;
+                    let mut has_gpu_ms = false;
+                    if let Some(store) = diag {
+                        for d in store.iter() {
+                            let path = d.path().as_str();
+                            let mut segs = path.split('/');
+                            if segs.next() == Some("render")
+                                && segs.next().is_some()
+                                && segs.next() == Some("elapsed_gpu")
+                                && segs.next().is_none()
+                            {
+                                if let Some(val) = d.smoothed() {
+                                    gpu_ms_sum += val;
+                                    has_gpu_ms = true;
+                                }
+                            }
+                        }
+                    }
+                    let gpu_ms = has_gpu_ms.then_some(gpu_ms_sum);
+                    let gpu_usage_str =
+                        match (fps_tracker.cached_sys_gpu_busy, gpu_ms, frame_ms) {
+                            (Some(pct), Some(ms), _) => format!("{pct}% ({ms:.2} ms)"),
+                            (Some(pct), None, _) => format!("{pct}%"),
+                            (None, Some(ms), Some(fms)) if fms > 0.05 => {
+                                let est = ((ms / fms) * 100.0).clamp(0.0, 100.0);
+                                format!("~{est:.0}% ({ms:.2} ms)")
+                            }
+                            (None, Some(ms), _) => format!("{ms:.2} ms"),
+                            (None, None, _) => "N/A".to_string(),
+                        };
+
+                    let mesh_slabs_bytes = diag
+                        .and_then(|d| {
+                            d.get(MeshAllocatorDiagnosticPlugin::slabs_size_diagnostic_path())
+                        })
+                        .and_then(|d| d.value())
+                        .map(|v| v.max(0.0) as u64);
+                    let mut vram_parts: Vec<String> = Vec::new();
+                    if let (Some(alloc), Some(res)) = (
+                        fps_tracker.cached_vram_alloc_bytes,
+                        fps_tracker.cached_vram_reserved_bytes,
+                    ) {
+                        vram_parts.push(format!(
+                            "Alloc {} / Res {}",
+                            format_bytes_iec(alloc),
+                            format_bytes_iec(res),
+                        ));
+                    }
+                    if let Some(slabs) = mesh_slabs_bytes {
+                        vram_parts.push(format!("MeshSlabs {}", format_bytes_iec(slabs)));
+                    }
+                    if let Some(sys_used) = fps_tracker.cached_sys_vram_used {
+                        if let Some(sys_tot) = fps_tracker.cached_sys_vram_total {
+                            vram_parts.push(format!(
+                                "Sys {} / {}",
+                                format_bytes_iec(sys_used),
+                                format_bytes_iec(sys_tot),
+                            ));
+                        } else {
+                            vram_parts.push(format!("Sys {}", format_bytes_iec(sys_used)));
+                        }
+                    }
+                    let vram_str = if vram_parts.is_empty() {
+                        "N/A".to_string()
+                    } else {
+                        vram_parts.join(" | ")
+                    };
+
+                    let mut tot_opaque = 0usize;
+                    let mut vis_opaque = 0usize;
+                    for vis in &debug.visible_chunks {
+                        tot_opaque += 1;
+                        if vis.get() {
+                            vis_opaque += 1;
+                        }
+                    }
+                    let mut tot_water = 0usize;
+                    let mut vis_water = 0usize;
+                    for vis in &debug.visible_water {
+                        tot_water += 1;
+                        if vis.get() {
+                            vis_water += 1;
+                        }
+                    }
+                    let loaded_chunks = world.0.loaded.len();
+                    let dirty_chunks = world.0.dirty_chunks.len();
+                    let updating_chunks = debug
+                        .streamer
+                        .as_deref()
+                        .map(|s| {
+                            s.pending.len()
+                                + s.rebuilding.len()
+                                + s.ready_count()
+                                + s.ready_rebuild_count()
+                        })
+                        .unwrap_or(0);
+
+                    let day_len = crate::lighting::DAY_LENGTH_SECS;
+                    let phase = day_time.0.rem_euclid(day_len);
+                    let day_tag = if phase < day_len * 0.12 {
+                        "Dawn"
+                    } else if phase < day_len * 0.44 {
+                        "Day"
+                    } else if phase < day_len * 0.56 {
+                        "Dusk"
+                    } else if phase < day_len * 0.94 {
+                        "Night"
+                    } else {
+                        "Dawn"
+                    };
+                    let mins_of_day = ((day_time.0 + 360.0).rem_euclid(day_len)) as u32;
+                    let hour = mins_of_day / 60;
+                    let minute = mins_of_day % 60;
+
+                    let hand_item = inv_state
+                        .inventory
+                        .selected_item()
+                        .map(|s| sanitize_ascii(display_name(&s.id), 20))
+                        .unwrap_or_else(|| "Empty".to_string());
+                    let shader_lbl = if shader_state.enabled {
+                        shader_state.profile.as_str()
+                    } else {
+                        "Off"
+                    };
+
                     let dbg = format!(
-                        "FPS {:.0} ({}) | FSR: {} | API: {} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | {} | HP {:.0}/20 XP Lvl {}",
-                        fps,
+                        "PalmBeachCraft F3 Debug | {} | Seed: 0x{:08X}\n\
+                         FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
+                         CPU: {} ({}c) | Usage: App {} / Sys {}\n\
+                         RAM: App {} | Sys: {}\n\
+                         GPU: {} ({}) | Usage: {}\n\
+                         VRAM: {}\n\
+                         Chunks: Vis {}/{} (Water {}/{}) | Loaded {} | Updating {} | Dirty {}\n\
+                         XYZ: {:.1} / {:.1} / {:.1} | Chunk: {}, {} | Biome: {} | {:02}:{:02} ({})\n\
+                         HP: {:.0}/20 | Hunger: {:.0}/20 | XP: Lvl {} | Hand: {}",
+                        if settings.0.creative {
+                            "Creative"
+                        } else {
+                            "Survival"
+                        },
+                        world.0.seed,
+                        diag_fps,
+                        avg_fps,
+                        frame_ms_str,
                         settings.0.frame_limit_label(),
                         settings.0.fsr_mode_enum().as_str(),
-                        settings.0.graphics_api_enum().as_str(),
+                        shader_lbl,
+                        cpu_name,
+                        cores_str,
+                        app_cpu,
+                        sys_cpu,
+                        app_ram,
+                        sys_ram_str,
+                        gpu_name,
+                        gpu_backend,
+                        gpu_usage_str,
+                        vram_str,
+                        vis_opaque,
+                        tot_opaque,
+                        vis_water,
+                        tot_water,
+                        loaded_chunks,
+                        updating_chunks,
+                        dirty_chunks,
                         transform.translation.x,
                         transform.translation.y,
                         transform.translation.z,
                         wx.div_euclid(16),
                         wz.div_euclid(16),
                         biome.name(),
-                        if settings.0.creative { "Creative" } else { "Survival" },
+                        hour,
+                        minute,
+                        day_tag,
                         player.health,
+                        player.hunger,
                         player.xp_level,
+                        hand_item,
                     );
                     set_text_if_changed(&mut text, &dbg);
                 } else {

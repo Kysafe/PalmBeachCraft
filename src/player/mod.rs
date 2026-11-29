@@ -640,3 +640,68 @@ fn rebuild_chunks_around(
         }
     }
 }
+
+#[derive(Component)]
+pub struct HeldTorchLight;
+
+pub fn update_held_torch_light(
+    time: Res<Time>,
+    session: Res<crate::GameSession>,
+    inv_state: Res<crate::InventoryState>,
+    world: Res<crate::WorldState>,
+    player_query: Query<&Transform, (With<Player>, Without<HeldTorchLight>)>,
+    mut light_query: Query<
+        (&mut PointLight, &mut Transform, &mut Visibility),
+        With<HeldTorchLight>,
+    >,
+) {
+    let Ok((mut light, mut light_tf, mut vis)) = light_query.single_mut() else {
+        return;
+    };
+    let holding_torch = session.screen == crate::AppScreen::Playing
+        && inv_state
+            .inventory
+            .selected_item()
+            .is_some_and(|stack| stack.id == "torch");
+
+    if !holding_torch {
+        if light.intensity != 0.0 {
+            light.intensity = 0.0;
+        }
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+
+    let Ok(player_tf) = player_query.single() else {
+        return;
+    };
+
+    let right = player_tf.right().as_vec3();
+    let up = player_tf.up().as_vec3();
+    let forward = player_tf.forward().as_vec3();
+    let mut light_pos = player_tf.translation + right * 0.28 - up * 0.20 + forward * 0.40;
+    let cell = light_pos.floor().as_ivec3();
+    if world.0.block_at_world(cell.x, cell.y, cell.z).solid() {
+        let fallback = player_tf.translation + right * 0.12 - up * 0.16 + forward * 0.14;
+        let fcell = fallback.floor().as_ivec3();
+        light_pos = if world.0.block_at_world(fcell.x, fcell.y, fcell.z).solid() {
+            player_tf.translation - up * 0.10
+        } else {
+            fallback
+        };
+    }
+
+    let t = time.elapsed_secs();
+    let flicker = 1.0 + (t * 6.7).sin() * 0.035 + (t * 14.3).cos() * 0.02;
+    light.color = Color::srgb(1.0, 0.73, 0.42);
+    light.intensity = 15000.0 * flicker;
+    light.range = 16.0;
+    light.radius = 0.25;
+    light_tf.translation = light_pos;
+    if *vis != Visibility::Inherited {
+        *vis = Visibility::Inherited;
+    }
+}
+

@@ -293,6 +293,14 @@ pub struct ChunkStreamer {
 }
 
 impl ChunkStreamer {
+    pub fn ready_count(&self) -> usize {
+        self.ready.len()
+    }
+
+    pub fn ready_rebuild_count(&self) -> usize {
+        self.ready_rebuilds.len()
+    }
+
     pub fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.pending.clear();
@@ -488,6 +496,12 @@ fn main() {
         .add_plugins(render_engine::RenderEnginePlugin)
         .add_plugins(MaterialPlugin::<shader_pack::VoxelMaterial>::default())
         .add_plugins(MaterialPlugin::<sky::SkyMaterial>::default())
+        .add_plugins((
+            bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            bevy::diagnostic::SystemInformationDiagnosticsPlugin,
+            bevy::render::diagnostic::RenderDiagnosticsPlugin,
+            bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
+        ))
         .add_systems(Startup, (render_engine::initialize, setup, ui_hud::setup_ui).chain())
         .add_systems(
             Update,
@@ -520,6 +534,10 @@ fn main() {
                 player::mouse_look,
                 player::move_player,
                 player::block_interaction,
+                player::update_held_torch_light
+                    .after(player::mouse_look)
+                    .after(player::move_player)
+                    .after(ui_hud::handle_hotbar),
                 update_day_night,
                 sky::update_sky_dome,
                 update_shader_uniforms,
@@ -774,6 +792,20 @@ fn setup(
         water_material: water_material.clone(),
         tile_size: atlas_cell,
     });
+
+    commands.spawn((
+        player::HeldTorchLight,
+        PointLight {
+            color: Color::srgb(1.0, 0.73, 0.42),
+            intensity: 0.0,
+            range: 16.0,
+            radius: 0.25,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::default(),
+        Visibility::Hidden,
+    ));
 
     spawn_loaded_chunk_meshes(
         &mut commands,

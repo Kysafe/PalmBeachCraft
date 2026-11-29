@@ -144,12 +144,19 @@ struct MaskCell {
     is_leaves: bool,
     lowered_water: bool,
     ao: [u8; 4],
-    sky_light: u8,
-    block_light: u8,
+    sky_corners: [u8; 4],
+    block_corners: [u8; 4],
 }
 
 #[derive(Clone)]
 struct BorderSlice {
+    blocks: Vec<Block>,
+    sky: Vec<u8>,
+    block_light: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct CornerColumn {
     blocks: Vec<Block>,
     sky: Vec<u8>,
     block_light: Vec<u8>,
@@ -201,16 +208,27 @@ pub struct ChunkBorders {
     pos_x: Option<BorderSlice>,
     neg_z: Option<BorderSlice>,
     pos_z: Option<BorderSlice>,
-    corners: [Option<Vec<Block>>; 4],
+    corners: [Option<CornerColumn>; 4],
 }
 
 impl ChunkBorders {
     pub fn from_world(world: &super::chunk::VoxelWorld, cx: i32, cz: i32) -> Self {
-        let corner_col = |ncx: i32, ncz: i32, lx: usize, lz: usize| -> Option<Vec<Block>> {
+        let corner_col = |ncx: i32, ncz: i32, lx: usize, lz: usize| -> Option<CornerColumn> {
             world.loaded.get(&(ncx, ncz)).map(|c| {
-                (0..H)
-                    .map(|y| c.blocks[ChunkData::idx(lx, y, lz)])
-                    .collect()
+                let mut blocks = Vec::with_capacity(H);
+                let mut sky = Vec::with_capacity(H);
+                let mut block_light = Vec::with_capacity(H);
+                for y in 0..H {
+                    let i = ChunkData::idx(lx, y, lz);
+                    blocks.push(c.blocks[i]);
+                    sky.push(c.sky[i]);
+                    block_light.push(c.block_light[i]);
+                }
+                CornerColumn {
+                    blocks,
+                    sky,
+                    block_light,
+                }
             })
         };
         Self {
@@ -283,10 +301,12 @@ impl MeshVoxelSource for ChunkBorders {
             return self.pos_z.as_ref().map(|s| s.blocks[uy * W + x as usize]);
         }
         match (x, z) {
-            (-1, -1) => self.corners[0].as_ref().map(|c| c[uy]),
-            (x0, -1) if x0 == W as i32 => self.corners[1].as_ref().map(|c| c[uy]),
-            (-1, z0) if z0 == D as i32 => self.corners[2].as_ref().map(|c| c[uy]),
-            (x0, z0) if x0 == W as i32 && z0 == D as i32 => self.corners[3].as_ref().map(|c| c[uy]),
+            (-1, -1) => self.corners[0].as_ref().map(|c| c.blocks[uy]),
+            (x0, -1) if x0 == W as i32 => self.corners[1].as_ref().map(|c| c.blocks[uy]),
+            (-1, z0) if z0 == D as i32 => self.corners[2].as_ref().map(|c| c.blocks[uy]),
+            (x0, z0) if x0 == W as i32 && z0 == D as i32 => {
+                self.corners[3].as_ref().map(|c| c.blocks[uy])
+            }
             _ => None,
         }
     }
@@ -344,7 +364,25 @@ impl MeshVoxelSource for ChunkBorders {
                 })
                 .unwrap_or((15, 0));
         }
-        (15, 0)
+        match (x, z) {
+            (-1, -1) => self.corners[0]
+                .as_ref()
+                .map(|c| (c.sky[uy], c.block_light[uy]))
+                .unwrap_or((15, 0)),
+            (x0, -1) if x0 == W as i32 => self.corners[1]
+                .as_ref()
+                .map(|c| (c.sky[uy], c.block_light[uy]))
+                .unwrap_or((15, 0)),
+            (-1, z0) if z0 == D as i32 => self.corners[2]
+                .as_ref()
+                .map(|c| (c.sky[uy], c.block_light[uy]))
+                .unwrap_or((15, 0)),
+            (x0, z0) if x0 == W as i32 && z0 == D as i32 => self.corners[3]
+                .as_ref()
+                .map(|c| (c.sky[uy], c.block_light[uy]))
+                .unwrap_or((15, 0)),
+            _ => (15, 0),
+        }
     }
 }
 
@@ -508,6 +546,186 @@ fn compute_face_ao<S: MeshVoxelSource>(
     }
 }
 
+fn vertex_smooth_light(
+    center: (u8, u8),
+    o1: bool,
+    l1: (u8, u8),
+    o2: bool,
+    l2: (u8, u8),
+    oc: bool,
+    lc: (u8, u8),
+) -> (u8, u8) {
+    if o1 && o2 {
+        return (
+            (center.0 as u16 * 4).min(60) as u8,
+            (center.1 as u16 * 4).min(60) as u8,
+        );
+    }
+    let mut sum_s = center.0 as u16;
+    let mut sum_b = center.1 as u16;
+    let mut count = 1u16;
+    if !o1 {
+        sum_s += l1.0 as u16;
+        sum_b += l1.1 as u16;
+        count += 1;
+    }
+    if !o2 {
+        sum_s += l2.0 as u16;
+        sum_b += l2.1 as u16;
+        count += 1;
+    }
+    if !oc {
+        sum_s += lc.0 as u16;
+        sum_b += lc.1 as u16;
+        count += 1;
+    }
+    let s = ((sum_s * 4 + count / 2) / count).min(60) as u8;
+    let b = ((sum_b * 4 + count / 2) / count).min(60) as u8;
+    (s, b)
+}
+
+fn compute_face_smooth_light<S: MeshVoxelSource>(
+    chunk: &ChunkData,
+    source: &S,
+    bx: i32,
+    by: i32,
+    bz: i32,
+    face: usize,
+) -> ([u8; 4], [u8; 4]) {
+    let (fx, fy, fz) = match face {
+        0 => (bx + 1, by, bz),
+        1 => (bx - 1, by, bz),
+        2 => (bx, by + 1, bz),
+        3 => (bx, by - 1, bz),
+        4 => (bx, by, bz + 1),
+        _ => (bx, by, bz - 1),
+    };
+
+    if bx > 1
+        && bx < W as i32 - 2
+        && by > 1
+        && by < H as i32 - 2
+        && bz > 1
+        && bz < D as i32 - 2
+    {
+        let center_idx = ChunkData::idx(fx as usize, fy as usize, fz as usize);
+        let center = (chunk.sky[center_idx], chunk.block_light[center_idx]);
+        let tap = |dx: i32, dy: i32, dz: i32| -> (bool, (u8, u8)) {
+            let idx = ChunkData::idx((fx + dx) as usize, (fy + dy) as usize, (fz + dz) as usize);
+            (
+                chunk.blocks[idx].is_opaque(),
+                (chunk.sky[idx], chunk.block_light[idx]),
+            )
+        };
+        let corner = |u: (i32, i32, i32), v: (i32, i32, i32)| -> (u8, u8) {
+            let (o1, l1) = tap(u.0, u.1, u.2);
+            let (o2, l2) = tap(v.0, v.1, v.2);
+            let (oc, lc) = tap(u.0 + v.0, u.1 + v.1, u.2 + v.2);
+            vertex_smooth_light(center, o1, l1, o2, l2, oc, lc)
+        };
+        let c = match face {
+            0 => [
+                corner((0, -1, 0), (0, 0, -1)),
+                corner((0, 1, 0), (0, 0, -1)),
+                corner((0, 1, 0), (0, 0, 1)),
+                corner((0, -1, 0), (0, 0, 1)),
+            ],
+            1 => [
+                corner((0, -1, 0), (0, 0, 1)),
+                corner((0, 1, 0), (0, 0, 1)),
+                corner((0, 1, 0), (0, 0, -1)),
+                corner((0, -1, 0), (0, 0, -1)),
+            ],
+            2 => [
+                corner((-1, 0, 0), (0, 0, -1)),
+                corner((-1, 0, 0), (0, 0, 1)),
+                corner((1, 0, 0), (0, 0, 1)),
+                corner((1, 0, 0), (0, 0, -1)),
+            ],
+            3 => [
+                corner((-1, 0, 0), (0, 0, 1)),
+                corner((-1, 0, 0), (0, 0, -1)),
+                corner((1, 0, 0), (0, 0, -1)),
+                corner((1, 0, 0), (0, 0, 1)),
+            ],
+            4 => [
+                corner((1, 0, 0), (0, -1, 0)),
+                corner((1, 0, 0), (0, 1, 0)),
+                corner((-1, 0, 0), (0, 1, 0)),
+                corner((-1, 0, 0), (0, -1, 0)),
+            ],
+            _ => [
+                corner((-1, 0, 0), (0, -1, 0)),
+                corner((-1, 0, 0), (0, 1, 0)),
+                corner((1, 0, 0), (0, 1, 0)),
+                corner((1, 0, 0), (0, -1, 0)),
+            ],
+        };
+        return (
+            [c[0].0, c[1].0, c[2].0, c[3].0],
+            [c[0].1, c[1].1, c[2].1, c[3].1],
+        );
+    }
+
+    let center = source.light_at(chunk, fx, fy, fz);
+    let tap = |dx: i32, dy: i32, dz: i32| -> (bool, (u8, u8)) {
+        let px = fx + dx;
+        let py = fy + dy;
+        let pz = fz + dz;
+        let occ = solid_for_ao(chunk, source, px, py, pz);
+        let l = if occ { (0, 0) } else { source.light_at(chunk, px, py, pz) };
+        (occ, l)
+    };
+    let corner = |u: (i32, i32, i32), v: (i32, i32, i32)| -> (u8, u8) {
+        let (o1, l1) = tap(u.0, u.1, u.2);
+        let (o2, l2) = tap(v.0, v.1, v.2);
+        let (oc, lc) = tap(u.0 + v.0, u.1 + v.1, u.2 + v.2);
+        vertex_smooth_light(center, o1, l1, o2, l2, oc, lc)
+    };
+    let c = match face {
+        0 => [
+            corner((0, -1, 0), (0, 0, -1)),
+            corner((0, 1, 0), (0, 0, -1)),
+            corner((0, 1, 0), (0, 0, 1)),
+            corner((0, -1, 0), (0, 0, 1)),
+        ],
+        1 => [
+            corner((0, -1, 0), (0, 0, 1)),
+            corner((0, 1, 0), (0, 0, 1)),
+            corner((0, 1, 0), (0, 0, -1)),
+            corner((0, -1, 0), (0, 0, -1)),
+        ],
+        2 => [
+            corner((-1, 0, 0), (0, 0, -1)),
+            corner((-1, 0, 0), (0, 0, 1)),
+            corner((1, 0, 0), (0, 0, 1)),
+            corner((1, 0, 0), (0, 0, -1)),
+        ],
+        3 => [
+            corner((-1, 0, 0), (0, 0, 1)),
+            corner((-1, 0, 0), (0, 0, -1)),
+            corner((1, 0, 0), (0, 0, -1)),
+            corner((1, 0, 0), (0, 0, 1)),
+        ],
+        4 => [
+            corner((1, 0, 0), (0, -1, 0)),
+            corner((1, 0, 0), (0, 1, 0)),
+            corner((-1, 0, 0), (0, 1, 0)),
+            corner((-1, 0, 0), (0, -1, 0)),
+        ],
+        _ => [
+            corner((-1, 0, 0), (0, -1, 0)),
+            corner((-1, 0, 0), (0, 1, 0)),
+            corner((1, 0, 0), (0, 1, 0)),
+            corner((1, 0, 0), (0, -1, 0)),
+        ],
+    };
+    (
+        [c[0].0, c[1].0, c[2].0, c[3].0],
+        [c[0].1, c[1].1, c[2].1, c[3].1],
+    )
+}
+
 #[inline]
 fn ao_factor(ao: u8) -> f32 {
     0.42 + ao as f32 * (0.58 / 3.0)
@@ -647,7 +865,11 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         let max_xz = 9.0 / 16.0;
                         let max_y = 10.0 / 16.0;
                         let (sky, _) = source.light_at(chunk, x, y, z);
-                        let luv = [sky as f32 / 15.0, 1.0];
+                        let sky_f = sky as f32 / 15.0;
+                        let luv_top = [sky_f, 1.0];
+                        let luv_bot = [sky_f, 0.56];
+                        let col_top = [1.0, 0.96, 0.86, 1.0];
+                        let col_bot = [0.78, 0.72, 0.64, 1.0];
                         for face in 0..6 {
                             let base = opaque.positions.len() as u32;
                             opaque.positions.extend(box_quad(
@@ -660,9 +882,17 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                                 face,
                             ));
                             opaque.normals.extend([face_normals[face]; 4]);
-                            opaque.colors.extend([[1.0, 0.96, 0.85, 1.0]; 4]);
+                            let (cols, luvs) = match face {
+                                2 => ([col_top; 4], [luv_top; 4]),
+                                3 => ([col_bot; 4], [luv_bot; 4]),
+                                _ => (
+                                    [col_bot, col_top, col_top, col_bot],
+                                    [luv_bot, luv_top, luv_top, luv_bot],
+                                ),
+                            };
+                            opaque.colors.extend(cols);
                             opaque.uvs.extend(torch_uv_quad(24, face, tile_size));
-                            opaque.light_uvs.extend([luv; 4]);
+                            opaque.light_uvs.extend(luvs);
                             opaque
                                 .indices
                                 .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -768,7 +998,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     } else {
                         compute_face_ao(chunk, source, x, y, z, face)
                     };
-                    let (sky_light, block_light) = source.light_at(chunk, x + dx, y + dy, z + dz);
+                    let (sky_corners, block_corners) =
+                        compute_face_smooth_light(chunk, source, x, y, z, face);
                     let is_leaves = matches!(
                         block,
                         Block::LEAVES
@@ -786,8 +1017,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         is_leaves,
                         lowered_water,
                         ao,
-                        sky_light,
-                        block_light,
+                        sky_corners,
+                        block_corners,
                     });
                     has_any = true;
                 }
@@ -879,18 +1110,41 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     target.normals.extend([face_normals[face]; 4]);
                     target.colors.extend(face_colors_ao(face, cell.ao));
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
-                    let luv = [
-                        cell.sky_light as f32 / 15.0,
-                        if cell.is_leaves {
-                            4.0 + cell.block_light as f32 / 15.0
-                        } else {
-                            cell.block_light as f32 / 15.0
-                        },
+                    let veg_offset = if cell.is_leaves { 4.0 } else { 0.0 };
+                    let luvs = [
+                        [
+                            cell.sky_corners[0] as f32 / 60.0,
+                            veg_offset + cell.block_corners[0] as f32 / 60.0,
+                        ],
+                        [
+                            cell.sky_corners[1] as f32 / 60.0,
+                            veg_offset + cell.block_corners[1] as f32 / 60.0,
+                        ],
+                        [
+                            cell.sky_corners[2] as f32 / 60.0,
+                            veg_offset + cell.block_corners[2] as f32 / 60.0,
+                        ],
+                        [
+                            cell.sky_corners[3] as f32 / 60.0,
+                            veg_offset + cell.block_corners[3] as f32 / 60.0,
+                        ],
                     ];
-                    target.light_uvs.extend([luv; 4]);
+                    target.light_uvs.extend(luvs);
 
                     let ao = cell.ao;
-                    let flip = ao[0] + ao[2] < ao[1] + ao[3];
+                    let diag02 = ao[0] as u16 * 16
+                        + cell.block_corners[0] as u16
+                        + cell.sky_corners[0] as u16
+                        + ao[2] as u16 * 16
+                        + cell.block_corners[2] as u16
+                        + cell.sky_corners[2] as u16;
+                    let diag13 = ao[1] as u16 * 16
+                        + cell.block_corners[1] as u16
+                        + cell.sky_corners[1] as u16
+                        + ao[3] as u16 * 16
+                        + cell.block_corners[3] as u16
+                        + cell.sky_corners[3] as u16;
+                    let flip = diag02 < diag13;
                     if flip {
                         target
                             .indices
