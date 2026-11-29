@@ -23,7 +23,7 @@ use crate::{
     player::Player,
     resource_pack::{HudSpriteAssets, ItemIconAssets, ResourcePack},
     save_load,
-    settings::{GameSettings, UiLanguage},
+    settings::{GameSettings, ShaderEffect, UiLanguage},
     shader_pack::ShaderPackState,
     world::{ChunkMesh, ChunkWaterMesh},
     AppScreen, ChunkEntityMap, ChunkRenderAssets, ChunkStreamer, DayTime, GameSession,
@@ -194,6 +194,18 @@ pub struct PauseModal;
 pub struct OptionsModal;
 
 #[derive(Component)]
+pub struct OptionsPage(SettingsTab);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Shaders,
+    Clouds,
+    Shafts,
+    Water,
+}
+
+#[derive(Component)]
 pub struct LoadingModal;
 
 #[derive(Component)]
@@ -307,6 +319,11 @@ pub enum StoneTextKey {
     CreateAndPlay,
     Cancel,
     ApplyChanges,
+    GeneralOptions,
+    ShaderOptions,
+    CloudOptions,
+    ShaftOptions,
+    WaterOptions,
     BackToGame,
     SaveWorld,
     SaveAndQuit,
@@ -352,6 +369,7 @@ pub enum PauseBtn {
 #[derive(Component, Clone, Copy)]
 pub enum OptionAction {
     Cycle(OptionId),
+    ShowSettingsTab(SettingsTab),
     Apply,
     Cancel,
 }
@@ -369,8 +387,19 @@ pub enum OptionId {
     Bloom,
     AmbientLight,
     ShaderProfile,
+    PbrFormat,
     ResourcePack,
     ShaderPack,
+    ShaderEffect(ShaderEffect),
+    SunshaftsSamples,
+    SunshaftsBlur,
+    CloudVoronoi,
+    CloudPerlin,
+    CloudDensity,
+    CloudThreshold,
+    CausticsThreshold,
+    CausticsBrightness,
+    CausticsSpeed,
     RenderDistance,
     Fov,
     GameMode,
@@ -1130,8 +1159,26 @@ pub fn setup_ui(
                 TextColor(Color::WHITE),
             ));
 
+            root.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(12.0),
+                ..default()
+            }).with_children(|tabs| {
+                for (tab, key, label) in [
+                    (SettingsTab::General, StoneTextKey::GeneralOptions, "General"),
+                    (SettingsTab::Shaders, StoneTextKey::ShaderOptions, "Shader Settings"),
+                    (SettingsTab::Clouds, StoneTextKey::CloudOptions, "Clouds"),
+                    (SettingsTab::Shafts, StoneTextKey::ShaftOptions, "Sun / Moon Shafts"),
+                    (SettingsTab::Water, StoneTextKey::WaterOptions, "Water"),
+                ] {
+                    spawn_stone_action_btn(tabs, key, label,
+                        OptionAction::ShowSettingsTab(tab), Val::Px(142.0), 32.0);
+                }
+            });
+
             // Full-width translucent dark band with subtle top/bottom border lines
             root.spawn((
+                OptionsPage(SettingsTab::General),
                 Node {
                     width: Val::Percent(100.0),
                     padding: UiRect::axes(Val::Px(24.0), Val::Px(8.0)),
@@ -1185,6 +1232,7 @@ pub fn setup_ui(
                         ..default()
                     })
                     .with_children(|row| {
+                        spawn_stone_option_btn(row, OptionId::PbrFormat);
                         spawn_stone_option_btn(row, OptionId::AmbientLight);
                     });
                 });
@@ -1265,6 +1313,67 @@ pub fn setup_ui(
                     TextColor(rgb_u8(255, 224, 120)),
                 ));
             });
+
+            for (tab, items) in [
+                (SettingsTab::Shaders, vec![
+                    OptionId::ShaderPack, OptionId::ShaderProfile, OptionId::Shadows, OptionId::Bloom,
+                    OptionId::ShaderEffect(ShaderEffect::Stars),
+                    OptionId::ShaderEffect(ShaderEffect::SkyLights),
+                    OptionId::ShaderEffect(ShaderEffect::Pbr),
+                    OptionId::ShaderEffect(ShaderEffect::NormalMaps),
+                    OptionId::ShaderEffect(ShaderEffect::AmbientOcclusion),
+                    OptionId::ShaderEffect(ShaderEffect::Environment),
+                    OptionId::ShaderEffect(ShaderEffect::Wind),
+                    OptionId::ShaderEffect(ShaderEffect::ColorGrade),
+                    OptionId::ShaderEffect(ShaderEffect::TorchGlow),
+                    OptionId::ShaderEffect(ShaderEffect::DistanceFog),
+                    OptionId::ShaderEffect(ShaderEffect::DepthOfField),
+                    OptionId::ShaderEffect(ShaderEffect::LensFlare),
+                    OptionId::ShaderEffect(ShaderEffect::Vignette),
+                    OptionId::ShaderEffect(ShaderEffect::TerrainVariation),
+                ]),
+                (SettingsTab::Clouds, vec![
+                    OptionId::ShaderEffect(ShaderEffect::Clouds),
+                    OptionId::ShaderEffect(ShaderEffect::CloudHaze),
+                    OptionId::CloudVoronoi, OptionId::CloudPerlin,
+                    OptionId::CloudDensity, OptionId::CloudThreshold,
+                ]),
+                (SettingsTab::Shafts, vec![
+                    OptionId::ShaderEffect(ShaderEffect::SunShafts),
+                    OptionId::ShaderEffect(ShaderEffect::VolumetricFog),
+                    OptionId::SunshaftsSamples, OptionId::SunshaftsBlur,
+                ]),
+                (SettingsTab::Water, vec![
+                    OptionId::ShaderEffect(ShaderEffect::WaterWaves),
+                    OptionId::ShaderEffect(ShaderEffect::WaterDisplacement),
+                    OptionId::ShaderEffect(ShaderEffect::WaterSsr),
+                    OptionId::ShaderEffect(ShaderEffect::WaterDepth),
+                    OptionId::ShaderEffect(ShaderEffect::Underwater),
+                    OptionId::ShaderEffect(ShaderEffect::Caustics),
+                    OptionId::CausticsThreshold, OptionId::CausticsBrightness,
+                    OptionId::CausticsSpeed,
+                ]),
+            ] {
+                root.spawn((OptionsPage(tab), Node {
+                    display: Display::None,
+                    width: Val::Px(760.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(3.0),
+                    ..default()
+                })).with_children(|panel| {
+                    for pair in items.chunks(2) {
+                        panel.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(10.0),
+                            ..default()
+                        }).with_children(|row| {
+                            for &id in pair {
+                                spawn_stone_option_btn(row, id);
+                            }
+                        });
+                    }
+                });
+            }
 
             // Bottom Apply Changes + Cancel buttons
             root.spawn(Node {
@@ -3665,6 +3774,7 @@ fn format_option_label(
         OptionId::FrameLimit => {
             format!("{}: {}", tr(lang, "Max FPS", "Limit FPS"), s.frame_limit_label())
         }
+        OptionId::PbrFormat => format!("PBR: {}", s.pbr_format),
         OptionId::ShaderProfile => {
             format!(
                 "{}: {}",
@@ -3693,13 +3803,33 @@ fn format_option_label(
             let truncated: String = short.chars().take(16).collect();
             format!("{}: {truncated}", tr(lang, "Resource Pack", "Paczka"))
         }
+        OptionId::CloudVoronoi => format!("{}: {}%", tr(lang, "Cloud Voronoi", "Voronoi chmur"), s.cloud_voronoi),
+        OptionId::CloudPerlin => format!("{}: {}%", tr(lang, "Cloud Perlin detail", "Detal Perlina"), s.cloud_perlin),
+        OptionId::CloudDensity => format!("{}: {}%", tr(lang, "Cloud density", "Gestosc chmur"), s.cloud_density),
+        OptionId::CloudThreshold => format!("{}: {}%", tr(lang, "Cloud density threshold", "Prog gestosci"), s.cloud_density_threshold),
+        OptionId::CausticsThreshold => format!("{}: {}%", tr(lang, "Caustics threshold", "Prog kaustyki"), s.caustics_threshold),
+        OptionId::CausticsBrightness => format!("{}: {}%", tr(lang, "Caustics brightness", "Jasnosc kaustyki"), s.caustics_brightness),
+        OptionId::CausticsSpeed => format!("{}: {}%", tr(lang, "Caustics speed", "Predkosc kaustyki"), s.caustics_speed),
+        OptionId::SunshaftsSamples => format!("{}: {}", tr(lang, "Sunshafts Samples", "Probki promieni"), s.sunshafts_samples.clamp(4, 32)),
+        OptionId::SunshaftsBlur => {
+            let amount = ["Off", "Low", "Medium", "High"][s.sunshafts_blur.min(3) as usize];
+            format!("{}: {amount}", tr(lang, "Sunshafts Blur", "Rozmycie promieni"))
+        }
+        OptionId::ShaderEffect(ShaderEffect::SunShafts) => {
+            let power = match s.sunshafts_level() {
+                0 => "Off".to_owned(),
+                level => format!("{level}×"),
+            };
+            format!("{}: {power}", tr(lang, "Sunshafts Power", "Sila promieni"))
+        }
+        OptionId::ShaderEffect(effect) => {
+            let (en, pl) = effect.labels();
+            let state = if s.shader_effect(effect) { "ON" } else { "OFF" };
+            format!("{}: {state}", tr(lang, en, pl))
+        }
         OptionId::ShaderPack => {
             let st = if s.shaders_enabled { "ON" } else { "OFF" };
-            let name = shader_state
-                .selected_pack
-                .as_deref()
-                .unwrap_or("Built-in");
-            format!("{}: {st} ({name})", tr(lang, "Shader Pack", "Shadery"))
+            format!("{}: {st}", tr(lang, "Built-in shader effects", "Wbudowane efekty"))
         }
         OptionId::RenderDistance => {
             format!(
@@ -3847,6 +3977,11 @@ fn translate_stone_key(key: StoneTextKey, lang: UiLanguage) -> &'static str {
         StoneTextKey::Back => tr(lang, "Back", "Powrot"),
         StoneTextKey::CreateAndPlay => tr(lang, "Create & Play", "Utworz i Graj"),
         StoneTextKey::Cancel => tr(lang, "Cancel", "Anuluj"),
+        StoneTextKey::GeneralOptions => tr(lang, "General", "Ogolne"),
+        StoneTextKey::CloudOptions => tr(lang, "Clouds", "Chmury"),
+        StoneTextKey::ShaftOptions => tr(lang, "Sun / Moon Shafts", "Promienie"),
+        StoneTextKey::WaterOptions => tr(lang, "Water", "Woda"),
+        StoneTextKey::ShaderOptions => tr(lang, "Shader Settings", "Ustawienia shaderow"),
         StoneTextKey::ApplyChanges => tr(lang, "Apply Changes", "Zastosuj Zmiany"),
         StoneTextKey::BackToGame => tr(lang, "Back to Game", "Wroc do Gry"),
         StoneTextKey::SaveWorld => tr(lang, "Save World", "Zapisz Swiat"),
@@ -3996,6 +4131,7 @@ pub fn options_actions(
     mut audio: ResMut<AudioState>,
     mut assets: OptionsAssetParams,
     btns: Query<(&Interaction, &OptionAction)>,
+    mut pages: Query<(&OptionsPage, &mut Node)>,
 ) {
     if !menu.options_open {
         return;
@@ -4014,6 +4150,13 @@ pub fn options_actions(
             continue;
         }
         match *action {
+            OptionAction::ShowSettingsTab(tab) => {
+                for (page, mut node) in &mut pages {
+                    node.display = if page.0 == tab { Display::Flex } else { Display::None };
+                }
+                audio.play(Cue::UiClick);
+                return;
+            }
             OptionAction::Cycle(id) => {
                 let draft = menu
                     .draft_settings
@@ -4035,6 +4178,11 @@ pub fn options_actions(
                     OptionId::Shadows => draft.shadows_enabled = !draft.shadows_enabled,
                     OptionId::Bloom => draft.bloom_enabled = !draft.bloom_enabled,
                     OptionId::AmbientLight => draft.step_ambient_light(forward),
+                    OptionId::PbrFormat => {
+                        let choices = ["Auto", "labPBR", "seusPBR"];
+                        let index = choices.iter().position(|v| *v == draft.pbr_format).unwrap_or(0);
+                        draft.pbr_format = choices[(index + if forward { 1 } else { 2 }) % 3].into();
+                    }
                     OptionId::ShaderProfile => {
                         let next_prof = if forward {
                             crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile).next()
@@ -4063,6 +4211,54 @@ pub fn options_actions(
                         draft.selected_pack = Some(choices[next_idx].clone());
                     }
                     OptionId::ShaderPack => draft.shaders_enabled = !draft.shaders_enabled,
+                    OptionId::CloudVoronoi => {
+                        let levels = [0, 14, 28, 50, 75, 100];
+                        let index = levels.iter().position(|&n| n == draft.cloud_voronoi).unwrap_or(2);
+                        draft.cloud_voronoi = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::CloudPerlin => {
+                        let levels = [0, 14, 28, 50, 75, 100];
+                        let index = levels.iter().position(|&n| n == draft.cloud_perlin).unwrap_or(2);
+                        draft.cloud_perlin = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::CloudDensity => {
+                        let levels = [25, 50, 75, 100, 125, 150, 200];
+                        let index = levels.iter().position(|&n| n == draft.cloud_density).unwrap_or(3);
+                        draft.cloud_density = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::CloudThreshold => {
+                        let levels = [25, 35, 48, 55, 65, 75];
+                        let index = levels.iter().position(|&n| n == draft.cloud_density_threshold).unwrap_or(2);
+                        draft.cloud_density_threshold = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::CausticsThreshold => {
+                        let levels = [12, 25, 40, 50, 60, 70];
+                        let index = levels.iter().position(|&n| n == draft.caustics_threshold).unwrap_or(2);
+                        draft.caustics_threshold = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::CausticsBrightness => {
+                        let levels = [15, 30, 48, 65, 85, 100];
+                        let index = levels.iter().position(|&n| n == draft.caustics_brightness).unwrap_or(2);
+                        draft.caustics_brightness = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::CausticsSpeed => {
+                        let levels = [50, 100, 150, 200, 300, 400];
+                        let index = levels.iter().position(|&n| n == draft.caustics_speed).unwrap_or(3);
+                        draft.caustics_speed = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::SunshaftsSamples => {
+                        let levels = GameSettings::SHAFT_SAMPLE_OPTIONS;
+                        let index = levels.iter().position(|&n| n == draft.sunshafts_samples).unwrap_or(1);
+                        draft.sunshafts_samples = levels[(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::SunshaftsBlur => {
+                        draft.sunshafts_blur = (draft.sunshafts_blur.min(3) + if forward { 1 } else { 3 }) % 4;
+                    }
+                    OptionId::ShaderEffect(ShaderEffect::SunShafts) => {
+                        draft.sunshafts_power = (draft.sunshafts_level() + if forward { 1 } else { 6 }) % 7;
+                        draft.shader_effects |= ShaderEffect::SunShafts.bit();
+                    }
+                    OptionId::ShaderEffect(effect) => draft.shader_effects ^= effect.bit(),
                     OptionId::RenderDistance => {
                         let delta = if forward { 2 } else { -2 };
                         let cur = draft.render_distance as i16 + delta;
@@ -4127,7 +4323,8 @@ pub fn options_actions(
             }
             OptionAction::Apply => {
                 if let Some(draft) = menu.draft_settings.take() {
-                    let pack_changed = draft.selected_pack != settings.0.selected_pack;
+                    let pack_changed = draft.selected_pack != settings.0.selected_pack
+                        || draft.pbr_format != settings.0.pbr_format;
                     let backend_changed = draft.graphics_api != settings.0.graphics_api
                         || draft.render_engine != settings.0.render_engine;
                     if backend_changed {

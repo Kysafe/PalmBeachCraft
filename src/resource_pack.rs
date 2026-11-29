@@ -31,6 +31,7 @@ pub struct BlockAtlas {
     pub image: Image,
     pub normal_height_image: Image,
     pub orm_image: Image,
+    pub specular_image: Image,
     pub tile_size: u32,
 }
 
@@ -244,7 +245,18 @@ impl ResourcePack {
         Some(rgba)
     }
 
-    pub fn build_block_atlas(&self) -> BlockAtlas {
+    pub fn build_block_atlas(&self, pbr_format: &str) -> BlockAtlas {
+        let lab = match pbr_format.to_ascii_lowercase().as_str() {
+            "labpbr" => true,
+            "seuspbr" => false,
+            _ => self.root.as_ref().and_then(|root| {
+                let path = "assets/minecraft/optifine/texture.properties";
+                if root.is_dir() { fs::read(root.join(path)).ok() }
+                else { Self::zip_bytes(root, path) }
+            }).map(|bytes| String::from_utf8_lossy(&bytes).lines().any(|line| {
+                line.split_once('=').map(|(key,value)| key.trim() == "format" && value.trim().starts_with("lab-pbr")).unwrap_or(false)
+            })).unwrap_or(false),
+        };
         const PATHS: [&str; 59] = [
             "block/grass_block_top",     // 0
             "block/grass_block_side",    // 1
@@ -334,6 +346,7 @@ impl ResourcePack {
         let mut atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
         let mut normal_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
         let mut orm_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
+        let mut specular_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
         for (i, source) in decoded.into_iter().enumerate() {
             let mut tile = match source {
                 Some(image) => {
@@ -393,18 +406,44 @@ impl ResourcePack {
 
             // Normal + height tile: use resource pack `<path>_n` if present, else Sobel from albedo luminance
             let normal_name = format!("{}_n", PATHS[i]);
-            let normal_tile = match self.load_square_rgba(&normal_name) {
+            let normal_source = self.load_square_rgba(&normal_name);
+            let mut normal_tile = match normal_source.as_ref() {
                 Some(nimg) => {
-                    image::imageops::resize(&nimg, cell, cell, image::imageops::FilterType::Nearest)
+                    image::imageops::resize(nimg, cell, cell, image::imageops::FilterType::Nearest)
                 }
                 None => generate_normal_height_tile(&tile, PATHS[i]),
             };
 
             // ORM tile (R = AO, G = Roughness, B = Metallic, A = 255)
-            let orm_tile = generate_orm_tile(&tile, PATHS[i]);
+            let mut orm_tile = generate_orm_tile(&tile, PATHS[i]);
+            // Internal specular RGBA: dielectric F0, emission, reserved, reserved.
+            let mut specular_tile = RgbaImage::from_pixel(cell, cell, image::Rgba([10, 0, 0, 255]));
+            let specular = self.load_square_rgba(&format!("{}_s", PATHS[i])).map(|img|
+                image::imageops::resize(&img, cell, cell, image::imageops::FilterType::Nearest));
+            for y in 0..cell { for x in 0..cell {
+                if lab && normal_source.is_some() {
+                    let n = normal_tile.get_pixel_mut(x, y);
+                    orm_tile.get_pixel_mut(x, y)[0] = n[2];
+                    let nx = n[0] as f32 / 127.5 - 1.0;
+                    let ny = n[1] as f32 / 127.5 - 1.0;
+                    n[2] = ((1.0 - nx * nx - ny * ny).max(0.0).sqrt() * 127.5 + 127.5).round() as u8;
+                }
+                if let Some(spec) = &specular {
+                    let p = spec.get_pixel(x, y);
+                    let orm = orm_tile.get_pixel_mut(x, y);
+                    let (roughness, metallic, f0, emission) = decode_pbr_specular(p.0, lab);
+                    orm[1] = roughness;
+                    orm[2] = metallic;
+                    let dst = specular_tile.get_pixel_mut(x, y);
+                    dst[0] = f0;
+                    dst[1] = emission;
+                }
+            }}
+
 
             let col = (i as u32 % ATLAS_COLS) as i64;
             let row = (i as u32 / ATLAS_COLS) as i64;
+            image::imageops::replace(&mut specular_atlas, &specular_tile, col * cell as i64, row * cell as i64);
             image::imageops::replace(&mut atlas, &tile, col * cell as i64, row * cell as i64);
             image::imageops::replace(
                 &mut normal_atlas,
@@ -460,7 +499,10 @@ impl ResourcePack {
         );
         orm_image.sampler = ImageSampler::Descriptor(Self::nearest_sampler());
 
+        let mut specular_image = orm_image.clone();
+        specular_image.data = Some(specular_atlas.into_raw());
         BlockAtlas {
+            specular_image,
             image,
             normal_height_image,
             orm_image,
@@ -1170,3 +1212,32 @@ fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
     }
 }
 
+
+// Convert pack channels into the renderer's linear material maps.
+fn decode_pbr_specular(p: [u8; 4], lab: bool) -> (u8, u8, u8, u8) {
+    let roughness = 255 - p[0];
+    if lab {
+        (roughness, if p[1] >= 230 { 255 } else { 0 },
+            if p[1] < 230 { p[1] } else { 10 },
+            if p[3] == 255 { 0 } else { p[3] })
+    } else {
+        (roughness, p[1], 10, p[2])
+    }
+}
+
+#[cfg(test)]
+mod pbr_format_tests {
+    use super::decode_pbr_specular;
+    #[test]
+    fn lab_dielectric_keeps_f0_and_ignores_opaque_alpha() {
+        assert_eq!(decode_pbr_specular([200, 229, 120, 255], true), (55, 0, 229, 0));
+    }
+    #[test]
+    fn lab_metal_threshold_and_emission() {
+        assert_eq!(decode_pbr_specular([255, 230, 0, 254], true), (0, 255, 10, 254));
+    }
+    #[test]
+    fn seus_reads_metal_and_emission_from_different_channels() {
+        assert_eq!(decode_pbr_specular([64, 128, 192, 255], false), (191, 128, 10, 192));
+    }
+}

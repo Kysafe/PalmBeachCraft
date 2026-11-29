@@ -1,8 +1,9 @@
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::globals;
-import bevy_pbr::render::forward_io::{Vertex, VertexOutput};
+import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+import package::shaders::voxel_shader::{shader_cfg, water_normal_texture, water_normal_sampler};
 
 fn sway_leaves_pos(world_pos: vec4<f32>, t: f32) -> vec4<f32> {
     var out = world_pos;
@@ -17,7 +18,7 @@ fn sway_leaves_pos(world_pos: vec4<f32>, t: f32) -> vec4<f32> {
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
-    var vertex = vertex_no_morph;
+    let vertex = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
 
     var world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
 
@@ -33,9 +34,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         var swayed_pos = world_pos;
 
         @if(VERTEX_UVS_B) {
-            if vertex.uv_b.y > 3.5 {
+            if (shader_cfg.effects & (1u << 12u)) != 0u && shader_cfg.freeze_geometry == 0.0 && vertex.uv_b.y > 3.5 {
                 swayed_pos = sway_leaves_pos(world_pos, globals.time);
-            } else if vertex.uv_b.y > 1.5 {
+            } else if (shader_cfg.effects & (1u << 12u)) != 0u && shader_cfg.freeze_geometry == 0.0 && vertex.uv_b.y > 1.5 {
                 let local_h = fract(vertex.position.y);
                 if local_h > 0.1 {
                     let t = globals.time;
@@ -48,7 +49,16 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
             }
         }
 
-        out.world_position = world_pos;
+        if (shader_cfg.effects & (1u << 9u)) != 0u && shader_cfg.is_water != 0u && shader_cfg.enabled != 0u && shader_cfg.freeze_geometry == 0.0 {
+            let uv = world_pos.xz;
+            let t = globals.time;
+            let wave_a = textureSampleLevel(water_normal_texture, water_normal_sampler,
+                uv * 0.12 + t * vec2<f32>(0.180, 0.090), 0.0).xy * 2.0 - 1.0;
+            let wave_b = textureSampleLevel(water_normal_texture, water_normal_sampler,
+                uv * 0.21 + t * vec2<f32>(-0.110, 0.160), 0.0).xy * 2.0 - 1.0;
+            swayed_pos.y += dot(wave_a + wave_b, vec2<f32>(0.14, 0.09)) * shader_cfg.water_wave_strength;
+        }
+        out.world_position = select(world_pos, swayed_pos, shader_cfg.is_water != 0u);
         out.position = position_world_to_clip(swayed_pos.xyz);
     }
 

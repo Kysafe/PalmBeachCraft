@@ -1,3 +1,5 @@
+use crate::settings::ShaderEffect;
+use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod render_engine;
 mod inventory_crafting;
@@ -437,7 +439,7 @@ fn main() {
         .map(|n| n.get().saturating_sub(2).clamp(2, 8))
         .unwrap_or(4);
 
-    let initial_shadow_size = if shader_state.enabled {
+    let initial_shadow_size = if settings.active_shader_effects() != 0 {
         shader_state.profile.shadow_map_size()
     } else {
         1024
@@ -493,6 +495,8 @@ fn main() {
         .insert_resource(audio::AmbientSoundState::default())
         .add_plugins(
             DefaultPlugins
+                .build()
+                .disable::<bevy::ui_widgets::MenuPlugin>()
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
                         backends: Some(chosen_backends),
@@ -511,6 +515,11 @@ fn main() {
                     ..default()
                 }),
         )
+        .insert_gizmo_config(ChunkWireframeGizmos, GizmoConfig {
+            depth_bias: -0.0002,
+            ..default()
+        })
+        .add_systems(PostUpdate, draw_chunk_wireframe.after(VisibilitySystems::CheckVisibility))
         .add_plugins(render_engine::RenderEnginePlugin)
         .add_plugins(MaterialPlugin::<shader_pack::VoxelMaterial>::default())
         .add_plugins(MaterialPlugin::<sky::SkyMaterial>::default())
@@ -635,12 +644,14 @@ fn setup(
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
-    let enabled_flag = u32::from(shader_state.enabled);
+    let enabled_flag = u32::from(settings.0.active_shader_effects() != 0);
 
     let cam_pos = microscene.focus + microscene.base_offset;
     let cam_look = microscene.focus + Vec3::new(0.0, -0.4, 2.5);
     let mut cam = commands.spawn((
         Camera3d::default(),
+        sky::SkyUniform::default(),
+        bevy::core_pipeline::prepass::DepthPrepass,
         Transform::from_translation(cam_pos).looking_at(cam_look, Vec3::Y),
         Msaa::Off,
         Tonemapping::None,
@@ -674,11 +685,7 @@ fn setup(
             },
             ..default()
         },
-        if shader_state.enabled && profile_level >= 1 {
-            ShadowFilteringMethod::Gaussian
-        } else {
-            ShadowFilteringMethod::Hardware2x2
-        },
+        ShadowFilteringMethod::Gaussian,
         Player::default(),
         PlayerInput::default(),
     ));
@@ -693,7 +700,7 @@ fn setup(
         });
     }
 
-    if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+    if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() && settings.0.shader_effect(ShaderEffect::VolumetricFog) {
         cam.insert(VolumetricFog {
             ambient_intensity: 0.008,
             step_count: if profile_level >= 3 { 48 } else { 32 },
@@ -701,7 +708,7 @@ fn setup(
             ..default()
         });
     }
-    if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() {
+    if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() && settings.0.shader_effect(ShaderEffect::DepthOfField) {
         cam.insert(DepthOfField {
             mode: DepthOfFieldMode::Gaussian,
             focal_distance: 28.0,
@@ -721,17 +728,17 @@ fn setup(
             ..default()
         },
         CascadeShadowConfigBuilder {
-            num_cascades: 3,
+            num_cascades: 4,
             minimum_distance: 0.5,
             maximum_distance: 110.0,
-            first_cascade_far_bound: 24.0,
+            first_cascade_far_bound: 12.0,
             overlap_proportion: 0.25,
             ..default()
         }
         .build(),
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.9, -0.7, 0.0)),
     ));
-    if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+    if settings.0.shadows_enabled && settings.0.shader_effect(ShaderEffect::SunShafts) && shader_state.enabled && shader_state.profile.use_volumetric_fog() && settings.0.shader_effect(ShaderEffect::VolumetricFog) {
         sun.insert(VolumetricLight);
     }
 
@@ -739,24 +746,26 @@ fn setup(
         FogVolume {
             density_factor: if !fsr_active
                 && shader_state.enabled
-                && shader_state.profile.use_volumetric_fog()
+                && shader_state.profile.use_volumetric_fog() && settings.0.shader_effect(ShaderEffect::VolumetricFog)
             {
-                0.0008
+                0.003
             } else {
                 0.0
             },
-            scattering: 0.15,
+            scattering: 0.32,
             absorption: 0.02,
-            scattering_asymmetry: 0.65,
+            scattering_asymmetry: 0.72,
             fog_color: Color::srgb(0.04, 0.06, 0.12),
             light_tint: Color::srgb(0.75, 0.80, 0.95),
-            light_intensity: 0.06,
+            light_intensity: 0.65,
             ..default()
         },
         Transform::from_translation(cam_pos).with_scale(Vec3::new(160.0, 96.0, 160.0)),
     ));
 
-    sky::spawn_sky_dome(&mut commands, &mut meshes, &mut sky_materials, &shader_state);
+    let star_map = render_engine::environment_textures::load(&mut images, "starmap_2020_4k.exr", true);
+    let water_normal = render_engine::environment_textures::load(&mut images, "water_normal.jpg", false);
+    sky::spawn_sky_dome(&mut commands, &mut meshes, &mut sky_materials, &shader_state, star_map);
 
     let item_icons = pack.build_item_icons(&mut images);
     commands.insert_resource(item_icons);
@@ -777,11 +786,12 @@ fn setup(
     commands.insert_resource(crack_assets);
     commands.insert_resource(audio::AudioBank::load(&asset_server));
 
-    let atlas = pack.build_block_atlas();
+    let atlas = pack.build_block_atlas(&settings.0.pbr_format);
     let atlas_cell = atlas.tile_size;
     let texture_handle = images.add(atlas.image);
     let normal_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
+    let specular_handle = images.add(atlas.specular_image);
 
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
     let material = materials.add(shader_pack::VoxelMaterial {
@@ -795,7 +805,7 @@ fn setup(
         },
         extension: shader_pack::VoxelShaderExtension {
             settings: shader_pack::VoxelShaderUniform {
-                time: 0.0,
+                caustics_threshold: f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0,
                 enabled: enabled_flag,
                 is_water: 0,
                 sun_factor: 1.0,
@@ -805,15 +815,17 @@ fn setup(
                 shadow_boost: shadow,
                 ao_strength,
                 hemisphere_intensity,
-                wind_strength: 0.6,
+                caustics_speed: f32::from(settings.0.caustics_speed.clamp(50, 400)) / 100.0,
                 profile_level,
                 ambient_light,
-                _pad0: 0.0,
-                _pad1: 0.0,
-                _pad2: 0.0,
+                freeze_geometry: 0.0,
+                effects: settings.0.active_shader_effects(),
+                caustics_brightness: f32::from(settings.0.caustics_brightness.min(100)) / 100.0,
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
+            specular_atlas: Some(specular_handle.clone()),
+            water_normal: Some(water_normal.clone()),
         },
     });
 
@@ -823,12 +835,18 @@ fn setup(
             base_color_texture: Some(texture_handle),
             alpha_mode: AlphaMode::Blend,
             perceptual_roughness: 0.12,
-            reflectance: 0.8,
+            reflectance: 0.5,
+            specular_transmission: if shader_state.enabled && settings.0.shader_effect(ShaderEffect::WaterSsr) {
+                0.01
+            } else {
+                0.0
+            },
+            ior: 1.333,
             ..default()
         },
         extension: shader_pack::VoxelShaderExtension {
             settings: shader_pack::VoxelShaderUniform {
-                time: 0.0,
+                caustics_threshold: f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0,
                 enabled: enabled_flag,
                 is_water: 1,
                 sun_factor: 1.0,
@@ -838,15 +856,17 @@ fn setup(
                 shadow_boost: shadow,
                 ao_strength,
                 hemisphere_intensity,
-                wind_strength: 0.0,
+                caustics_speed: f32::from(settings.0.caustics_speed.clamp(50, 400)) / 100.0,
                 profile_level,
                 ambient_light,
-                _pad0: 0.0,
-                _pad1: 0.0,
-                _pad2: 0.0,
+                freeze_geometry: 0.0,
+                effects: settings.0.active_shader_effects(),
+                caustics_brightness: f32::from(settings.0.caustics_brightness.min(100)) / 100.0,
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
+            specular_atlas: Some(specular_handle),
+            water_normal: Some(water_normal),
         },
     });
 
@@ -1111,17 +1131,19 @@ pub fn reload_resource_pack_assets(
         .unwrap_or_else(|| PathBuf::from("resourcepacks"));
     *pack = resource_pack::ResourcePack::load_selected(&pack_dir, settings.selected_pack.as_deref());
 
-    let atlas = pack.build_block_atlas();
+    let atlas = pack.build_block_atlas(&settings.pbr_format);
     render_assets.tile_size = atlas.tile_size;
     let tex_handle = images.add(atlas.image);
     let norm_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
+    let specular_handle = images.add(atlas.specular_image);
 
     for handle in [&render_assets.material, &render_assets.water_material] {
         if let Some(mut mat) = materials.get_mut(handle) {
             mat.base.base_color_texture = Some(tex_handle.clone());
             mat.extension.normal_height_atlas = Some(norm_handle.clone());
             mat.extension.orm_atlas = Some(orm_handle.clone());
+            mat.extension.specular_atlas = Some(specular_handle.clone());
         }
     }
 
@@ -1399,7 +1421,6 @@ fn quick_save_shortcut(
 }
 
 fn update_shader_uniforms(
-    time: Res<Time>,
     day_time: Res<DayTime>,
     shader_state: Res<shader_pack::ShaderPackState>,
     settings: Res<RuntimeSettings>,
@@ -1412,19 +1433,17 @@ fn update_shader_uniforms(
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
-    let enabled = u32::from(shader_state.enabled);
+    let effects = settings.0.active_shader_effects();
+    let enabled = u32::from(effects != 0);
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
 
-    if shader_state.enabled
-        || shader_state.is_changed()
+    if shader_state.is_changed()
         || settings.is_changed()
         || (sun_factor - *last_sun).abs() >= 0.002
     {
         *last_sun = sun_factor;
-        let elapsed = time.elapsed_secs();
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
-                mat.extension.settings.time = elapsed;
                 mat.extension.settings.enabled = enabled;
                 mat.extension.settings.sun_factor = sun_factor;
                 mat.extension.settings.water_wave_strength = wave;
@@ -1434,6 +1453,19 @@ fn update_shader_uniforms(
                 mat.extension.settings.ao_strength = ao_strength;
                 mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
                 mat.extension.settings.profile_level = profile_level;
+                mat.extension.settings.effects = effects;
+                mat.extension.settings.caustics_threshold = f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0;
+                mat.extension.settings.caustics_brightness = f32::from(settings.0.caustics_brightness.min(100)) / 100.0;
+                mat.extension.settings.caustics_speed = f32::from(settings.0.caustics_speed.clamp(50, 400)) / 100.0;
+                if mat.extension.settings.is_water != 0 {
+                    mat.base.specular_transmission = if shader_state.enabled
+                        && settings.0.shader_effect(ShaderEffect::WaterSsr)
+                    {
+                        0.01
+                    } else {
+                        0.0
+                    };
+                }
                 mat.extension.settings.ambient_light = ambient_light;
             }
         }
@@ -1463,7 +1495,8 @@ fn update_day_night(
         (&mut DirectionalLight, &mut Transform),
         (Without<Player>, Without<FogVolume>),
     >,
-    mut fogs: Query<&mut DistanceFog>,
+    world: Res<WorldState>,
+    mut fogs: Query<(&mut DistanceFog, &mut render_engine::bsl_post::BslPostSettings)>,
     player_query: Query<&Transform, (With<Player>, Without<FogVolume>)>,
     mut fog_volumes: Query<(&mut FogVolume, &mut Transform), Without<Player>>,
 ) {
@@ -1534,9 +1567,21 @@ fn update_day_night(
         };
         transform.look_to(-light_dir, up);
     }
-    if let Ok(mut fog) = fogs.single_mut() {
-        fog.color = horizon;
-        if in_menu_scene {
+    let underwater = settings.0.shader_effect(ShaderEffect::Underwater) && !in_menu_scene && player_query.single().is_ok_and(|camera| {
+        let position = camera.translation;
+        let cell = position.floor().as_ivec3();
+        world.0.block_at_world(cell.x, cell.y, cell.z) == world::Block::WATER
+            && (position.y - (cell.y as f32) < 0.88
+                || world.0.block_at_world(cell.x, cell.y + 1, cell.z) == world::Block::WATER)
+    });
+    if let Ok((mut fog, mut post)) = fogs.single_mut() {
+        let target = if underwater { 1.0 } else { 0.0 };
+        post.underwater += (target - post.underwater) * (1.0 - (-12.0 * time.delta_secs()).exp());
+        fog.color = if settings.0.shader_effect(ShaderEffect::DistanceFog) { horizon } else { Color::NONE };
+        if underwater {
+            fog.color = Color::linear_rgb(0.018, 0.12, 0.16);
+            fog.falloff = FogFalloff::Exponential { density: 0.085 };
+        } else if in_menu_scene {
             let drift = (time.elapsed_secs() * 0.35).sin() * 2.5;
             fog.falloff = FogFalloff::Linear {
                 start: 16.0 + drift,
@@ -1544,10 +1589,7 @@ fn update_day_night(
             };
         } else {
             let end = (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0);
-            fog.falloff = FogFalloff::Linear {
-                start: (end * 0.65).max(36.0),
-                end,
-            };
+            fog.falloff = FogFalloff::ExponentialSquared { density: 1.8 / end };
         }
     }
     if let Ok((mut vol, mut vol_tf)) = fog_volumes.single_mut() {
@@ -1556,11 +1598,12 @@ fn update_day_night(
         }
         vol.fog_color = horizon;
         vol.light_tint = sun_col;
+        vol.light_intensity = 0.65 * settings.0.sunshafts_multiplier();
         vol.density_factor = if !render_engine::fsr_active_for(&settings.0)
             && shader_state.enabled
-            && shader_state.profile.use_volumetric_fog()
+            && shader_state.profile.use_volumetric_fog() && settings.0.shader_effect(ShaderEffect::VolumetricFog)
         {
-            0.0008 + golden * 0.0008
+            0.003 + golden * 0.003
         } else {
             0.0
         };
@@ -1578,7 +1621,7 @@ fn sync_quality_profile(
     if !shader_state.is_changed() && !settings.is_changed() {
         return;
     }
-    shadow_map.size = if shader_state.enabled {
+    shadow_map.size = if settings.0.active_shader_effects() != 0 {
         shader_state.profile.shadow_map_size()
     } else {
         1024
@@ -1589,11 +1632,7 @@ fn sync_quality_profile(
 
     for cam_entity in &cameras {
         let mut ec = commands.entity(cam_entity);
-        if shader_state.enabled && profile_level >= 1 {
-            ec.insert(ShadowFilteringMethod::Gaussian);
-        } else {
-            ec.insert(ShadowFilteringMethod::Hardware2x2);
-        }
+        ec.insert(ShadowFilteringMethod::Gaussian);
 
         if !fsr_active && mb_mode != MotionBlurMode::Off {
             ec.insert(MotionBlur {
@@ -1604,7 +1643,7 @@ fn sync_quality_profile(
             ec.remove::<MotionBlur>();
         }
 
-        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() && settings.0.shader_effect(ShaderEffect::VolumetricFog) {
             ec.insert(VolumetricFog {
                 ambient_intensity: 0.008,
                 step_count: if profile_level >= 3 { 48 } else { 32 },
@@ -1615,7 +1654,7 @@ fn sync_quality_profile(
             ec.remove::<VolumetricFog>();
         }
 
-        if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() && settings.0.shader_effect(ShaderEffect::DepthOfField) {
             ec.insert(DepthOfField {
                 mode: DepthOfFieldMode::Gaussian,
                 focal_distance: 28.0,
@@ -1632,7 +1671,7 @@ fn sync_quality_profile(
     for (sun_entity, mut light) in &mut suns {
         light.shadow_maps_enabled = settings.0.shadows_enabled;
         let mut ec = commands.entity(sun_entity);
-        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        if settings.0.shadows_enabled && settings.0.shader_effect(ShaderEffect::SunShafts) && shader_state.enabled && shader_state.profile.use_volumetric_fog() && settings.0.shader_effect(ShaderEffect::VolumetricFog) {
             ec.insert(VolumetricLight);
         } else {
             ec.remove::<VolumetricLight>();
@@ -2248,5 +2287,61 @@ fn cull_chunks_visibility(
         } else {
             Visibility::Hidden
         });
+    }
+}
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct ChunkWireframeGizmos;
+
+fn draw_chunk_wireframe(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut enabled: Local<bool>,
+    render_assets: Option<Res<ChunkRenderAssets>>,
+    mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
+    meshes: Res<Assets<Mesh>>,
+    player: Query<&GlobalTransform, With<Player>>,
+    chunks: Query<
+        (&Mesh3d, &GlobalTransform, &ViewVisibility),
+        Or<(With<ChunkMesh>, With<ChunkWaterMesh>)>,
+    >,
+    mut gizmos: Gizmos<ChunkWireframeGizmos>,
+) {
+    use bevy::mesh::VertexAttributeValues;
+
+    if keys.just_pressed(KeyCode::F12) {
+        *enabled = !*enabled;
+        if let Some(assets) = render_assets.as_deref() {
+            for handle in [&assets.material, &assets.water_material] {
+                if let Some(mut material) = materials.get_mut(handle) {
+                    material.extension.settings.freeze_geometry = if *enabled { 1.0 } else { 0.0 };
+                }
+            }
+        }
+    }
+    if !*enabled {
+        return;
+    }
+    let Ok(camera) = player.single() else { return };
+    let camera_xz = camera.translation().xz();
+    let color = Color::srgb(0.25, 0.92, 0.85);
+    for (handle, transform, visibility) in &chunks {
+        let center = transform.transform_point(Vec3::new(8.0, 0.0, 8.0));
+        if !visibility.get() || center.xz().distance_squared(camera_xz) > 48.0 * 48.0 {
+            continue;
+        }
+        let Some(mesh) = meshes.get(&handle.0) else { continue };
+        let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            continue;
+        };
+        let Some(indices) = mesh.indices() else { continue };
+        let mut indices = indices.iter();
+        while let (Some(a), Some(b), Some(c)) = (indices.next(), indices.next(), indices.next()) {
+            let [a, b, c] = [a, b, c].map(|index| {
+                transform.transform_point(Vec3::from_array(positions[index]))
+            });
+            gizmos.line(a, b, color);
+            gizmos.line(b, c, color);
+            gizmos.line(c, a, color);
+        }
     }
 }

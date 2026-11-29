@@ -1,5 +1,7 @@
 //! Vulkan renderer integration. Solari is optional at compile time and at startup.
+pub mod environment_textures;
 pub mod bsl_post;
+mod cloud_post;
 pub mod fsr;
 #[cfg(feature = "solari")]
 mod solari;
@@ -28,7 +30,7 @@ pub fn fsr_active_for(settings: &GameSettings) -> bool {
 pub struct RenderEnginePlugin;
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((bsl_post::BslPostPlugin, fsr::FsrUpscalePlugin))
+        app.add_plugins((bsl_post::BslPostPlugin, fsr::FsrUpscalePlugin, cloud_post::CloudPostPlugin))
             .add_systems(Update, sync_post_settings);
         #[cfg(feature = "solari")]
         if app.world().resource::<RayTracingConfig>().enabled {
@@ -142,7 +144,16 @@ fn sync_post_settings(
         post.exposure = exposure;
         post.gamma = gamma;
         post.saturation = saturation;
-        post.vignette = if state.enabled { 1.06 } else { 0.0 };
+        post.vignette = if state.enabled && settings.0.shader_effect(crate::settings::ShaderEffect::Vignette) {
+            1.06
+        } else {
+            0.0
+        };
+        post.lens_flare = if state.enabled && settings.0.shader_effect(crate::settings::ShaderEffect::LensFlare) {
+            1.0
+        } else {
+            0.0
+        };
         if let Some(mut cas) = cas {
             cas.sharpening_strength = if use_fsr {
                 cas_strength.max(0.45)

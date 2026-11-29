@@ -111,7 +111,52 @@ impl BuiltMesh {
         mesh
     }
 
-    pub fn to_bevy_mesh(self) -> Mesh {
+    /// Compact the raster vertex buffer after quad construction. Different
+    /// normals, atlas coordinates, AO, or light data require separate vertices.
+    fn share_raster_vertices(&mut self) {
+        use bevy::platform::collections::HashMap;
+
+        fn bits<const N: usize>(values: [f32; N]) -> [u32; N] {
+            values.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+        }
+
+        let count = self.positions.len();
+        let mut vertices = HashMap::with_capacity(count);
+        let mut remap = Vec::with_capacity(count);
+        let mut unique = 0;
+        for old in 0..count {
+            let key = (
+                bits(self.positions[old]),
+                bits(self.normals[old]),
+                bits(self.colors[old]),
+                bits(self.uvs[old]),
+                bits(self.light_uvs[old]),
+            );
+            let index = *vertices.entry(key).or_insert_with(|| {
+                let new = unique;
+                unique += 1;
+                self.positions[new] = self.positions[old];
+                self.normals[new] = self.normals[old];
+                self.colors[new] = self.colors[old];
+                self.uvs[new] = self.uvs[old];
+                self.light_uvs[new] = self.light_uvs[old];
+                new as u32
+            });
+            remap.push(index);
+        }
+
+        self.positions.truncate(unique);
+        self.normals.truncate(unique);
+        self.colors.truncate(unique);
+        self.uvs.truncate(unique);
+        self.light_uvs.truncate(unique);
+        for index in &mut self.indices {
+            *index = remap[*index as usize];
+        }
+    }
+
+    pub fn to_bevy_mesh(mut self) -> Mesh {
+        self.share_raster_vertices();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
@@ -143,9 +188,52 @@ struct MaskCell {
     is_translucent: bool,
     is_leaves: bool,
     lowered_water: bool,
+    touches_water: bool,
+    water_depth: u8,
     ao: [u8; 4],
     sky_corners: [u8; 4],
     block_corners: [u8; 4],
+}
+
+// box_quad corner indices in mask order: (0,0), (1,0), (0,1), (1,1).
+const MASK_CORNERS: [[usize; 4]; 6] = [
+    [0, 3, 1, 2], [3, 0, 2, 1], [0, 3, 1, 2],
+    [1, 2, 0, 3], [3, 0, 2, 1], [0, 3, 1, 2],
+];
+
+impl MaskCell {
+    fn can_extend(self, other: Self, corners: [usize; 4], du: usize, dv: usize) -> bool {
+        if self.slot != other.slot || self.is_translucent != other.is_translucent
+            || self.is_leaves != other.is_leaves || self.lowered_water != other.lowered_water
+            || self.touches_water != other.touches_water || self.water_depth != other.water_depth
+        {
+            return false;
+        }
+        fn follows_plane(
+            start: [u8; 4], next: [u8; 4], corners: [usize; 4],
+            du: i32, dv: i32, tolerance: i32,
+        ) -> bool {
+            let [a, b, c, _] = corners.map(|i| i32::from(start[i]));
+            let slope_u = b - a;
+            let slope_v = c - a;
+            for offset in 0..4 {
+                let u = (offset & 1) as i32;
+                let v = (offset >> 1) as i32;
+                let expected = a + (du + u) * slope_u + (dv + v) * slope_v;
+                if (i32::from(next[corners[offset]]) - expected).abs() > tolerance {
+                    return false;
+                }
+            }
+            true
+        }
+        let (du, dv) = (du as i32, dv as i32);
+        follows_plane(self.ao, self.ao, corners, 0, 0, 0)
+            && follows_plane(self.ao, other.ao, corners, du, dv, 0)
+            && follows_plane(self.sky_corners, self.sky_corners, corners, 0, 0, 2)
+            && follows_plane(self.sky_corners, other.sky_corners, corners, du, dv, 2)
+            && follows_plane(self.block_corners, self.block_corners, corners, 0, 0, 2)
+            && follows_plane(self.block_corners, other.block_corners, corners, du, dv, 2)
+    }
 }
 
 #[derive(Clone)]
@@ -1004,11 +1092,21 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let (sky_corners, block_corners) =
                         compute_face_smooth_light(chunk, source, x, y, z, face);
 
+                    // Count water below each face, capped at the fully deep shading range.
+                    let water_depth = if block == Block::WATER {
+                        1 + (1..10).take_while(|&drop| {
+                            source.block_at(chunk, x, y - drop, z) == Some(Block::WATER)
+                        }).count() as u8
+                    } else {
+                        0
+                    };
                     mask[v * u_len + u] = Some(MaskCell {
                         slot: texture_slot(block, face) as u16,
                         is_translucent: is_trans,
                         is_leaves,
                         lowered_water,
+                        touches_water: neighbour == Some(Block::WATER),
+                        water_depth,
                         ao,
                         sky_corners,
                         block_corners,
@@ -1028,8 +1126,11 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         continue;
                     };
 
+                    let corners = MASK_CORNERS[face];
                     let mut w = 1;
-                    while u0 + w < u_len && mask[v0 * u_len + (u0 + w)] == Some(cell) {
+                    while u0 + w < u_len && mask[v0 * u_len + u0 + w]
+                        .is_some_and(|next| cell.can_extend(next, corners, w, 0))
+                    {
                         w += 1;
                     }
 
@@ -1039,7 +1140,9 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     if can_merge_v {
                         'outer: while v0 + h < v_len {
                             for du in 0..w {
-                                if mask[(v0 + h) * u_len + (u0 + du)] != Some(cell) {
+                                if !mask[(v0 + h) * u_len + u0 + du]
+                                    .is_some_and(|next| cell.can_extend(next, corners, du, h))
+                                {
                                     break 'outer;
                                 }
                             }
@@ -1047,6 +1150,16 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         }
                     }
 
+                    // Preserve the actual values at the outer corners of the merged face.
+                    let mut cell = cell;
+                    for (corner, (du, dv)) in corners.into_iter()
+                        .zip([(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)])
+                    {
+                        let outer = mask[(v0 + dv) * u_len + u0 + du].unwrap();
+                        cell.ao[corner] = outer.ao[corner];
+                        cell.sky_corners[corner] = outer.sky_corners[corner];
+                        cell.block_corners[corner] = outer.block_corners[corner];
+                    }
                     for dv in 0..h {
                         for du in 0..w {
                             mask[(v0 + dv) * u_len + (u0 + du)] = None;
@@ -1104,21 +1217,29 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     target.colors.extend(face_colors_ao(face, cell.ao));
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
                     let veg_offset = if cell.is_leaves { 4.0 } else { 0.0 };
+                    let water_offset = if cell.water_depth > 0 {
+                        // Preserve the fractional sky-light channel and the separate wet-face flag.
+                        2.0 + 2.0 * f32::from(cell.water_depth)
+                    } else if cell.touches_water {
+                        2.0
+                    } else {
+                        0.0
+                    };
                     let luvs = [
                         [
-                            cell.sky_corners[0] as f32 / 60.0,
+                            water_offset + cell.sky_corners[0] as f32 / 60.0,
                             veg_offset + cell.block_corners[0] as f32 / 60.0,
                         ],
                         [
-                            cell.sky_corners[1] as f32 / 60.0,
+                            water_offset + cell.sky_corners[1] as f32 / 60.0,
                             veg_offset + cell.block_corners[1] as f32 / 60.0,
                         ],
                         [
-                            cell.sky_corners[2] as f32 / 60.0,
+                            water_offset + cell.sky_corners[2] as f32 / 60.0,
                             veg_offset + cell.block_corners[2] as f32 / 60.0,
                         ],
                         [
-                            cell.sky_corners[3] as f32 / 60.0,
+                            water_offset + cell.sky_corners[3] as f32 / 60.0,
                             veg_offset + cell.block_corners[3] as f32 / 60.0,
                         ],
                     ];
@@ -1529,6 +1650,46 @@ mod rt_tests {
         assert_eq!(mesh.count_vertices(), 0);
         assert!(matches!(mesh.indices(), Some(Indices::U32(i)) if i.is_empty()));
         assert_eq!(mesh.attributes().count(), 4);
+    }
+
+    #[test]
+    fn raster_shares_vertices_without_changing_indexed_triangle_attributes() {
+        let mut mesh = empty_built();
+        for (i, uv) in [[10.0, 10.0], [10.0, 10.0], [11.0, 10.0]].into_iter().enumerate() {
+            mesh.positions.extend(box_quad(i as f32, 0.0, 0.0, i as f32 + 1.0, 1.0, 1.0, 2));
+            mesh.normals.extend([[0.0, 1.0, 0.0]; 4]);
+            mesh.colors.extend([[1.0; 4]; 4]);
+            mesh.uvs.extend([uv; 4]);
+            mesh.light_uvs.extend([[1.0, 0.0]; 4]);
+            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|v| v + 4 * i as u32));
+        }
+        let corners = |mesh: &BuiltMesh| {
+            mesh.indices.iter().map(|&index| {
+                let i = index as usize;
+                (mesh.positions[i], mesh.normals[i], mesh.colors[i], mesh.uvs[i], mesh.light_uvs[i])
+            }).collect::<Vec<_>>()
+        };
+        let before = corners(&mesh);
+        mesh.share_raster_vertices();
+        assert_eq!(mesh.positions.len(), 10);
+        assert_eq!(corners(&mesh), before);
+    }
+
+    #[test]
+    fn greedy_face_accepts_linear_light_gradient_but_rejects_material_seams() {
+        let start = MaskCell {
+            slot: 1, is_translucent: false, is_leaves: false, lowered_water: false,
+            touches_water: false, water_depth: 0, ao: [3; 4],
+            sky_corners: [50, 50, 51, 51], block_corners: [8, 8, 10, 10],
+        };
+        let neighbour = MaskCell {
+            sky_corners: [51, 51, 52, 52], block_corners: [10, 10, 12, 12],
+            ..start
+        };
+        assert_ne!(start.block_corners, neighbour.block_corners);
+        assert!(start.can_extend(neighbour, MASK_CORNERS[2], 1, 0));
+        assert!(!start.can_extend(MaskCell { slot: 2, ..neighbour }, MASK_CORNERS[2], 1, 0));
+        assert!(!start.can_extend(MaskCell { ao: [0, 3, 3, 3], ..neighbour }, MASK_CORNERS[2], 1, 0));
     }
 
     #[test]

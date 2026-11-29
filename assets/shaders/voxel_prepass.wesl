@@ -10,8 +10,8 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import bevy_render::globals::Globals;
+import package::shaders::voxel_shader::shader_cfg;
 
-@group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
@@ -19,6 +19,8 @@ import bevy_pbr::render::pbr_bindings::material_indices;
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 @if(DEFERRED_PREPASS)
 import bevy_pbr::render::rgb9e5;
+
+@group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
     var out = world_pos;
@@ -56,9 +58,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var swayed_pos = world_pos;
 
     @if(VERTEX_UVS_B) {
-        if vertex.uv_b.y > 3.5 {
+        if (shader_cfg.effects & (1u << 12u)) != 0u && shader_cfg.freeze_geometry == 0.0 && vertex.uv_b.y > 3.5 {
             swayed_pos = sway_leaves_pos(world_pos, prepass_globals.time);
-        } else if vertex.uv_b.y > 1.5 {
+        } else if (shader_cfg.effects & (1u << 12u)) != 0u && shader_cfg.freeze_geometry == 0.0 && vertex.uv_b.y > 1.5 {
             swayed_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
         }
     }
@@ -108,12 +110,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
             vec4<f32>(vertex.position, 1.0),
         );
         @if(VERTEX_UVS_B) {
-            if vertex.uv_b.y > 3.5 {
+            if (shader_cfg.effects & (1u << 12u)) != 0u && shader_cfg.freeze_geometry == 0.0 && vertex.uv_b.y > 3.5 {
                 prev_world = sway_leaves_pos(
                     prev_world,
                     prepass_globals.time - prepass_globals.delta_time,
                 );
-            } else if vertex.uv_b.y > 1.5 {
+            } else if (shader_cfg.effects & (1u << 12u)) != 0u && shader_cfg.freeze_geometry == 0.0 && vertex.uv_b.y > 1.5 {
                 prev_world = sway_plant_pos(
                     prev_world,
                     vertex.position.y,
@@ -167,7 +169,7 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
                     is_leaves = in.uv_b.y > 3.5;
                 }
                 if is_leaves {
-                    let tile = floor(in.uv - vec2<f32>(10.0));
+                    let tile = round(in.uv - vec2<f32>(10.0));
                     let cols = 8.0;
                     let tile_span = 1.0 / cols;
                     let inset = 0.004;
