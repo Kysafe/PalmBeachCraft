@@ -1,44 +1,88 @@
-//! PalmBeachFSR — Fast Single-Pass Spatial Super Resolution (EASU + RCAS)
-//! for PalmBeach Engine (Bevy 0.20.1).
-//!
-//! Renders the 3D main pass at reduced `MainPassResolutionOverride` with negative
-//! texture `MipBias` (and NO extra depth/motion prepasses, doubling geometry savings),
-//! then reconstructs crisp native resolution in `Core3dSystems::EarlyPostProcess`
-//! using edge-adaptive directional filtering (EASU) followed by contrast-adaptive
-//! sharpening (RCAS) in luminance-preserving tonemapped space.
+//! PalmBeachFSR — AMD FidelityFX SDK v2.4.0 (FSR 4.1.2 / FSR 4 Lite / FSR 3.1.6)
+//! temporal/ML upscaler on Windows Vulkan with automatic cross-platform spatial
+//! EASU + RCAS fallback on DirectX 12, OpenGL, Linux, and macOS.
 
 use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    OnceLock, RwLock,
+};
+
 use bevy::{
     camera::{Camera3d, MainPassResolutionOverride},
     core_pipeline::{
+        prepass::ViewPrepassTextures,
         schedule::{Core3d, Core3dSystems},
         FullscreenShader,
     },
     prelude::*,
     render::{
-        camera::{ExtractedCamera, MipBias},
+        camera::{ExtractedCamera, MipBias, TemporalJitter},
         render_resource::{
             binding_types::{texture_2d, uniform_buffer},
             *,
         },
-        renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+        renderer::{RenderAdapterInfo, RenderContext, RenderDevice, RenderQueue, ViewQuery},
         sync_world::RenderEntity,
         view::{prepare_view_targets, ExtractedView, ViewTarget},
         ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
 
+#[cfg(target_os = "windows")]
+use bevy::{ecs::entity::EntityHashSet, render::renderer::RenderAdapter};
+
+#[cfg(target_os = "windows")]
+use super::ffx_vk::{FfxDispatchInputs, FfxVulkanRuntime};
+
+static FSR_FFX_ACTIVE: AtomicBool = AtomicBool::new(false);
+static FSR_PROVIDER_LABEL: OnceLock<RwLock<String>> = OnceLock::new();
+
+fn provider_lock() -> &'static RwLock<String> {
+    FSR_PROVIDER_LABEL.get_or_init(|| RwLock::new(String::from("Spatial EASU+RCAS")))
+}
+
+fn set_provider_label(label: String) {
+    if let Ok(mut guard) = provider_lock().write() {
+        if *guard != label {
+            *guard = label;
+        }
+    }
+}
+
+/// Returns `true` when the official signed AMD FidelityFX SDK v2.4.0 Vulkan runtime
+/// (`amd_fidelityfx_loader_vk.dll` / `amd_fidelityfx_upscaler_vk.dll`) is active.
+pub fn ffx_active() -> bool {
+    FSR_FFX_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Human-readable active upscaler backend name for the Video Settings footer and F3 HUD
+/// (e.g. `"AMD FSR 4.1.2 (VK)"`, `"AMD FSR 3.1.6 (VK)"`, or `"Spatial EASU+RCAS"`).
+pub fn active_backend_label() -> String {
+    provider_lock()
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_else(|_| String::from("Spatial EASU+RCAS"))
+}
+
 #[derive(Component, Clone, Copy, Debug)]
 #[require(MipBias)]
 pub struct FsrUpscale {
     pub scale: f32,
+    pub sharpness: f32,
     pub reset: bool,
 }
 
 impl FsrUpscale {
+    #[allow(dead_code)]
     pub fn new(scale: f32) -> Self {
+        Self::with_sharpness(scale, 0.45)
+    }
+
+    pub fn with_sharpness(scale: f32, sharpness: f32) -> Self {
         Self {
-            scale: scale.clamp(0.45, 0.99),
+            scale: scale.clamp(0.33, 0.99),
+            sharpness: sharpness.clamp(0.0, 1.0),
             reset: true,
         }
     }
@@ -91,6 +135,57 @@ impl Plugin for FsrUpscalePlugin {
                 Core3d,
                 fsr_upscale.in_set(Core3dSystems::EarlyPostProcess),
             );
+
+        #[cfg(target_os = "windows")]
+        render_app.add_systems(
+            ExtractSchedule,
+            sync_ffx_contexts
+                .after(extract_fsr)
+                .after(bevy::render::camera::extract_cameras),
+        );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            let init_result = {
+                let world = render_app.world();
+                match (
+                    world.get_resource::<RenderDevice>(),
+                    world.get_resource::<RenderQueue>(),
+                    world.get_resource::<RenderAdapter>(),
+                    world.get_resource::<RenderAdapterInfo>(),
+                ) {
+                    (Some(dev), Some(queue), Some(adapter), Some(info)) => {
+                        FfxVulkanRuntime::try_init(dev, queue, adapter, info)
+                    }
+                    _ => None,
+                }
+            };
+
+            if let Some((runtime, label)) = init_result {
+                set_provider_label(label);
+                FSR_FFX_ACTIVE.store(true, Ordering::Relaxed);
+                render_app.insert_resource(runtime);
+                return;
+            }
+        }
+
+        let backend_dbg = render_app
+            .world()
+            .get_resource::<RenderAdapterInfo>()
+            .map(|i| format!("{:?}", i.backend))
+            .unwrap_or_else(|| String::from("Unknown"));
+        info!(
+            "PalmBeachFSR using cross-platform spatial EASU+RCAS fallback (backend: {})",
+            backend_dbg
+        );
+        set_provider_label(String::from("Spatial EASU+RCAS"));
+        FSR_FFX_ACTIVE.store(false, Ordering::Relaxed);
     }
 }
 
@@ -117,6 +212,31 @@ fn init_fsr_pipeline(
     });
 }
 
+fn quantize_render_dim(target: u32, scale: f32) -> u32 {
+    let raw = (target as f32 * scale).round() as u32;
+    let even = raw & !1;
+    even.max(64).min(target)
+}
+
+fn compute_render_and_target_size(
+    camera: &ExtractedCamera,
+    view: &ExtractedView,
+    fsr: &FsrUpscale,
+) -> Option<(UVec2, UVec2)> {
+    let target_size = camera
+        .physical_target_size
+        .unwrap_or_else(|| UVec2::new(view.viewport.z, view.viewport.w));
+    if target_size.x < 64 || target_size.y < 64 {
+        return None;
+    }
+    let scale = fsr.scale.clamp(0.33, 0.99);
+    let render_size = UVec2::new(
+        quantize_render_dim(target_size.x, scale),
+        quantize_render_dim(target_size.y, scale),
+    );
+    Some((render_size, target_size))
+}
+
 fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
     let mut cameras = main_world
         .query_filtered::<(RenderEntity, &Camera, Option<&mut FsrUpscale>), With<Camera3d>>();
@@ -140,36 +260,66 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
     }
 }
 
+/// Exclusive single-threaded `ExtractSchedule` system that synchronizes AMD FidelityFX Vulkan
+/// contexts and drains in-flight GPU work safely before any multi-threaded `Render` systems run.
+#[cfg(target_os = "windows")]
+fn sync_ffx_contexts(world: &mut World) {
+    let Some(runtime) = world.get_resource::<FfxVulkanRuntime>().cloned() else {
+        return;
+    };
+
+    let mut cam_query = world.query_filtered::<Entity, With<ExtractedCamera>>();
+    let live_cameras: EntityHashSet = cam_query.iter(world).collect();
+
+    let mut fsr_query =
+        world.query::<(Entity, &ExtractedCamera, &ExtractedView, &FsrUpscale)>();
+    let desired_views: Vec<(Entity, UVec2, UVec2)> = fsr_query
+        .iter(world)
+        .filter_map(|(entity, camera, view, fsr)| {
+            let (render_size, target_size) = compute_render_and_target_size(camera, view, fsr)?;
+            Some((entity, render_size, target_size))
+        })
+        .collect();
+
+    runtime.sync_views(&desired_views, &live_cameras);
+}
+
 fn prepare_fsr_view(
     mut commands: Commands,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
+    #[cfg(target_os = "windows")] ffx_runtime: Option<Res<FfxVulkanRuntime>>,
     mut views: Query<(
         Entity,
         &ExtractedCamera,
         &ExtractedView,
         &FsrUpscale,
         Option<&mut MipBias>,
+        Option<&mut TemporalJitter>,
         Option<&mut FsrGpuUniform>,
     )>,
 ) {
-    for (entity, camera, view, fsr, mip_bias, gpu_uniform) in &mut views {
-        let target_size = camera
-            .physical_target_size
-            .unwrap_or_else(|| UVec2::new(view.viewport.z, view.viewport.w));
-        if target_size.x < 64 || target_size.y < 64 {
-            continue;
-        }
+    #[cfg(not(target_os = "windows"))]
+    let ffx_enabled = false;
+    #[cfg(target_os = "windows")]
+    let ffx_enabled = ffx_runtime.is_some();
 
-        let scale = fsr.scale.clamp(0.45, 0.99);
-        let render_w = ((target_size.x as f32 * scale).round() as u32).clamp(64, target_size.x);
-        let render_h = ((target_size.y as f32 * scale).round() as u32).clamp(64, target_size.y);
-        let render_size = UVec2::new(render_w, render_h);
+    for (entity, camera, view, fsr, mip_bias, temporal_jitter, gpu_uniform) in &mut views {
+        let Some((render_size, target_size)) = compute_render_and_target_size(camera, view, fsr)
+        else {
+            continue;
+        };
 
         let eff_scale = ((render_size.x as f32 / target_size.x as f32)
             + (render_size.y as f32 / target_size.y as f32))
             * 0.5;
-        let mip_bias_val = -((target_size.x as f32 / render_size.x as f32).log2()) - 0.25;
+
+        // AMD FSR 3/4 official mip bias formula: log2(render / display) - 1.0
+        let mip_bias_val = if ffx_enabled {
+            (render_size.x as f32 / target_size.x as f32).log2() - 1.0
+        } else {
+            -((target_size.x as f32 / render_size.x as f32).log2()) - 0.25
+        };
 
         if let Some(mut mb) = mip_bias {
             mb.0 = mip_bias_val;
@@ -177,13 +327,28 @@ fn prepare_fsr_view(
             commands.entity(entity).insert(MipBias(mip_bias_val));
         }
 
+        #[cfg(target_os = "windows")]
+        if let Some(runtime) = ffx_runtime.as_deref() {
+            if let Some((jitter, provider_name)) =
+                runtime.prepare_view_jitter(entity, render_size, target_size)
+            {
+                set_provider_label(format!("AMD FSR {provider_name} (VK)"));
+                if let Some(mut tj) = temporal_jitter {
+                    tj.offset = jitter;
+                } else {
+                    commands.entity(entity).insert(TemporalJitter { offset: jitter });
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = temporal_jitter;
+
         commands
             .entity(entity)
             .insert(MainPassResolutionOverride(render_size));
 
-        // Higher RCAS sharpness boost for lower render scales so edges stay crisp without ringing.
+        // Keep spatial fallback uniform up to date for warm-up frames & non-Vulkan backends.
         let rcas_boost = ((1.0 - eff_scale) * 0.75 + 0.24).clamp(0.25, 0.62);
-
         let params = FsrParams {
             render_size: render_size.as_vec2(),
             target_size: target_size.as_vec2(),
@@ -238,23 +403,113 @@ fn prepare_fsr_pipeline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fsr_upscale(
     view: ViewQuery<(
         &ExtractedCamera,
+        &ExtractedView,
+        &FsrUpscale,
         &ViewTarget,
         &FsrViewPipeline,
         &FsrGpuUniform,
         &Msaa,
+        Option<&MainPassResolutionOverride>,
+        Option<&ViewPrepassTextures>,
     )>,
+    #[cfg(target_os = "windows")] ffx_runtime: Option<Res<FfxVulkanRuntime>>,
+    #[cfg(target_os = "windows")] render_adapter: Option<Res<RenderAdapter>>,
+    #[cfg(target_os = "windows")] time: Option<Res<Time>>,
     pipeline: Option<Res<FsrPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (camera, view_target, pipeline_id, gpu_uniform, msaa) = view.into_inner();
+    #[cfg(target_os = "windows")]
+    let view_entity = view.entity();
+    let (
+        camera,
+        extracted_view,
+        fsr,
+        view_target,
+        pipeline_id,
+        gpu_uniform,
+        msaa,
+        resolution_override,
+        prepass_textures,
+    ) = view.into_inner();
 
     if *msaa != Msaa::Off {
         return;
     }
+
+    // Holds an already-acquired `PostProcessWrite` if FFX attempted dispatch and fell back so
+    // `ViewTarget::post_process_write()` is never invoked twice on the same view in one frame.
+    #[allow(unused_mut)]
+    let mut acquired_post_write = None;
+
+    #[cfg(target_os = "windows")]
+    if let (Some(runtime), Some(adapter), Some(override_res), Some(prepass)) = (
+        ffx_runtime.as_deref(),
+        render_adapter.as_deref(),
+        resolution_override,
+        prepass_textures,
+    ) {
+        if let (Some(depth_tex), Some(mv_tex)) = (&prepass.depth, &prepass.motion_vectors) {
+            let target_size = camera.physical_target_size.unwrap_or_else(|| {
+                UVec2::new(extracted_view.viewport.z, extracted_view.viewport.w)
+            });
+            let render_size = override_res.0;
+            if render_size.x >= 64
+                && render_size.y >= 64
+                && target_size.x >= render_size.x
+                && target_size.y >= render_size.y
+                && view_target
+                    .main_texture()
+                    .usage()
+                    .contains(TextureUsages::STORAGE_BINDING)
+                && view_target
+                    .main_texture_other()
+                    .usage()
+                    .contains(TextureUsages::STORAGE_BINDING)
+                && runtime.begin_frame_dispatch(view_entity, render_size, target_size)
+            {
+                let post_write = view_target.post_process_write();
+                let proj = extracted_view.clip_from_view;
+                // Reverse-Z infinite perspective in Bevy: clip_from_view.w_axis.z == z_near,
+                // clip_from_view.y_axis.y == 1.0 / tan(fov_y * 0.5).
+                let camera_near = proj.w_axis.z.abs().max(0.05);
+                let camera_far = f32::MAX;
+                let camera_fov_vertical = 2.0 * (1.0 / proj.y_axis.y.abs().max(1e-4)).atan();
+                let dt_ms = time
+                    .as_deref()
+                    .map_or(16.667, |t| (t.delta_secs() * 1000.0).clamp(1.0, 250.0));
+
+                if runtime.dispatch_upscale(
+                    &mut ctx,
+                    adapter,
+                    FfxDispatchInputs {
+                        entity: view_entity,
+                        color_texture: post_write.source_texture,
+                        depth_texture: &depth_tex.texture.texture,
+                        motion_vectors_texture: &mv_tex.texture.texture,
+                        output_texture: post_write.destination_texture,
+                        render_size,
+                        upscale_size: target_size,
+                        sharpness: fsr.sharpness,
+                        frame_time_delta_ms: dt_ms,
+                        camera_near,
+                        camera_far,
+                        camera_fov_vertical,
+                        force_reset: fsr.reset,
+                    },
+                ) {
+                    return;
+                }
+                acquired_post_write = Some(post_write);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (extracted_view, fsr, resolution_override, prepass_textures);
 
     let Some(pipeline) = pipeline else {
         return;
@@ -266,7 +521,7 @@ fn fsr_upscale(
         return;
     };
 
-    let output = view_target.post_process_write();
+    let output = acquired_post_write.unwrap_or_else(|| view_target.post_process_write());
     let bind_group = ctx.render_device().create_bind_group(
         "fsr_spatial_bind_group",
         &pipeline_cache.get_bind_group_layout(&pipeline.layout),

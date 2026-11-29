@@ -3799,12 +3799,15 @@ dependencies = [
 name = "palmbeachcraft"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bevy",
  "bincode",
  "image",
+ "libloading",
  "serde",
  "serde_json",
  "toml 0.8.23",
+ "wgpu",
  "zip",
 ]
 

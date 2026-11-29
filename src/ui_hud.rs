@@ -5,7 +5,7 @@ use bevy::{
         SystemInformationDiagnosticsPlugin,
     },
     ecs::system::SystemParam,
-    input::mouse::MouseWheel,
+    input::mouse::{MouseScrollUnit, MouseWheel},
     prelude::*,
     render::{
         diagnostic::MeshAllocatorDiagnosticPlugin,
@@ -18,7 +18,9 @@ use std::{fs, path::Path, process::Command};
 
 use crate::{
     audio::{AudioState, Cue},
-    inventory_crafting::{all_creative_items, display_name, is_tool, match_grid, ItemStack},
+    inventory_crafting::{
+        all_creative_items, display_name, is_single_stack_item, match_grid, ItemStack,
+    },
     modding::ModManager,
     player::Player,
     resource_pack::{HudSpriteAssets, ItemIconAssets, ResourcePack},
@@ -173,6 +175,9 @@ pub struct InventoryModal;
 pub struct CreativeCatalogPanel;
 
 #[derive(Component)]
+pub struct CreativeCatalogScroll;
+
+#[derive(Component)]
 pub struct CreativeCatalogBtn(pub usize);
 
 #[derive(Component)]
@@ -290,6 +295,7 @@ pub enum LabelKey {
     InventoryCraftingHeader,
     CreativeHeader,
     CreativeHint,
+    DebugSeedHint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -362,11 +368,13 @@ pub enum OptionId {
     RenderEngine,
     Fsr,
     MotionBlur,
+    RtReflections,
     Resolution,
     DisplayMode,
     FrameLimit,
     Shadows,
     Bloom,
+    AmbientLight,
     ShaderProfile,
     ResourcePack,
     ShaderPack,
@@ -917,10 +925,13 @@ pub fn setup_ui(
                     both.spawn((
                         CreativeCatalogPanel,
                         Node {
+                            height: Val::Vh(82.0),
+                            min_height: Val::Px(0.0),
                             flex_direction: FlexDirection::Column,
                             padding: UiRect::all(Val::Px(12.0)),
                             row_gap: Val::Px(6.0),
                             border: UiRect::all(Val::Px(2.0)),
+                            overflow: Overflow::clip(),
                             display: Display::None,
                             ..default()
                         },
@@ -946,7 +957,7 @@ pub fn setup_ui(
                             ));
                             hdr.spawn((
                                 DynamicText::TranslatedLabel(LabelKey::CreativeHint),
-                                Text::new("LMB: x64 | RMB: +1"),
+                                Text::new("LMB: x64 | RMB: +1 | Scroll"),
                                 TextFont {
                                     font_size: FontSize::Px(11.0),
                                     ..default()
@@ -955,17 +966,27 @@ pub fn setup_ui(
                             ));
                         });
 
-                        cat.spawn(Node {
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(3.0),
-                            ..default()
-                        })
+                        cat.spawn((
+                            Node {
+                                width: Val::Percent(100.0),
+                                min_height: Val::Px(0.0),
+                                flex_grow: 1.0,
+                                flex_shrink: 1.0,
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(3.0),
+                                overflow: Overflow::scroll_y(),
+                                ..default()
+                            },
+                            ScrollPosition::default(),
+                            CreativeCatalogScroll,
+                        ))
                         .with_children(|grid| {
                             for row_chunk in items.chunks(8).enumerate() {
                                 let (r_idx, slice) = row_chunk;
                                 grid.spawn(Node {
                                     flex_direction: FlexDirection::Row,
                                     column_gap: Val::Px(3.0),
+                                    flex_shrink: 0.0,
                                     ..default()
                                 })
                                 .with_children(|row_node| {
@@ -977,6 +998,7 @@ pub fn setup_ui(
                                             Node {
                                                 width: Val::Px(40.0),
                                                 height: Val::Px(40.0),
+                                                flex_shrink: 0.0,
                                                 border: UiRect::all(Val::Px(1.5)),
                                                 justify_content: JustifyContent::Center,
                                                 align_items: AlignItems::Center,
@@ -1154,16 +1176,17 @@ pub fn setup_ui(
                 band.spawn(Node {
                     width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|grid| {
                     let g_rows: &[(OptionId, OptionId)] = &[
                         (OptionId::GraphicsApi, OptionId::RenderEngine),
                         (OptionId::Fsr, OptionId::MotionBlur),
+                        (OptionId::RtReflections, OptionId::Shadows),
                         (OptionId::Resolution, OptionId::DisplayMode),
                         (OptionId::FrameLimit, OptionId::ShaderProfile),
-                        (OptionId::Shadows, OptionId::Bloom),
+                        (OptionId::Bloom, OptionId::AmbientLight),
                     ];
                     for &(left, right) in g_rows {
                         grid.spawn(Node {
@@ -1188,7 +1211,7 @@ pub fn setup_ui(
                 band.spawn(Node {
                     width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -1221,7 +1244,7 @@ pub fn setup_ui(
                 band.spawn(Node {
                     width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -1730,6 +1753,15 @@ pub fn setup_ui(
                                 DynamicText::CreateWorldMode,
                                 vec![("Switch", MainMenuBtn::ToggleMode)],
                             );
+                            card.spawn((
+                                DynamicText::TranslatedLabel(LabelKey::DebugSeedHint),
+                                Text::new("Enter debug for the all-block showcase"),
+                                TextFont {
+                                    font_size: FontSize::Px(11.0),
+                                    ..default()
+                                },
+                                TextColor(rgb_u8(185, 198, 214)),
+                            ));
                         });
                     });
 
@@ -1973,8 +2005,8 @@ pub fn setup_ui(
                     card.spawn((
                         Text::new(
                             "PALMBEACH ENGINE CAPABILITIES\n\
-                             - Raytracing & Pathtracing (Solari Hardware Ray-Query + ReSTIR GI)\n\
-                             - PalmBeachFSR Spatial Super Resolution (EASU + RCAS)\n\
+                             - Hardware RT & PT (Solari RT/PT + RT Shadows Shader + Exp. RT Reflections)\n\
+                             - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Auto-Recommended for RT/PT)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
                              - 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
@@ -2150,7 +2182,7 @@ fn spawn_stone_option_btn(parent: &mut ChildSpawnerCommands, id: OptionId) {
         OptionAction::Cycle(id),
         Node {
             width: Val::Percent(50.0),
-            height: Val::Px(28.0),
+            height: Val::Px(26.0),
             border: UiRect::all(Val::Px(2.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -2535,6 +2567,47 @@ pub fn handle_hotbar(
     }
 }
 
+fn next_scroll_position(current: f32, scroll_delta: f32, max_scroll: f32) -> f32 {
+    (current - scroll_delta).clamp(0.0, max_scroll.max(0.0))
+}
+
+pub fn scroll_creative_catalog(
+    mut wheel: MessageReader<MouseWheel>,
+    session: Res<GameSession>,
+    menu: Res<MenuState>,
+    inventory: Res<InventoryState>,
+    settings: Res<RuntimeSettings>,
+    mut scroll_nodes: Query<
+        (&mut ScrollPosition, &ComputedNode),
+        With<CreativeCatalogScroll>,
+    >,
+) {
+    let scroll_delta: f32 = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => event.y * 40.0,
+            MouseScrollUnit::Pixel => event.y,
+        })
+        .sum();
+    if scroll_delta == 0.0
+        || session.screen != AppScreen::Playing
+        || menu.open
+        || menu.options_open
+        || !inventory.open
+        || !settings.0.creative
+    {
+        return;
+    }
+
+    let Ok((mut position, computed)) = scroll_nodes.single_mut() else {
+        return;
+    };
+    let max_scroll = ((computed.content_size().y - computed.size().y)
+        * computed.inverse_scale_factor())
+    .max(0.0);
+    position.0.y = next_scroll_position(position.0.y, scroll_delta, max_scroll);
+}
+
 #[allow(deprecated)]
 pub fn inventory_interactions(
     mouse: Res<ButtonInput<MouseButton>>,
@@ -2638,7 +2711,7 @@ pub fn inventory_interactions(
                 *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
             let r_click = *interaction == Interaction::Hovered && right_click;
             if left_click {
-                let count = if is_tool(item_id) { 1 } else { 64 };
+                let count = if is_single_stack_item(item_id) { 1 } else { 64 };
                 inv_state.held = Some(ItemStack {
                     id: item_id.to_string(),
                     count,
@@ -2646,7 +2719,7 @@ pub fn inventory_interactions(
                 audio.play(Cue::UiClick);
             } else if r_click {
                 match &mut inv_state.held {
-                    Some(h) if h.id == item_id && !is_tool(item_id) && h.count < 64 => {
+                    Some(h) if h.id == item_id && !is_single_stack_item(item_id) && h.count < 64 => {
                         h.count += 1;
                     }
                     _ => {
@@ -2671,7 +2744,7 @@ fn handle_slot_left_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemSt
         (Some(s), None) => *held = Some(s),
         (None, Some(h)) => *slot = Some(h),
         (Some(mut s), Some(mut h)) => {
-            if s.id == h.id && s.count < 64 {
+            if s.id == h.id && !is_single_stack_item(&s.id) && s.count < 64 {
                 let move_n = (64 - s.count).min(h.count);
                 s.count += move_n;
                 h.count -= move_n;
@@ -2690,7 +2763,14 @@ fn handle_slot_left_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemSt
 fn handle_slot_right_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemStack>) {
     match (slot.as_mut(), held.as_mut()) {
         (Some(s), None) => {
-            let take = (s.count + 1) / 2;
+            if s.count == 0 {
+                return;
+            }
+            let take = if is_single_stack_item(&s.id) {
+                1
+            } else {
+                (s.count + 1) / 2
+            };
             *held = Some(ItemStack {
                 id: s.id.clone(),
                 count: take,
@@ -2710,7 +2790,7 @@ fn handle_slot_right_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemS
                 *held = None;
             }
         }
-        (Some(s), Some(h)) if s.id == h.id && s.count < 64 => {
+        (Some(s), Some(h)) if s.id == h.id && !is_single_stack_item(&s.id) && s.count < 64 => {
             s.count += 1;
             h.count -= 1;
             if h.count == 0 {
@@ -3164,16 +3244,32 @@ pub fn refresh_hud(
                     let hand_item = inv_state
                         .inventory
                         .selected_item()
-                        .map(|s| sanitize_ascii(display_name(&s.id), 20))
+                        .map(|s| sanitize_ascii(&display_name(&s.id), 20))
                         .unwrap_or_else(|| "Empty".to_string());
                     let shader_lbl = if shader_state.enabled {
                         shader_state.profile.as_str()
                     } else {
                         "Off"
                     };
+                    let fsr_mode_cur = settings.0.fsr_mode_enum();
+                    let fsr_dbg = if fsr_mode_cur == crate::settings::FsrMode::Off {
+                        String::from("Off")
+                    } else {
+                        format!(
+                            "{} [{}]",
+                            fsr_mode_cur.as_str(),
+                            crate::render_engine::fsr::active_backend_label()
+                        )
+                    };
+
+                    let eng_dbg = if crate::render_engine::rt_reflections_active() {
+                        format!("{}+RTRefl", crate::render_engine::active_mode().as_str())
+                    } else {
+                        crate::render_engine::active_mode().as_str().to_string()
+                    };
 
                     let dbg = format!(
-                        "PalmBeachCraft F3 Debug | {} | Seed: 0x{:08X}\n\
+                        "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
                          FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
                          CPU: {} ({}c) | Usage: App {} / Sys {}\n\
                          RAM: App {} | Sys: {}\n\
@@ -3187,12 +3283,13 @@ pub fn refresh_hud(
                         } else {
                             "Survival"
                         },
+                        eng_dbg,
                         world.0.seed,
                         diag_fps,
                         avg_fps,
                         frame_ms_str,
                         settings.0.frame_limit_label(),
-                        settings.0.fsr_mode_enum().as_str(),
+                        fsr_dbg,
                         shader_lbl,
                         cpu_name,
                         cores_str,
@@ -3241,9 +3338,9 @@ pub fn refresh_hud(
                 }
                 let next = match inv_state.inventory.selected_item() {
                     Some(stack) => display_name(&stack.id),
-                    None => tr(lang, "Empty Hand", "Pusta reka"),
+                    None => tr(lang, "Empty Hand", "Pusta reka").to_string(),
                 };
-                set_text_if_changed(&mut text, next);
+                set_text_if_changed(&mut text, &next);
             }
             DynamicText::XpLevel => {
                 if session.screen != AppScreen::Playing {
@@ -3302,10 +3399,20 @@ pub fn refresh_hud(
             DynamicText::LoadingPhase => {}
             DynamicText::UpscalingFooter => {
                 let mode = settings.0.fsr_mode_enum();
-                let next = if mode == crate::settings::FsrMode::Off {
-                    "Upscaling: PalmBeachFSR".into()
+                let backend = crate::render_engine::fsr::active_backend_label();
+                let eng = crate::render_engine::active_mode().as_str();
+                let refl_tag = if crate::render_engine::rt_reflections_active() {
+                    " + RT Refl"
                 } else {
-                    format!("Upscaling: PalmBeachFSR ({})", mode.short_label())
+                    ""
+                };
+                let next = if mode == crate::settings::FsrMode::Off {
+                    format!("Engine: {eng}{refl_tag} | Upscaling: {backend} (Off)")
+                } else {
+                    format!(
+                        "Engine: {eng}{refl_tag} | Upscaling: {backend} ({})",
+                        mode.short_label()
+                    )
                 };
                 set_text_if_changed(&mut text, &next);
             }
@@ -3410,13 +3517,13 @@ pub fn refresh_hud(
                     "Multiplayer networking is not enabled yet in this build of PalmBeachCraft.\n\n\
                      Built on the PalmBeach Engine:\n\
                      - Raytracing & Pathtracing (Solari ReSTIR GI)\n\
-                     - PalmBeachFSR Spatial Super Resolution (EASU + RCAS)\n\
+                     - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
                      - 12-Biome Procedural Voxel World & Async Streaming\n\n\
                      Enter Singleplayer to create, load, or manage your local worlds!",
                     "Tryb wieloosobowy nie jest jeszcze aktywny w tej wersji PalmBeachCraft.\n\n\
                      Oparte na silniku PalmBeach Engine:\n\
                      - Raytracing i Pathtracing (Solari ReSTIR GI)\n\
-                     - PalmBeachFSR Super Resolution (EASU + RCAS)\n\
+                     - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
                      - 12 biomow proceduralnych i wielowatkowy streaming chunkow\n\n\
                      Wejdz do trybu jednoosobowego, aby wygenerowac lub wczytac swiat!",
                 );
@@ -3447,13 +3554,33 @@ pub fn refresh_hud(
                 if !menu.options_open {
                     continue;
                 }
-                let backend_changed = opt_view.graphics_api != settings.0.graphics_api
-                    || opt_view.render_engine != settings.0.render_engine;
-                let next = if backend_changed || menu.restart_notice {
+                let api_changed = opt_view.graphics_api != settings.0.graphics_api;
+                let rt_wanted = opt_view.any_rt_requested();
+                let hw_rt_ok = crate::render_engine::rt_hardware_supported();
+                let fsr_off = opt_view.fsr_mode_enum() == crate::settings::FsrMode::Off;
+                let next = if api_changed || menu.restart_notice {
                     tr(
                         opt_lang,
-                        "Note: Graphics API and Render Engine switches take effect after restarting the game.",
-                        "Uwaga: zmiana Graphics API lub Silnika renderowania zadziala po restarcie gry.",
+                        "Note: Graphics API changes take effect after restarting the game.",
+                        "Uwaga: zmiana Graphics API zadziala po restarcie gry.",
+                    )
+                } else if rt_wanted && !hw_rt_ok {
+                    tr(
+                        opt_lang,
+                        "Note: Hardware RT requires Vulkan or DX12 on a ray-query capable GPU (restart if changing API).",
+                        "Uwaga: Sprzetowe RT wymaga Vulkan lub DX12 na karcie z obsluga ray-query (zrestartuj po zmianie API).",
+                    )
+                } else if rt_wanted && fsr_off {
+                    tr(
+                        opt_lang,
+                        "Recommended: Turn ON PalmBeachFSR (Quality/Balanced) for smooth Raytracing / Pathtracing FPS!",
+                        "Zalecane: Wlacz PalmBeachFSR (Quality/Balanced) dla plynnego dzialania Raytracingu / Pathtracingu!",
+                    )
+                } else if rt_wanted {
+                    tr(
+                        opt_lang,
+                        "RT/PT Ready: PalmBeachFSR active (recommended for RT). Click Apply Changes to switch live!",
+                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT). Kliknij Zastosuj Zmiany, aby przelaczyc na zywo!",
                     )
                 } else {
                     tr(
@@ -3621,12 +3748,28 @@ fn format_option_label(
         OptionId::RenderEngine => {
             format!(
                 "{}: {}",
-                tr(lang, "Render Engine", "Silnik"),
-                s.render_engine_mode().label()
+                tr(lang, "Engine", "Silnik"),
+                s.render_engine_mode().label_localized(lang)
             )
         }
         OptionId::Fsr => {
-            format!("PalmBeachFSR: {}", s.fsr_mode_enum().short_label())
+            let fsr = s.fsr_mode_enum();
+            if s.any_rt_requested() {
+                if fsr == crate::settings::FsrMode::Off {
+                    format!(
+                        "PalmBeachFSR: Off [{}]",
+                        tr(lang, "Rec: ON", "Zalecane")
+                    )
+                } else {
+                    format!(
+                        "PalmBeachFSR: {} [{}]",
+                        fsr.short_label(),
+                        tr(lang, "RT Rec", "RT")
+                    )
+                }
+            } else {
+                format!("PalmBeachFSR: {}", fsr.short_label())
+            }
         }
         OptionId::MotionBlur => {
             let suffix = if crate::render_engine::fsr_active_for(s) {
@@ -3639,6 +3782,13 @@ fn format_option_label(
                 tr(lang, "Motion Blur", "Rozmycie"),
                 s.motion_blur_mode().as_str(),
                 suffix
+            )
+        }
+        OptionId::RtReflections => {
+            let st = if s.rt_reflections { "ON" } else { "OFF" };
+            format!(
+                "{}: {st}",
+                tr(lang, "RT Reflections (Exp)", "Odbicia RT (Eksp.)")
             )
         }
         OptionId::Resolution => {
@@ -3663,12 +3813,21 @@ fn format_option_label(
             )
         }
         OptionId::Shadows => {
-            let st = if s.shadows_enabled { "ON" } else { "OFF" };
+            let st = if !s.shadows_enabled {
+                "OFF"
+            } else if s.render_engine_mode() == crate::settings::RenderEngineMode::RtShadows {
+                "ON (RT)"
+            } else {
+                "ON"
+            };
             format!("{}: {st}", tr(lang, "Shadows", "Cienie"))
         }
         OptionId::Bloom => {
             let st = if s.bloom_enabled { "ON" } else { "OFF" };
             format!("Bloom: {st}")
+        }
+        OptionId::AmbientLight => {
+            format!("Ambient Light: {:.0}%", s.ambient_light * 100.0)
         }
         OptionId::ResourcePack => {
             let cur = s
@@ -3815,8 +3974,17 @@ fn translate_label(key: LabelKey, lang: UiLanguage) -> &'static str {
         LabelKey::InventoryCraftingHeader => {
             tr(lang, "Crafting & Inventory", "Ekwipunek i Crafting")
         }
-        LabelKey::CreativeHeader => tr(lang, "All Items (Creative)", "Wszystkie Bloki (Creative)"),
-        LabelKey::CreativeHint => tr(lang, "LMB: x64 | RMB: +1", "LPM: x64 | PPM: +1"),
+        LabelKey::CreativeHeader => tr(lang, "All Items (Creative)", "Wszystkie Przedmioty (Creative)"),
+        LabelKey::CreativeHint => tr(
+            lang,
+            "LMB: x64 | RMB: +1 | Scroll",
+            "LPM: x64 | PPM: +1 | Przewijaj",
+        ),
+        LabelKey::DebugSeedHint => tr(
+            lang,
+            "Enter debug for the all-block showcase",
+            "Wpisz debug, aby zobaczyc wszystkie bloki",
+        ),
     }
 }
 
@@ -3894,7 +4062,7 @@ pub struct OptionsAssetParams<'w, 's> {
 pub fn pause_menu_actions(
     mouse: Res<ButtonInput<MouseButton>>,
     mut menu: ResMut<MenuState>,
-    mut settings: ResMut<RuntimeSettings>,
+    settings: Res<RuntimeSettings>,
     mut session: ResMut<GameSession>,
     mut audio: ResMut<AudioState>,
     mut exit: MessageWriter<AppExit>,
@@ -4011,16 +4179,19 @@ pub fn options_actions(
                         menu.restart_notice = true;
                     }
                     OptionId::RenderEngine => {
-                        draft.toggle_render_engine();
-                        menu.restart_notice = true;
+                        draft.step_render_engine(forward);
                     }
                     OptionId::Fsr => draft.step_fsr_mode(forward),
                     OptionId::MotionBlur => draft.step_motion_blur(forward),
+                    OptionId::RtReflections => {
+                        draft.toggle_rt_reflections();
+                    }
                     OptionId::Resolution => draft.step_resolution(forward),
                     OptionId::DisplayMode => draft.fullscreen = !draft.fullscreen,
                     OptionId::FrameLimit => draft.step_frame_limit(forward),
                     OptionId::Shadows => draft.shadows_enabled = !draft.shadows_enabled,
                     OptionId::Bloom => draft.bloom_enabled = !draft.bloom_enabled,
+                    OptionId::AmbientLight => draft.step_ambient_light(forward),
                     OptionId::ShaderProfile => {
                         let next_prof = if forward {
                             crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile).next()
@@ -4114,13 +4285,13 @@ pub fn options_actions(
             OptionAction::Apply => {
                 if let Some(draft) = menu.draft_settings.take() {
                     let pack_changed = draft.selected_pack != settings.0.selected_pack;
-                    let backend_changed = draft.graphics_api != settings.0.graphics_api
-                        || draft.render_engine != settings.0.render_engine;
-                    if backend_changed {
+                    let api_changed = draft.graphics_api != settings.0.graphics_api;
+                    if api_changed {
                         menu.restart_notice = true;
                     }
 
                     settings.0 = draft;
+                    crate::render_engine::sync_atomics_from_settings(&settings.0);
                     save_settings(&settings.0);
                     shader_state.enabled = settings.0.shaders_enabled;
                     shader_state.profile =
@@ -4386,6 +4557,17 @@ fn parse_seed(raw: &str) -> u64 {
     if trimmed.is_empty() {
         return 0xC0FFEE;
     }
+    if trimmed.eq_ignore_ascii_case("debug") || trimmed.eq_ignore_ascii_case("pbc-debug") {
+        return crate::world::DEBUG_SHOWCASE_SEED;
+    }
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        if let Ok(num) = u64::from_str_radix(hex, 16) {
+            return num;
+        }
+    }
     if let Ok(num) = trimmed.parse::<u64>() {
         return num;
     }
@@ -4504,7 +4686,7 @@ pub fn update_loading_screen(
     let next = if progress < 0.35 {
         "PalmBeach Engine: Initializing PBR voxel atlas & normal/ORM maps..."
     } else if progress < 0.70 {
-        "PalmBeach Engine: Calibrating PalmBeachFSR spatial super-resolution pass..."
+        "PalmBeach Engine: Calibrating AMD FidelityFX FSR 4.1.2 / 3.1.6 upscaler..."
     } else {
         "PalmBeach Engine: Preparing 12-biome generator & nighttime menu scene..."
     };
@@ -4750,5 +4932,54 @@ pub fn sync_menu_visibility(
         if *visibility != visible {
             *visibility = visible;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        handle_slot_left_click, handle_slot_right_click, next_scroll_position, parse_seed,
+    };
+    use crate::inventory_crafting::ItemStack;
+
+    #[test]
+    fn debug_seed_alias_and_hex_are_stable() {
+        let seed = crate::world::DEBUG_SHOWCASE_SEED;
+        assert_eq!(parse_seed("debug"), seed);
+        assert_eq!(parse_seed(" PBC-DEBUG "), seed);
+        assert_eq!(parse_seed(&format!("0x{seed:016X}")), seed);
+        assert_eq!(parse_seed(&seed.to_string()), seed);
+    }
+
+    #[test]
+    fn creative_catalog_scroll_moves_and_stays_within_content_bounds() {
+        assert_eq!(next_scroll_position(100.0, 40.0, 200.0), 60.0);
+        assert_eq!(next_scroll_position(10.0, 40.0, 200.0), 0.0);
+        assert_eq!(next_scroll_position(190.0, -40.0, 200.0), 200.0);
+        assert_eq!(next_scroll_position(40.0, -1.0, -1.0), 0.0);
+    }
+
+    #[test]
+    fn bucket_items_do_not_merge_or_split_like_regular_stacks() {
+        let mut slot = Some(ItemStack {
+            id: "water_bucket".into(),
+            count: 1,
+        });
+        let mut held = Some(ItemStack {
+            id: "water_bucket".into(),
+            count: 1,
+        });
+        handle_slot_left_click(&mut slot, &mut held);
+        assert_eq!(slot.as_ref().unwrap().count, 1);
+        assert_eq!(held.as_ref().unwrap().count, 1);
+
+        let mut legacy_stack = Some(ItemStack {
+            id: "lava_bucket".into(),
+            count: 64,
+        });
+        let mut held = None;
+        handle_slot_right_click(&mut legacy_stack, &mut held);
+        assert_eq!(legacy_stack.as_ref().unwrap().count, 63);
+        assert_eq!(held.as_ref().unwrap().count, 1);
     }
 }
