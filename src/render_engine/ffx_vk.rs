@@ -6,14 +6,17 @@
 //! 2. Preserves DirectX 12 / OpenGL backend selection via `RenderCreation::manual` when the user
 //!    explicitly chooses a non-Vulkan backend in Video Settings.
 //! 3. Dynamically loads AMD's signed `amd_fidelityfx_loader_vk.dll` (with fallback to
-//!    `amd_fidelityfx_upscaler_vk.dll`), queries all available upscaler providers, creates per-view
-//!    `ffxContext` instances, queries Halton subpixel jitter, and dispatches `ffxDispatch` directly
-//!    onto `wgpu-hal` Vulkan command buffers.
+//!    `amd_fidelityfx_upscaler_vk.dll`), pre-warms all quality preset pipelines into the Vulkan
+//!    driver shader cache at startup, synchronizes context & preset transitions safely on
+//!    single-threaded frame boundaries (`wgpu::PollType::wait_indefinitely`), and dispatches
+//!    `ffxDispatch` directly onto `wgpu-hal` Vulkan command buffers.
 //!
 //! On non-Windows platforms (or non-Vulkan backends), `PalmBeachFSR` automatically falls back to
 //! the cross-platform spatial EASU + RCAS shader pipeline.
 
 use bevy::prelude::*;
+
+#[cfg(not(target_os = "windows"))]
 use bevy::render::settings::{Backends, PowerPreference, RenderCreation, WgpuSettings};
 
 /// Plugin registered BEFORE `DefaultPlugins` so `RenderPlugin` picks up `RawVulkanInitSettings`
@@ -42,7 +45,7 @@ pub fn build_render_creation(
 mod imp {
     use super::*;
     use ash::vk::{self, Handle};
-    use bevy::ecs::entity::EntityHashMap;
+    use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
     use bevy::render::{
         render_resource::TextureUsages,
         renderer::{
@@ -50,23 +53,30 @@ mod imp {
             RenderAdapter, RenderAdapterInfo, RenderContext, RenderDevice, RenderInstance,
             RenderQueue,
         },
-        settings::WgpuSettingsPriority,
+        settings::{Backends, PowerPreference, RenderCreation, WgpuSettings, WgpuSettingsPriority},
     };
     use libloading::os::windows::Library as WinLibrary;
     use std::ffi::{c_char, c_void, CStr};
     use std::path::{Path, PathBuf};
     use std::ptr;
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
     use wgpu::hal::api::Vulkan;
 
     const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
     const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+    /// Number of initial frames after enabling FSR (or resizing output) that render via the
+    /// spatial EASU+RCAS pass with zero camera jitter while Bevy's async `PipelineCache` finishes
+    /// specializing `DepthPrepass` + `MotionVectorPrepass` shaders.
+    const PREPASS_WARMUP_FRAMES: u8 = 2;
 
     // -------------------------------------------------------------------------
     // Vulkan feature structs for FSR 4.1.2 (FP8 / INT8 / FSR 4 Lite) & FSR 3.1.6
     // -------------------------------------------------------------------------
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR {
         s_type: vk::StructureType,
         p_next: *mut c_void,
@@ -75,6 +85,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct VkPhysicalDeviceShaderFloat8FeaturesEXT {
         s_type: vk::StructureType,
         p_next: *mut c_void,
@@ -83,6 +94,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT {
         s_type: vk::StructureType,
         p_next: *mut c_void,
@@ -90,6 +102,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct VkPhysicalDeviceSynchronization2FeaturesKHR {
         s_type: vk::StructureType,
         p_next: *mut c_void,
@@ -452,6 +465,7 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct FfxApiHeader {
         type_: u64,
         p_next: *mut FfxApiHeader,
@@ -459,6 +473,7 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    #[allow(dead_code)]
     struct FfxApiDimensions2D {
         width: u32,
         height: u32,
@@ -466,6 +481,7 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    #[allow(dead_code)]
     struct FfxApiFloatCoords2D {
         x: f32,
         y: f32,
@@ -473,6 +489,7 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    #[allow(dead_code)]
     struct FfxApiResourceDescription {
         type_: u32,
         format: u32,
@@ -486,6 +503,7 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct FfxApiResource {
         resource: *mut c_void,
         description: FfxApiResourceDescription,
@@ -504,6 +522,7 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct VkDeviceContext {
         vk_device: vk::Device,
         vk_physical_device: vk::PhysicalDevice,
@@ -511,12 +530,14 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxCreateBackendVkDesc {
         header: FfxApiHeader,
         device_context: VkDeviceContext,
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxQueryDescGetVersions {
         header: FfxApiHeader,
         create_desc_type: u64,
@@ -527,6 +548,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxQueryGetProviderVersion {
         header: FfxApiHeader,
         version_id: u64,
@@ -536,6 +558,7 @@ mod imp {
     type FfxApiMessageFp = unsafe extern "C" fn(type_: u32, message: *const u16);
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxCreateContextDescUpscale {
         header: FfxApiHeader,
         flags: u32,
@@ -545,12 +568,14 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxCreateContextDescUpscaleVersion {
         header: FfxApiHeader,
         version: u32,
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxDispatchDescUpscale {
         header: FfxApiHeader,
         command_list: *mut c_void,
@@ -578,6 +603,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxQueryDescUpscaleGetJitterPhaseCount {
         header: FfxApiHeader,
         render_width: u32,
@@ -586,6 +612,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct FfxQueryDescUpscaleGetJitterOffset {
         header: FfxApiHeader,
         index: i32,
@@ -830,11 +857,13 @@ mod imp {
 
     struct FfxViewContext {
         handle: FfxContext,
-        render_size: UVec2,
+        max_render_size: UVec2,
         upscale_size: UVec2,
+        active_render_size: UVec2,
         jitter_index: i32,
         last_jitter: Vec2,
         pending_reset: bool,
+        warmup_frames: u8,
         provider_name: String,
     }
 
@@ -850,7 +879,10 @@ mod imp {
     unsafe impl Sync for FfxRuntimeInner {}
 
     impl FfxRuntimeInner {
+        /// Drains all in-flight `wgpu` submissions under `wgpu-core`'s internal queue lock before
+        /// waiting for Vulkan device idle, upholding `VUID-vkDeviceWaitIdle-device-06448`.
         fn wait_gpu_idle(&self) {
+            let _ = self.wgpu_device.poll(wgpu::PollType::wait_indefinitely());
             unsafe {
                 if let Some(hal_dev) = self.wgpu_device.as_hal::<Vulkan>() {
                     let _ = hal_dev.raw_device().device_wait_idle();
@@ -869,9 +901,13 @@ mod imp {
 
         fn create_view_context(
             &mut self,
-            render_size: UVec2,
+            active_render_size: UVec2,
             upscale_size: UVec2,
+            quiet: bool,
         ) -> Option<FfxViewContext> {
+            self.wait_gpu_idle();
+
+            let max_render_size = upscale_size;
             unsafe {
                 let mut version_desc = FfxCreateContextDescUpscaleVersion {
                     header: FfxApiHeader {
@@ -900,8 +936,8 @@ mod imp {
                         | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
                         | FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION,
                     max_render_size: FfxApiDimensions2D {
-                        width: render_size.x.max(2),
-                        height: render_size.y.max(2),
+                        width: max_render_size.x.max(2),
+                        height: max_render_size.y.max(2),
                     },
                     max_upscale_size: FfxApiDimensions2D {
                         width: upscale_size.x.max(2),
@@ -916,7 +952,7 @@ mod imp {
                 if rc != FFX_API_RETURN_OK || handle.is_null() {
                     warn!(
                         "PalmBeachFSR: ffxCreateContext failed with return code 0x{rc:08x} for {:?} -> {:?}",
-                        render_size, upscale_size
+                        active_render_size, upscale_size
                     );
                     return None;
                 }
@@ -940,21 +976,284 @@ mod imp {
                     String::from("FSR SDK")
                 };
 
-                info!(
-                    "PalmBeachFSR created AMD FidelityFX Upscaler context '{}' ({}x{} -> {}x{})",
-                    provider_name, render_size.x, render_size.y, upscale_size.x, upscale_size.y
-                );
+                if !quiet {
+                    info!(
+                        "PalmBeachFSR created AMD FidelityFX Upscaler context '{}' (render {}x{}, max/output {}x{})",
+                        provider_name,
+                        active_render_size.x,
+                        active_render_size.y,
+                        upscale_size.x,
+                        upscale_size.y
+                    );
+                }
 
                 Some(FfxViewContext {
                     handle,
-                    render_size,
+                    max_render_size,
                     upscale_size,
+                    active_render_size,
                     jitter_index: 0,
                     last_jitter: Vec2::ZERO,
                     pending_reset: true,
+                    warmup_frames: PREPASS_WARMUP_FRAMES,
                     provider_name,
                 })
             }
+        }
+
+        /// Pre-compiles all FSR 4.1.2 / 3.1.6 preset compute pipelines into the Vulkan driver's
+        /// pipeline cache at engine startup (before any swapchain image is acquired) so enabling
+        /// or cycling FSR modes in Video Settings never freezes the live window.
+        fn prewarm_presets(
+            &mut self,
+            render_queue: &RenderQueue,
+            render_adapter: &RenderAdapter,
+            provider_label: &str,
+        ) {
+            const PREWARM_DIM: u32 = 256;
+            const PRESET_SCALES: [f32; 4] = [0.77, 0.67, 0.59, 0.50];
+
+            let t0 = Instant::now();
+            let extent = wgpu::Extent3d {
+                width: PREWARM_DIM,
+                height: PREWARM_DIM,
+                depth_or_array_layers: 1,
+            };
+
+            let color_tex = self.wgpu_device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ffx_prewarm_color"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let depth_tex = self.wgpu_device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ffx_prewarm_depth"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let mv_tex = self.wgpu_device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ffx_prewarm_mv"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let out_tex = self.wgpu_device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("ffx_prewarm_out"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            });
+
+            let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let mv_view = mv_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+            let mut init_enc =
+                self.wgpu_device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("ffx_prewarm_init_encoder"),
+                    });
+            {
+                let _pass = init_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ffx_prewarm_clear"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &color_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &mv_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &out_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            init_enc.transition_resources(
+                std::iter::empty(),
+                [
+                    wgpu::TextureTransition {
+                        texture: &color_tex,
+                        selector: None,
+                        state: wgpu::TextureUses::RESOURCE,
+                    },
+                    wgpu::TextureTransition {
+                        texture: &depth_tex,
+                        selector: None,
+                        state: wgpu::TextureUses::RESOURCE,
+                    },
+                    wgpu::TextureTransition {
+                        texture: &mv_tex,
+                        selector: None,
+                        state: wgpu::TextureUses::RESOURCE,
+                    },
+                    wgpu::TextureTransition {
+                        texture: &out_tex,
+                        selector: None,
+                        state: wgpu::TextureUses::STORAGE_READ_WRITE,
+                    },
+                ]
+                .into_iter(),
+            );
+            render_queue.submit([init_enc.finish()]);
+            self.wait_gpu_idle();
+
+            let upscale_size = UVec2::splat(PREWARM_DIM);
+            let initial_render = UVec2::splat(198);
+            let Some(mut temp_ctx) = self.create_view_context(initial_render, upscale_size, true)
+            else {
+                return;
+            };
+
+            let wgpu_adapter: &wgpu::Adapter = render_adapter;
+            let (Some(color_res), Some(depth_res), Some(mv_res), Some(output_res)) = (
+                wgpu_texture_to_ffx_resource(
+                    &color_tex,
+                    wgpu_adapter,
+                    FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ,
+                    FFX_API_RESOURCE_USAGE_RENDERTARGET,
+                ),
+                wgpu_texture_to_ffx_resource(
+                    &depth_tex,
+                    wgpu_adapter,
+                    FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ,
+                    FFX_API_RESOURCE_USAGE_READ_ONLY,
+                ),
+                wgpu_texture_to_ffx_resource(
+                    &mv_tex,
+                    wgpu_adapter,
+                    FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ,
+                    FFX_API_RESOURCE_USAGE_RENDERTARGET,
+                ),
+                wgpu_texture_to_ffx_resource(
+                    &out_tex,
+                    wgpu_adapter,
+                    FFX_API_RESOURCE_STATE_UNORDERED_ACCESS,
+                    FFX_API_RESOURCE_USAGE_UAV | FFX_API_RESOURCE_USAGE_RENDERTARGET,
+                ),
+            ) else {
+                self.destroy_view_context(temp_ctx);
+                return;
+            };
+
+            let dispatch_fn = self.api.dispatch;
+            for scale in PRESET_SCALES {
+                let rdim = (((PREWARM_DIM as f32 * scale).round() as u32) & !1).clamp(64, PREWARM_DIM);
+                let mut enc =
+                    self.wgpu_device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("ffx_prewarm_dispatch"),
+                        });
+                unsafe {
+                    enc.as_hal_mut::<Vulkan, _, _>(|hal_encoder| {
+                        let Some(hal_encoder) = hal_encoder else {
+                            return;
+                        };
+                        let raw_cmd = hal_encoder.raw_handle();
+                        let dispatch_desc = FfxDispatchDescUpscale {
+                            header: FfxApiHeader {
+                                type_: FFX_API_DISPATCH_DESC_TYPE_UPSCALE,
+                                p_next: ptr::null_mut(),
+                            },
+                            command_list: raw_cmd.as_raw() as usize as *mut c_void,
+                            color: color_res,
+                            depth: depth_res,
+                            motion_vectors: mv_res,
+                            exposure: FfxApiResource::default(),
+                            reactive: FfxApiResource::default(),
+                            transparency_and_composition: FfxApiResource::default(),
+                            output: output_res,
+                            jitter_offset: FfxApiFloatCoords2D::default(),
+                            motion_vector_scale: FfxApiFloatCoords2D {
+                                x: -(rdim as f32),
+                                y: -(rdim as f32),
+                            },
+                            render_size: FfxApiDimensions2D {
+                                width: rdim,
+                                height: rdim,
+                            },
+                            upscale_size: FfxApiDimensions2D {
+                                width: PREWARM_DIM,
+                                height: PREWARM_DIM,
+                            },
+                            enable_sharpening: true,
+                            sharpness: 0.45,
+                            frame_time_delta: 16.667,
+                            pre_exposure: 1.0,
+                            reset: true,
+                            camera_near: 0.1,
+                            camera_far: f32::MAX,
+                            camera_fov_angle_vertical: 1.0,
+                            view_space_to_meters_factor: 1.0,
+                            flags: 0,
+                        };
+                        let _ = (dispatch_fn)(&mut temp_ctx.handle, &dispatch_desc.header);
+                    });
+                }
+                render_queue.submit([enc.finish()]);
+                // Drain between presets so FSR 4's internal DestroyModel/CreateModel never
+                // touches pipelines or upload buffers still in flight on the GPU.
+                self.wait_gpu_idle();
+            }
+
+            self.destroy_view_context(temp_ctx);
+            info!(
+                "PalmBeachFSR pre-warmed {} pipelines across 4 quality presets in {:.0} ms",
+                provider_label,
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
         }
     }
 
@@ -996,10 +1295,12 @@ mod imp {
     }
 
     impl FfxVulkanRuntime {
-        /// Probes the Vulkan device and loads AMD FidelityFX SDK v2.4.0 DLLs.
-        /// Returns `(runtime, active_default_provider_label)` if supported.
+        /// Probes the Vulkan device, loads AMD FidelityFX SDK v2.4.0 DLLs, and pre-warms all
+        /// quality preset shaders into the Vulkan driver cache before the window loop starts.
         pub fn try_init(
             render_device: &RenderDevice,
+            render_queue: &RenderQueue,
+            render_adapter: &RenderAdapter,
             adapter_info: &RenderAdapterInfo,
         ) -> Option<(Self, String)> {
             if adapter_info.backend != wgpu::Backend::Vulkan {
@@ -1051,37 +1352,111 @@ mod imp {
                 all_names
             );
 
+            let mut inner = FfxRuntimeInner {
+                views: EntityHashMap::default(),
+                vk_ctx,
+                api,
+                wgpu_device,
+            };
+            inner.prewarm_presets(render_queue, render_adapter, &label);
+
             let runtime = Self {
-                inner: Arc::new(Mutex::new(FfxRuntimeInner {
-                    api,
-                    wgpu_device,
-                    vk_ctx,
-                    views: EntityHashMap::default(),
-                })),
+                inner: Arc::new(Mutex::new(inner)),
             };
             Some((runtime, label))
         }
 
-        /// Removes stale view contexts for cameras that disabled FSR or despawned.
-        pub fn cleanup_views(&self, retain_fn: impl Fn(Entity) -> bool) {
+        /// Synchronizes `FfxViewContext`s from a single-threaded `ExtractSchedule` exclusive
+        /// system when no other render systems or GPU queues are active.
+        ///
+        /// - Reuses a single dynamic-resolution `ffxContext` per camera across all quality presets
+        ///   (`UltraQuality`, `Quality`, `Balanced`, `Performance`) and across `Off <-> On` toggles.
+        /// - Drains `wgpu` + Vulkan queues cleanly whenever output resolution changes or the preset
+        ///   render scale changes (preventing FSR 4's internal `CreateModel`/`DestroyModel` from
+        ///   destroying in-flight pipelines or overwriting weight upload buffers).
+        pub fn sync_views(
+            &self,
+            desired_views: &[(Entity, UVec2, UVec2)],
+            live_cameras: &EntityHashSet,
+        ) {
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
-            let stale: Vec<Entity> = guard
+
+            // Destroy contexts only for despawned camera entities; keep contexts warm when FSR is
+            // toggled Off so re-enabling FSR is instant and zero-allocation.
+            let despawned: Vec<Entity> = guard
                 .views
                 .keys()
                 .copied()
-                .filter(|&e| !retain_fn(e))
+                .filter(|entity| !live_cameras.contains(entity))
                 .collect();
-            for entity in stale {
+            for entity in despawned {
                 if let Some(ctx) = guard.views.remove(&entity) {
                     guard.destroy_view_context(ctx);
                 }
             }
+
+            for (entity, ctx) in guard.views.iter_mut() {
+                let is_active = desired_views.iter().any(|(e, _, _)| e == entity);
+                if !is_active {
+                    ctx.warmup_frames = PREPASS_WARMUP_FRAMES;
+                    ctx.pending_reset = true;
+                    ctx.jitter_index = 0;
+                    ctx.last_jitter = Vec2::ZERO;
+                }
+            }
+
+            for &(entity, render_size, upscale_size) in desired_views {
+                enum Action {
+                    None,
+                    PresetChanged,
+                    Recreate,
+                }
+
+                let action = match guard.views.get(&entity) {
+                    None => Action::Recreate,
+                    Some(existing)
+                        if existing.upscale_size != upscale_size
+                            || render_size.x > existing.max_render_size.x
+                            || render_size.y > existing.max_render_size.y =>
+                    {
+                        Action::Recreate
+                    }
+                    Some(existing) if existing.active_render_size != render_size => {
+                        Action::PresetChanged
+                    }
+                    Some(_) => Action::None,
+                };
+
+                match action {
+                    Action::None => {}
+                    Action::PresetChanged => {
+                        // Drain in-flight GPU work before FSR 4 switches internal preset models.
+                        guard.wait_gpu_idle();
+                        if let Some(existing) = guard.views.get_mut(&entity) {
+                            existing.active_render_size = render_size;
+                            existing.pending_reset = true;
+                            existing.jitter_index = 0;
+                            existing.last_jitter = Vec2::ZERO;
+                        }
+                    }
+                    Action::Recreate => {
+                        if let Some(old_ctx) = guard.views.remove(&entity) {
+                            guard.destroy_view_context(old_ctx);
+                        }
+                        if let Some(new_ctx) =
+                            guard.create_view_context(render_size, upscale_size, false)
+                        {
+                            guard.views.insert(entity, new_ctx);
+                        }
+                    }
+                }
+            }
         }
 
-        /// Ensures a `ffxContext` exists for `(entity, render_size, upscale_size)` and returns
-        /// `(subpixel_jitter_pixels, active_provider_name)` for the current frame.
+        /// Queries Halton subpixel jitter `(jitter_pixels, active_provider_name)` for the current
+        /// frame. Never allocates or destroys Vulkan contexts on parallel worker threads.
         pub fn prepare_view_jitter(
             &self,
             entity: Entity,
@@ -1089,25 +1464,19 @@ mod imp {
             upscale_size: UVec2,
         ) -> Option<(Vec2, String)> {
             let mut guard = self.inner.lock().ok()?;
-
-            let needs_recreate = match guard.views.get(&entity) {
-                Some(existing) => {
-                    existing.render_size != render_size || existing.upscale_size != upscale_size
-                }
-                None => true,
-            };
-
-            if needs_recreate {
-                if let Some(old_ctx) = guard.views.remove(&entity) {
-                    guard.destroy_view_context(old_ctx);
-                }
-                let new_ctx = guard.create_view_context(render_size, upscale_size)?;
-                guard.views.insert(entity, new_ctx);
-            }
-
-            // Copy function pointer before mutably borrowing `guard.views`
             let query_fn = guard.api.query;
             let view_ctx = guard.views.get_mut(&entity)?;
+
+            if view_ctx.upscale_size != upscale_size {
+                view_ctx.last_jitter = Vec2::ZERO;
+                return Some((Vec2::ZERO, view_ctx.provider_name.clone()));
+            }
+
+            if view_ctx.warmup_frames > 0 {
+                view_ctx.last_jitter = Vec2::ZERO;
+                return Some((Vec2::ZERO, view_ctx.provider_name.clone()));
+            }
+
             view_ctx.jitter_index = view_ctx.jitter_index.wrapping_add(1);
 
             let mut phase_count: i32 = 8;
@@ -1143,14 +1512,68 @@ mod imp {
             Some((jitter, view_ctx.provider_name.clone()))
         }
 
+        /// Checks whether `entity` has a warm, matching `ffxContext` ready to dispatch on this
+        /// frame. During `PREPASS_WARMUP_FRAMES` after enabling FSR (or resizing), this decrements
+        /// the warm-up counter and returns `false` before `ViewTarget::post_process_write()` is
+        /// invoked so the caller can cleanly run spatial EASU+RCAS (or keep the main target intact
+        /// if the spatial shader is still compiling).
+        pub fn begin_frame_dispatch(
+            &self,
+            entity: Entity,
+            render_size: UVec2,
+            upscale_size: UVec2,
+        ) -> bool {
+            let Ok(mut guard) = self.inner.lock() else {
+                return false;
+            };
+            let Some(view_ctx) = guard.views.get_mut(&entity) else {
+                return false;
+            };
+            if view_ctx.handle.is_null()
+                || view_ctx.upscale_size != upscale_size
+                || render_size.x > view_ctx.max_render_size.x
+                || render_size.y > view_ctx.max_render_size.y
+                || view_ctx.active_render_size != render_size
+            {
+                return false;
+            }
+            if view_ctx.warmup_frames > 0 {
+                view_ctx.warmup_frames -= 1;
+                view_ctx.pending_reset = true;
+                return false;
+            }
+            true
+        }
+
         /// Records `wgpu` resource transitions and dispatches AMD FSR 4.1.2 / 3.1.6 into a
         /// dedicated Vulkan command buffer submitted via `RenderContext::add_command_buffer`.
+        /// Returns `false` if any resource invariant isn't met, allowing the caller to fall back
+        /// to spatial EASU+RCAS on the same `PostProcessWrite`.
         pub fn dispatch_upscale(
             &self,
             render_context: &mut RenderContext,
             render_adapter: &RenderAdapter,
             inputs: FfxDispatchInputs<'_>,
         ) -> bool {
+            if !inputs
+                .output_texture
+                .usage()
+                .contains(TextureUsages::STORAGE_BINDING)
+            {
+                return false;
+            }
+            if inputs.color_texture.width() < inputs.render_size.x
+                || inputs.color_texture.height() < inputs.render_size.y
+                || inputs.depth_texture.width() < inputs.render_size.x
+                || inputs.depth_texture.height() < inputs.render_size.y
+                || inputs.motion_vectors_texture.width() < inputs.render_size.x
+                || inputs.motion_vectors_texture.height() < inputs.render_size.y
+                || inputs.output_texture.width() != inputs.upscale_size.x
+                || inputs.output_texture.height() != inputs.upscale_size.y
+            {
+                return false;
+            }
+
             let Ok(mut guard) = self.inner.lock() else {
                 return false;
             };
@@ -1195,7 +1618,12 @@ mod imp {
             let Some(view_ctx) = guard.views.get_mut(&inputs.entity) else {
                 return false;
             };
-            if view_ctx.handle.is_null() {
+            if view_ctx.handle.is_null()
+                || view_ctx.upscale_size != inputs.upscale_size
+                || inputs.render_size.x > view_ctx.max_render_size.x
+                || inputs.render_size.y > view_ctx.max_render_size.y
+                || view_ctx.active_render_size != inputs.render_size
+            {
                 return false;
             }
 
