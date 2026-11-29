@@ -1800,15 +1800,28 @@ fn simulate_fluids(
         let local_z = z.rem_euclid(crate::world::D as i32);
         changed_chunks.insert((cx, cz));
         rebuild_chunks.insert((cx, cz));
-        if local_x == 0 {
-            rebuild_chunks.insert((cx - 1, cz));
+        let x_edge = if local_x == 0 {
+            Some(-1)
         } else if local_x == crate::world::W as i32 - 1 {
-            rebuild_chunks.insert((cx + 1, cz));
-        }
-        if local_z == 0 {
-            rebuild_chunks.insert((cx, cz - 1));
+            Some(1)
+        } else {
+            None
+        };
+        let z_edge = if local_z == 0 {
+            Some(-1)
         } else if local_z == crate::world::D as i32 - 1 {
-            rebuild_chunks.insert((cx, cz + 1));
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(dx) = x_edge {
+            rebuild_chunks.insert((cx + dx, cz));
+        }
+        if let Some(dz) = z_edge {
+            rebuild_chunks.insert((cx, cz + dz));
+        }
+        if let (Some(dx), Some(dz)) = (x_edge, z_edge) {
+            rebuild_chunks.insert((cx + dx, cz + dz));
         }
     }
 
@@ -1954,7 +1967,16 @@ fn stream_chunks(
             }
         }
         for (cx, cz) in removed_chunks {
-            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            for (dx, dz) in [
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (-1, 1),
+                (1, -1),
+                (1, 1),
+            ] {
                 let neighbour_key = (cx + dx, cz + dz);
                 let ndx = neighbour_key.0 - player_cx;
                 let ndz = neighbour_key.1 - player_cz;
@@ -2103,7 +2125,16 @@ fn stream_chunks(
 
         let near_border = dist_sq <= 12 * 12;
         let mut any_important_neighbour = false;
-        for (ndx, ndz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        for (ndx, ndz) in [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 1),
+        ] {
             let neighbour_key = (cx + ndx, cz + ndz);
             if world.0.loaded.contains_key(&neighbour_key) {
                 let n_dx = neighbour_key.0 - player_cx;

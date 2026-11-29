@@ -16,10 +16,9 @@ use crate::world::{
     BlockTextureLayout, GENERATED_BLOCK_TEXTURE_PATHS, LEGACY_TEXTURE_COUNT,
 };
 
-/// Fixed square atlas for legacy slots, Java 26.3 model textures, and animated frames.
-/// Forty-two columns leave room for the resolved default-model face textures and animations
-/// while keeping the three GPU atlases within ~87 MiB.
-pub const ATLAS_COLS: u32 = 42;
+/// Fixed square atlas for legacy slots, Java 26.3 model textures, fluid flow tiles,
+/// and animated frames while keeping the three GPU atlases compact.
+pub const ATLAS_COLS: u32 = 44;
 const BLOCK_ATLAS_TILE_SIZE: u32 = 64;
 
 // Compiled into the application so every catalog item has an offline icon fallback.
@@ -407,9 +406,9 @@ impl ResourcePack {
             if let Some(slot) = texture_slots_by_path.get(logical) {
                 return *slot;
             }
-            // Keep the enchanting-book slot available even when a custom pack has a
-            // particularly large set of model-specific textures.
-            if paths.len() + 1 >= capacity {
+            // Keep the enchanting-book and fluid-flow slots available even when a custom
+            // pack has a particularly large set of model-specific textures.
+            if paths.len() + 3 >= capacity {
                 return fallback_slot;
             }
             let Some(texture) = load_pack_texture(logical, &mut selected_pack_zip) else {
@@ -464,9 +463,26 @@ impl ResourcePack {
         let enchanting_table_book_slot = paths.len() as u16;
         paths.push("entity/enchantment/enchanting_table_book".to_string());
         decoded.push(Some(book_texture));
+
+        let water_flow_texture = load_pack_texture("block/water_flow", &mut selected_pack_zip)
+            .or_else(|| load_pack_texture("block/water_still", &mut selected_pack_zip))
+            .unwrap_or_else(|| fallback_fluid_flow_texture(false, BLOCK_ATLAS_TILE_SIZE));
+        let water_flow_slot = paths.len() as u16;
+        paths.push("block/water_flow".to_string());
+        decoded.push(Some(water_flow_texture));
+
+        let lava_flow_texture = load_pack_texture("block/lava_flow", &mut selected_pack_zip)
+            .or_else(|| load_pack_texture("block/lava_still", &mut selected_pack_zip))
+            .unwrap_or_else(|| fallback_fluid_flow_texture(true, BLOCK_ATLAS_TILE_SIZE));
+        let lava_flow_slot = paths.len() as u16;
+        paths.push("block/lava_flow".to_string());
+        decoded.push(Some(lava_flow_texture));
+
         let texture_layout = BlockTextureLayout::new(
             generated_face_slots,
             enchanting_table_book_slot,
+            water_flow_slot,
+            lava_flow_slot,
         );
 
         let cell = BLOCK_ATLAS_TILE_SIZE;
@@ -496,7 +512,13 @@ impl ResourcePack {
                     })
                     .collect::<Vec<_>>()
             });
-            apply_builtin_tint(slot, &mut tile, animation_frames.as_mut(), overlay.as_ref());
+            apply_builtin_tint(
+                slot,
+                &paths[slot],
+                &mut tile,
+                animation_frames.as_mut(),
+                overlay.as_ref(),
+            );
 
             let normal_name = format!("{}_n", paths[slot]);
             let normal_tile = match load_pack_texture(&normal_name, &mut selected_pack_zip) {
@@ -1056,11 +1078,16 @@ fn decode_loaded_texture(bytes: &[u8], metadata: Option<&[u8]>) -> Option<Loaded
 
 fn apply_builtin_tint(
     slot: usize,
+    path: &str,
     tile: &mut RgbaImage,
     animation_frames: Option<&mut Vec<LoadedAnimationFrame>>,
     overlay: Option<&RgbaImage>,
 ) {
-    fn apply(slot: usize, tile: &mut RgbaImage, overlay: Option<&RgbaImage>) {
+    fn apply(slot: usize, path: &str, tile: &mut RgbaImage, overlay: Option<&RgbaImage>) {
+        if path == "block/water_flow" {
+            tint_rgb(tile, [0.36, 0.68, 1.31]);
+            return;
+        }
         match slot {
             0 => tint_rgb(tile, [0.58, 0.85, 0.34]),
             1 => {
@@ -1081,11 +1108,56 @@ fn apply_builtin_tint(
             _ => {}
         }
     }
-    apply(slot, tile, overlay);
+    apply(slot, path, tile, overlay);
     if let Some(frames) = animation_frames {
         for frame in frames {
-            apply(slot, &mut frame.image, overlay);
+            apply(slot, path, &mut frame.image, overlay);
         }
+    }
+}
+
+fn fallback_fluid_flow_texture(is_lava: bool, size: u32) -> LoadedTexture {
+    let frame_count = 8u32;
+    let mut frames = Vec::with_capacity(frame_count as usize);
+    let step = (size / 8).max(1);
+    for frame_idx in 0..frame_count {
+        let mut img = RgbaImage::new(size, size);
+        let scroll = (frame_idx * size) / frame_count;
+        for y in 0..size {
+            let sy = y.wrapping_sub(scroll);
+            for x in 0..size {
+                let streak = ((x / step).wrapping_mul(3) + (sy / step)) % 4;
+                let rgba = if is_lava {
+                    match streak {
+                        0 => [252, 132, 28, 255],
+                        1 => [242, 92, 20, 255],
+                        2 => [216, 64, 14, 255],
+                        _ => [255, 168, 42, 255],
+                    }
+                } else {
+                    let v = match streak {
+                        0 => 196,
+                        1 => 176,
+                        2 => 158,
+                        _ => 184,
+                    };
+                    [v, v, v, 196]
+                };
+                img.put_pixel(x, y, image::Rgba(rgba));
+            }
+        }
+        frames.push(LoadedAnimationFrame {
+            image: img,
+            frame_time_ticks: if is_lava { 3 } else { 2 },
+        });
+    }
+    let first = frames[0].image.clone();
+    LoadedTexture {
+        image: first,
+        animation: Some(LoadedAnimation {
+            frames,
+            interpolate: true,
+        }),
     }
 }
 
@@ -1805,8 +1877,8 @@ mod tests {
     fn expanded_block_atlas_fits_base_slots_and_book_texture() {
         let texture_count = LEGACY_TEXTURE_COUNT + crate::world::GENERATED_BLOCKS.len();
         assert_eq!(texture_count, 1143);
-        assert_eq!(super::ATLAS_COLS, 42);
-        assert!(texture_count + 1 <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
+        assert_eq!(super::ATLAS_COLS, 44);
+        assert!(texture_count + 3 <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
         assert_eq!(super::BLOCK_ATLAS_TILE_SIZE, 64);
     }
 }

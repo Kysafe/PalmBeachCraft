@@ -6,7 +6,7 @@ use bevy::{
 
 use crate::resource_pack::ATLAS_COLS;
 
-use super::chunk::{Block, ChunkData, D, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, H, W};
+use super::chunk::{Block, ChunkData, FluidKind, D, GENERATED_BLOCKS, H, W};
 use super::visuals::generated_block_index;
 use super::{BlockTextureLayout, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT};
 
@@ -174,7 +174,6 @@ struct MaskCell {
     slot: u16,
     is_translucent: bool,
     is_leaves: bool,
-    fluid_height_eighths: u8,
     ao: [u8; 4],
     sky_corners: [u8; 4],
     block_corners: [u8; 4],
@@ -815,7 +814,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                 if max_non_air_y.is_none() {
                     max_non_air_y = Some(y);
                 }
-                if b == Block::TORCH
+                if b.is_fluid()
+                    || b == Block::TORCH
                     || b == Block::CACTUS
                     || b.is_decoration()
                     || generated_geometry(b).is_some()
@@ -855,6 +855,24 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
             for z in 0..D as i32 {
                 for x in 0..W as i32 {
                     let block = chunk.get(x, y, z);
+                    if block.is_fluid() {
+                        emit_fluid_cell(
+                            if block.is_translucent() {
+                                &mut water
+                            } else {
+                                &mut opaque
+                            },
+                            block,
+                            x,
+                            y,
+                            z,
+                            chunk,
+                            source,
+                            &face_normals,
+                            texture_layout,
+                        );
+                        continue;
+                    }
                     if let Some(shape) = generated_geometry(block) {
                         let (sky, blk) = source.light_at(chunk, x, y, z);
                         emit_generated_shape(
@@ -1030,6 +1048,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     };
                     let block = chunk.get(x, y, z);
                     if block == Block::AIR
+                        || block.is_fluid()
                         || block == Block::TORCH
                         || block == Block::CACTUS
                         || block.is_decoration()
@@ -1041,32 +1060,14 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let is_leaves = block.is_leaves();
                     let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
                     let neighbour_occludes = neighbour.is_some_and(occludes_full_cube_face);
-                    let same_fluid_neighbor = block.is_fluid()
-                        && neighbour.is_some_and(|other| other.fluid_kind() == block.fluid_kind());
                     let should_cull = if is_trans || !block.is_opaque() {
-                        neighbour_occludes
-                            || neighbour.is_some_and(|other| other == block)
-                            || same_fluid_neighbor
+                        neighbour_occludes || neighbour.is_some_and(|other| other == block)
                     } else {
                         neighbour_occludes
                     };
                     if should_cull {
                         continue;
                     }
-                    let fluid_height_eighths = if let Some(level) = block.fluid_level() {
-                        let above_is_same_fluid = source
-                            .block_at(chunk, x, y + 1, z)
-                            .is_some_and(|above| above.fluid_kind() == block.fluid_kind());
-                        if block.is_falling_fluid() || above_is_same_fluid {
-                            8
-                        } else if level == 0 {
-                            7
-                        } else {
-                            8u8.saturating_sub(level).max(1)
-                        }
-                    } else {
-                        8
-                    };
 
                     let ao = if is_trans {
                         [3u8; 4]
@@ -1080,7 +1081,6 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
-                        fluid_height_eighths,
                         ao,
                         sky_corners,
                         block_corners,
@@ -1106,17 +1106,13 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     }
 
                     let mut h = 1;
-                    let can_merge_v = !(cell.fluid_height_eighths < 8
-                        && (face == 0 || face == 1 || face == 4 || face == 5));
-                    if can_merge_v {
-                        'outer: while v0 + h < v_len {
-                            for du in 0..w {
-                                if mask[(v0 + h) * u_len + (u0 + du)] != Some(cell) {
-                                    break 'outer;
-                                }
+                    'outer: while v0 + h < v_len {
+                        for du in 0..w {
+                            if mask[(v0 + h) * u_len + (u0 + du)] != Some(cell) {
+                                break 'outer;
                             }
-                            h += 1;
                         }
+                        h += 1;
                     }
 
                     for dv in 0..h {
@@ -1131,11 +1127,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             v0 as f32,
                             u0 as f32,
                             (s + 1) as f32,
-                            if cell.fluid_height_eighths < 8 {
-                                v0 as f32 + cell.fluid_height_eighths as f32 / 8.0
-                            } else {
-                                (v0 + h) as f32
-                            },
+                            (v0 + h) as f32,
                             (u0 + w) as f32,
                         ),
                         2 | 3 => (
@@ -1143,11 +1135,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             s as f32,
                             v0 as f32,
                             (u0 + w) as f32,
-                            if face == 2 && cell.fluid_height_eighths < 8 {
-                                s as f32 + cell.fluid_height_eighths as f32 / 8.0
-                            } else {
-                                (s + 1) as f32
-                            },
+                            (s + 1) as f32,
                             (v0 + h) as f32,
                         ),
                         _ => (
@@ -1155,11 +1143,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             v0 as f32,
                             s as f32,
                             (u0 + w) as f32,
-                            if cell.fluid_height_eighths < 8 {
-                                v0 as f32 + cell.fluid_height_eighths as f32 / 8.0
-                            } else {
-                                (v0 + h) as f32
-                            },
+                            (v0 + h) as f32,
                             (s + 1) as f32,
                         ),
                     };
@@ -2001,6 +1985,444 @@ fn emit_double_sided_panel(
     mesh.indices.extend([back, back + 1, back + 2, back, back + 2, back + 3]);
 }
 
+const MIN_FLUID_CORNER_HEIGHT: f32 = 1.0 / 36.0;
+
+fn raw_fluid_height(block: Block) -> Option<f32> {
+    let kind = block.fluid_kind()?;
+    if block.is_falling_fluid() {
+        return Some(1.0);
+    }
+    let level = block.fluid_level().unwrap_or(0);
+    if level == 0 {
+        return Some(8.0 / 9.0);
+    }
+    let h = match kind {
+        FluidKind::Water => (8.0 - level.min(7) as f32) / 9.0,
+        FluidKind::Lava => (8.0 - level.min(4) as f32 * 1.75) / 9.0,
+    };
+    Some(h.max(1.0 / 9.0))
+}
+
+/// Computes the shared Minecraft-style corner height at grid vertex `(cx, y, cz)`,
+/// blending the 2x2 neighborhood `(cx - 1..=cx, cz - 1..=cz)` while preventing
+/// dry air diagonally behind two solid walls from depressing an interior corner.
+fn fluid_corner_height<S: NeighborLookup>(
+    chunk: &ChunkData,
+    source: &S,
+    cx: i32,
+    y: i32,
+    cz: i32,
+    kind: FluidKind,
+    fallback_h: f32,
+) -> f32 {
+    let offsets = [(-1, -1), (-1, 0), (0, -1), (0, 0)];
+    let mut cells = [None; 4];
+    for (i, (ox, oz)) in offsets.into_iter().enumerate() {
+        let bx = cx + ox;
+        let bz = cz + oz;
+        if source
+            .block_at(chunk, bx, y + 1, bz)
+            .is_some_and(|above| above.fluid_kind() == Some(kind))
+        {
+            return 1.0;
+        }
+        cells[i] = source.block_at(chunk, bx, y, bz);
+    }
+
+    let is_wall = |idx: usize| -> bool {
+        cells[idx].is_some_and(|b| b.fluid_kind() != Some(kind) && b.solid())
+    };
+    let fluid_mask: [bool; 4] = std::array::from_fn(|idx| {
+        cells[idx].is_some_and(|b| b.fluid_kind() == Some(kind))
+    });
+    // Edges around the 2x2 quad: 0=(-1,-1), 1=(-1,0), 2=(0,-1), 3=(0,0).
+    let card_neighbors: [[usize; 2]; 4] = [[1, 2], [0, 3], [0, 3], [1, 2]];
+
+    let mut total_h = 0.0_f32;
+    let mut total_w = 0.0_f32;
+    for idx in 0..4 {
+        let Some(b) = cells[idx] else {
+            // Unloaded neighbor chunk: ignore rather than pulling the seam down to 0.
+            continue;
+        };
+        if b.fluid_kind() == Some(kind) {
+            let h = raw_fluid_height(b).unwrap_or(fallback_h);
+            let weight = if b.is_source_fluid() || b.is_falling_fluid() {
+                11.0
+            } else {
+                1.0
+            };
+            total_h += h * weight;
+            total_w += weight;
+        } else if !b.solid() {
+            let [n0, n1] = card_neighbors[idx];
+            let reachable = fluid_mask[n0]
+                || fluid_mask[n1]
+                || (!is_wall(n0) && (fluid_mask[3 - idx]))
+                || (!is_wall(n1) && (fluid_mask[3 - idx]));
+            if reachable {
+                total_w += 1.0;
+            }
+        }
+    }
+
+    if total_w > 0.0 {
+        (total_h / total_w).clamp(MIN_FLUID_CORNER_HEIGHT, 1.0)
+    } else {
+        fallback_h.clamp(MIN_FLUID_CORNER_HEIGHT, 1.0)
+    }
+}
+
+fn fluid_corner_light<S: NeighborLookup>(
+    chunk: &ChunkData,
+    source: &S,
+    cx: i32,
+    y: i32,
+    cz: i32,
+) -> [f32; 2] {
+    let mut sky_sum = 0u16;
+    let mut blk_sum = 0u16;
+    for (ox, oz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+        let bx = cx + ox;
+        let bz = cz + oz;
+        let (s0, b0) = source.light_at(chunk, bx, y, bz);
+        let (s1, b1) = source.light_at(chunk, bx, y + 1, bz);
+        sky_sum += s0.max(s1) as u16;
+        blk_sum += b0.max(b1) as u16;
+    }
+    [sky_sum as f32 / 60.0, blk_sum as f32 / 60.0]
+}
+
+fn fluid_effective_decay<S: NeighborLookup>(
+    chunk: &ChunkData,
+    source: &S,
+    x: i32,
+    y: i32,
+    z: i32,
+    kind: FluidKind,
+) -> Option<i32> {
+    let b = source.block_at(chunk, x, y, z)?;
+    if b.fluid_kind() != Some(kind) {
+        return None;
+    }
+    if b.is_source_fluid() {
+        return Some(0);
+    }
+    if b.is_falling_fluid()
+        || source
+            .block_at(chunk, x, y + 1, z)
+            .is_some_and(|above| above.fluid_kind() == Some(kind))
+    {
+        return Some(0);
+    }
+    Some(b.fluid_level().unwrap_or(1) as i32)
+}
+
+fn fluid_flow_vector<S: NeighborLookup>(
+    chunk: &ChunkData,
+    source: &S,
+    x: i32,
+    y: i32,
+    z: i32,
+    block: Block,
+    kind: FluidKind,
+) -> Vec2 {
+    let self_decay = if block.is_source_fluid() || block.is_falling_fluid() {
+        0
+    } else {
+        block.fluid_level().unwrap_or(0) as i32
+    };
+    let mut flow = Vec2::ZERO;
+    let card_dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+    for (dx, dz) in card_dirs {
+        let nx = x + dx;
+        let nz = z + dz;
+        let dir = Vec2::new(dx as f32, dz as f32);
+        if let Some(nd) = fluid_effective_decay(chunk, source, nx, y, nz, kind) {
+            let diff = nd - self_decay;
+            if diff != 0 {
+                flow += dir * (diff as f32);
+            }
+        } else if let Some(nb) = source.block_at(chunk, nx, y, nz) {
+            if !nb.solid() {
+                if let Some(below_d) = fluid_effective_decay(chunk, source, nx, y - 1, nz, kind) {
+                    let diff = (below_d + 8) - self_decay;
+                    if diff > 0 {
+                        flow += dir * (diff as f32);
+                    }
+                }
+            }
+        }
+    }
+
+    if block.is_falling_fluid() {
+        for (dx, dz) in card_dirs {
+            let near_wall = source
+                .block_at(chunk, x + dx, y, z + dz)
+                .is_some_and(Block::solid)
+                || source
+                    .block_at(chunk, x + dx, y + 1, z + dz)
+                    .is_some_and(Block::solid);
+            if near_wall {
+                flow += Vec2::new(dx as f32, dz as f32) * 6.0;
+            }
+        }
+    }
+
+    flow
+}
+
+fn fluid_still_uv_quad(slot: usize) -> [[f32; 2]; 4] {
+    let col = (slot % ATLAS_COLS as usize) as f32 + 10.0;
+    let row = (slot / ATLAS_COLS as usize) as f32 + 10.0;
+    let lo = 0.001_f32;
+    let hi = 0.999_f32;
+    [
+        [col + lo, row + hi],
+        [col + lo, row + lo],
+        [col + hi, row + lo],
+        [col + hi, row + hi],
+    ]
+}
+
+fn fluid_flowing_top_uv_quad(slot: usize, dir: Vec2) -> [[f32; 2]; 4] {
+    let col = (slot % ATLAS_COLS as usize) as f32 + 10.0;
+    let row = (slot / ATLAS_COLS as usize) as f32 + 10.0;
+    let map_corner = |px: f32, pz: f32| -> [f32; 2] {
+        // Flow tiles contain a 2x2 repeat and scroll toward +V in the shader, so
+        // aligning +V with -dir makes streaks visibly travel downstream along +dir.
+        let u = (0.5 + 0.5 * (px * dir.y - pz * dir.x)).clamp(0.01, 0.99);
+        let v = (0.5 + 0.5 * (px * dir.x + pz * dir.y)).clamp(0.01, 0.99);
+        [col + u, row + v]
+    };
+    [
+        map_corner(-0.5, -0.5),
+        map_corner(-0.5, 0.5),
+        map_corner(0.5, 0.5),
+        map_corner(0.5, -0.5),
+    ]
+}
+
+fn fluid_side_uv_quad(slot: usize, h_left: f32, h_right: f32) -> [[f32; 2]; 4] {
+    let col = (slot % ATLAS_COLS as usize) as f32 + 10.0;
+    let row = (slot / ATLAS_COLS as usize) as f32 + 10.0;
+    let u0 = 0.001_f32;
+    let u1 = 0.499_f32;
+    let v_bot = 0.499_f32;
+    let v_top_l = ((1.0 - h_left.clamp(0.0, 1.0)) * 0.498 + 0.001).clamp(0.001, 0.490);
+    let v_top_r = ((1.0 - h_right.clamp(0.0, 1.0)) * 0.498 + 0.001).clamp(0.001, 0.490);
+    [
+        [col + u0, row + v_bot],
+        [col + u0, row + v_top_l],
+        [col + u1, row + v_top_r],
+        [col + u1, row + v_bot],
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_fluid_cell<S: NeighborLookup>(
+    target: &mut BuiltMesh,
+    block: Block,
+    x: i32,
+    y: i32,
+    z: i32,
+    chunk: &ChunkData,
+    source: &S,
+    face_normals: &[[f32; 3]; 6],
+    texture_layout: &BlockTextureLayout,
+) {
+    let Some(kind) = block.fluid_kind() else {
+        return;
+    };
+    let fx = x as f32;
+    let fy = y as f32;
+    let fz = z as f32;
+    let fallback_h = raw_fluid_height(block).unwrap_or(8.0 / 9.0);
+    let above = source.block_at(chunk, x, y + 1, z);
+    let above_same = above.is_some_and(|b| b.fluid_kind() == Some(kind));
+
+    let [h00, h01, h11, h10] = if above_same {
+        [1.0, 1.0, 1.0, 1.0]
+    } else {
+        [
+            fluid_corner_height(chunk, source, x, y, z, kind, fallback_h),
+            fluid_corner_height(chunk, source, x, y, z + 1, kind, fallback_h),
+            fluid_corner_height(chunk, source, x + 1, y, z + 1, kind, fallback_h),
+            fluid_corner_height(chunk, source, x + 1, y, z, kind, fallback_h),
+        ]
+    };
+
+    let (still_slot, flow_slot, is_lava) = match kind {
+        FluidKind::Water => (6, texture_layout.water_flow_slot(), false),
+        FluidKind::Lava => (LAVA_TEXTURE_SLOT, texture_layout.lava_flow_slot(), true),
+    };
+
+    let full_top = h00 >= 0.999 && h01 >= 0.999 && h11 >= 0.999 && h10 >= 0.999;
+    let top_occluded = full_top && above.is_some_and(occludes_full_cube_face);
+    if !above_same && !top_occluded {
+        let base = target.positions.len() as u32;
+        target.positions.extend([
+            [fx, fy + h00, fz],
+            [fx, fy + h01, fz + 1.0],
+            [fx + 1.0, fy + h11, fz + 1.0],
+            [fx + 1.0, fy + h10, fz],
+        ]);
+        let slope_normal = Vec3::new(
+            (h00 + h01 - h10 - h11) * 0.5,
+            1.0,
+            (h00 + h10 - h01 - h11) * 0.5,
+        )
+        .normalize_or_zero();
+        let top_n = if slope_normal.length_squared() > 0.5 {
+            slope_normal.to_array()
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        target.normals.extend([top_n; 4]);
+        target.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
+
+        let flow = fluid_flow_vector(chunk, source, x, y, z, block, kind);
+        if flow.length_squared() > 1e-5 {
+            target
+                .uvs
+                .extend(fluid_flowing_top_uv_quad(flow_slot, flow.normalize()));
+        } else {
+            target.uvs.extend(fluid_still_uv_quad(still_slot));
+        }
+
+        if is_lava {
+            target.light_uvs.extend([[1.0, 1.0]; 4]);
+        } else {
+            target.light_uvs.extend([
+                fluid_corner_light(chunk, source, x, y, z),
+                fluid_corner_light(chunk, source, x, y, z + 1),
+                fluid_corner_light(chunk, source, x + 1, y, z + 1),
+                fluid_corner_light(chunk, source, x + 1, y, z),
+            ]);
+        }
+
+        if (h00 - h11).abs() > (h01 - h10).abs() + 1e-5 {
+            target
+                .indices
+                .extend([base + 1, base + 2, base + 3, base + 1, base + 3, base]);
+        } else {
+            target
+                .indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    let below = source.block_at(chunk, x, y - 1, z);
+    if !below.is_some_and(|b| b.fluid_kind() == Some(kind) || occludes_full_cube_face(b)) {
+        let base = target.positions.len() as u32;
+        let y_bot = if below.is_some_and(|b| b != Block::AIR && !b.is_fluid()) {
+            fy + 0.001
+        } else {
+            fy
+        };
+        target
+            .positions
+            .extend(box_quad(fx, y_bot, fz, fx + 1.0, fy + 1.0, fz + 1.0, 3));
+        target.normals.extend([face_normals[3]; 4]);
+        if is_lava {
+            target.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
+            target.light_uvs.extend([[1.0, 1.0]; 4]);
+        } else {
+            target.colors.extend([face_color(3, 3); 4]);
+            let (sky, blk) = source.light_at(chunk, x, y - 1, z);
+            target
+                .light_uvs
+                .extend([[sky as f32 / 15.0, blk as f32 / 15.0]; 4]);
+        }
+        target.uvs.extend(fluid_still_uv_quad(still_slot));
+        target
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    let side_specs: [(usize, i32, i32, [[f32; 3]; 4], f32, f32); 4] = [
+        (
+            0,
+            1,
+            0,
+            [
+                [fx + 1.0, fy, fz],
+                [fx + 1.0, fy + h10, fz],
+                [fx + 1.0, fy + h11, fz + 1.0],
+                [fx + 1.0, fy, fz + 1.0],
+            ],
+            h10,
+            h11,
+        ),
+        (
+            1,
+            -1,
+            0,
+            [
+                [fx, fy, fz + 1.0],
+                [fx, fy + h01, fz + 1.0],
+                [fx, fy + h00, fz],
+                [fx, fy, fz],
+            ],
+            h01,
+            h00,
+        ),
+        (
+            4,
+            0,
+            1,
+            [
+                [fx + 1.0, fy, fz + 1.0],
+                [fx + 1.0, fy + h11, fz + 1.0],
+                [fx, fy + h01, fz + 1.0],
+                [fx, fy, fz + 1.0],
+            ],
+            h11,
+            h01,
+        ),
+        (
+            5,
+            0,
+            -1,
+            [
+                [fx, fy, fz],
+                [fx, fy + h00, fz],
+                [fx + 1.0, fy + h10, fz],
+                [fx + 1.0, fy, fz],
+            ],
+            h00,
+            h10,
+        ),
+    ];
+
+    for (face, dx, dz, positions, h_left, h_right) in side_specs {
+        let neighbour = source.block_at(chunk, x + dx, y, z + dz);
+        if neighbour.is_some_and(|b| b.fluid_kind() == Some(kind) || occludes_full_cube_face(b)) {
+            continue;
+        }
+        let base = target.positions.len() as u32;
+        target.positions.extend(positions);
+        target.normals.extend([face_normals[face]; 4]);
+        if is_lava {
+            target.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
+            target.light_uvs.extend([[1.0, 1.0]; 4]);
+        } else {
+            target.colors.extend([face_color(face, 3); 4]);
+            let (sky, blk) = source.light_at(chunk, x + dx, y, z + dz);
+            target
+                .light_uvs
+                .extend([[sky as f32 / 15.0, blk as f32 / 15.0]; 4]);
+        }
+        target
+            .uvs
+            .extend(fluid_side_uv_quad(flow_slot, h_left, h_right));
+        target
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
 fn uv_quad(slot: usize, _tile_size: u32) -> [[f32; 2]; 4] {
     // UVs >= 10 encode atlas tile coordinates in their integer part and the
     // per-vertex in-tile UV in their fractional part. The shader can then animate
@@ -2112,7 +2534,56 @@ mod rt_tests {
             .iter()
             .map(|position| position[1])
             .fold(f32::NEG_INFINITY, f32::max);
-        assert!((max_y - 1.5).abs() < 0.001);
+        assert!((max_y - (1.0 + 1.0 / 9.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn diamond_water_spread_produces_smooth_continuous_slopes_and_flow_uvs() {
+        let mut world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                let mut c = ChunkData::new(cx, cz);
+                for z in 0..D as i32 {
+                    for x in 0..W as i32 {
+                        c.set(x, 0, z, Block::STONE);
+                    }
+                }
+                world.loaded.insert((cx, cz), c);
+            }
+        }
+        assert!(world.set_block_world(8, 1, 8, Block::WATER));
+        for _ in 0..32 {
+            if super::super::fluid::step_fluids(&mut world, 256).is_empty() {
+                break;
+            }
+        }
+        let center = world.loaded.get(&(0, 0)).unwrap();
+        let layout = BlockTextureLayout::default();
+        let m_world = build_chunk_mesh(center, &world, 64, &layout);
+        let borders = ChunkBorders::from_world(&world, 0, 0);
+        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64, &layout);
+        assert_eq!(m_world.water.positions, m_borders.water.positions);
+        assert_eq!(m_world.water.uvs, m_borders.water.uvs);
+
+        let h_source = fluid_corner_height(center, &world, 9, 1, 8, FluidKind::Water, 8.0 / 9.0);
+        let h_mid = fluid_corner_height(center, &world, 12, 1, 8, FluidKind::Water, 4.0 / 9.0);
+        let h_tip = fluid_corner_height(center, &world, 16, 1, 8, FluidKind::Water, 1.0 / 9.0);
+        assert!(h_source > h_mid && h_mid > h_tip && h_tip > 0.0);
+    }
+
+    #[test]
+    fn lava_does_not_cull_supporting_stone_faces_and_builds_valid_solari_mesh() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(2, 1, 2, Block::STONE);
+        chunk.set(2, 2, 2, Block::flowing_lava(2, false));
+        let world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
+        let layout = BlockTextureLayout::default();
+        let mesh = build_chunk_mesh(&chunk, &world, 64, &layout);
+
+        // Stone retains all 6 faces (24 verts) and partial lava above emits top + 4 sides (20 verts).
+        assert_eq!(mesh.opaque.positions.len(), 44);
+        let solari = mesh.opaque.to_solari_mesh();
+        assert!(solari.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
     }
 
     #[test]

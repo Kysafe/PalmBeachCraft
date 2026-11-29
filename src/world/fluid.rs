@@ -119,8 +119,7 @@ fn expected_flow_state(
 
     let above = world.block_at_world(x, y + 1, z);
     if above.fluid_kind() == Some(kind) {
-        let level = above.fluid_level().unwrap_or(1).max(1);
-        return Some(Block::flowing(kind, level, true));
+        return Some(Block::flowing(kind, 1, true));
     }
 
     // An unloaded horizontal neighbor is unknown, not empty. Hold the saved
@@ -138,10 +137,8 @@ fn expected_flow_state(
         if neighbor.fluid_kind() != Some(kind) {
             continue;
         }
-        let level = if neighbor.is_source_fluid() {
+        let level = if neighbor.is_source_fluid() || neighbor.is_falling_fluid() {
             1
-        } else if neighbor.is_falling_fluid() {
-            neighbor.fluid_level().unwrap_or(1)
         } else {
             neighbor.fluid_level().unwrap_or(MAX_HORIZONTAL_WATER_LEVEL)
                 .saturating_add(1)
@@ -178,12 +175,11 @@ fn spread_from(
                     set_fluid_cell(world, below, product, changed);
                 }
             } else if can_fluid_displace(below_block) {
-                let level = block.fluid_level().unwrap_or(0).max(1);
                 flow_into(
                     world,
                     below,
                     kind,
-                    level,
+                    1,
                     true,
                     changed,
                 );
@@ -202,10 +198,8 @@ fn spread_from(
     }
 
     let level = block.fluid_level().unwrap_or(0);
-    let next_level = if block.is_source_fluid() {
+    let next_level = if block.is_source_fluid() || block.is_falling_fluid() {
         1
-    } else if block.is_falling_fluid() {
-        level.max(1)
     } else {
         level.saturating_add(1)
     };
@@ -462,5 +456,29 @@ mod tests {
         assert_eq!(world.block_at_world(8, 7, 8), Block::flowing_lava(1, true));
         assert_eq!(world.block_at_world(8, 6, 8), Block::flowing_lava(1, true));
         assert_eq!(world.block_at_world(9, 6, 8), Block::flowing_lava(1, false));
+    }
+
+    #[test]
+    fn cascading_fluid_resets_horizontal_spread_after_ledge_and_retracts_cleanly() {
+        let mut world = flat_test_world();
+        for x in 4..=6 {
+            for z in 7..=9 {
+                assert!(world.set_block_world(x, 6, z, Block::STONE));
+            }
+        }
+        assert!(world.set_block_world(4, 7, 8, Block::LAVA));
+        drain_updates(&mut world);
+
+        assert_eq!(world.block_at_world(6, 7, 8), Block::flowing_lava(2, false));
+        assert_eq!(world.block_at_world(7, 7, 8), Block::flowing_lava(3, false));
+        assert_eq!(world.block_at_world(7, 6, 8), Block::flowing_lava(1, true));
+        assert_eq!(world.block_at_world(8, 6, 8), Block::flowing_lava(1, false));
+        assert_eq!(world.block_at_world(11, 6, 8), Block::flowing_lava(4, false));
+
+        assert!(world.set_block_world(4, 7, 8, Block::AIR));
+        drain_updates(&mut world);
+        assert_eq!(world.block_at_world(7, 6, 8), Block::AIR);
+        assert_eq!(world.block_at_world(8, 6, 8), Block::AIR);
+        assert_eq!(world.block_at_world(11, 6, 8), Block::AIR);
     }
 }

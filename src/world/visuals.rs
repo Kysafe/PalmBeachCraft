@@ -23,13 +23,22 @@ pub struct GeneratedBlockTexturePaths {
 pub struct BlockTextureLayout {
     generated_face_slots: Vec<[u16; 6]>,
     enchanting_table_book_slot: u16,
+    water_flow_slot: u16,
+    lava_flow_slot: u16,
 }
 
 impl BlockTextureLayout {
-    pub fn new(generated_face_slots: Vec<[u16; 6]>, enchanting_table_book_slot: u16) -> Self {
+    pub fn new(
+        generated_face_slots: Vec<[u16; 6]>,
+        enchanting_table_book_slot: u16,
+        water_flow_slot: u16,
+        lava_flow_slot: u16,
+    ) -> Self {
         Self {
             generated_face_slots,
             enchanting_table_book_slot,
+            water_flow_slot,
+            lava_flow_slot,
         }
     }
 
@@ -43,6 +52,14 @@ impl BlockTextureLayout {
     pub fn enchanting_table_book_slot(&self) -> usize {
         self.enchanting_table_book_slot as usize
     }
+
+    pub fn water_flow_slot(&self) -> usize {
+        self.water_flow_slot as usize
+    }
+
+    pub fn lava_flow_slot(&self) -> usize {
+        self.lava_flow_slot as usize
+    }
 }
 
 impl Default for BlockTextureLayout {
@@ -53,10 +70,8 @@ impl Default for BlockTextureLayout {
                 [slot; 6]
             })
             .collect();
-        Self::new(
-            generated_face_slots,
-            (LEGACY_TEXTURE_COUNT + GENERATED_BLOCKS.len()) as u16,
-        )
+        let book_slot = (LEGACY_TEXTURE_COUNT + GENERATED_BLOCKS.len()) as u16;
+        Self::new(generated_face_slots, book_slot, book_slot + 1, book_slot + 2)
     }
 }
 

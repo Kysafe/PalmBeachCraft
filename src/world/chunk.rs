@@ -212,7 +212,7 @@ impl Block {
     }
 
     pub fn is_opaque_for_culling(self) -> bool {
-        self.is_opaque() && !self.is_leaves()
+        self.is_opaque() && !self.is_leaves() && !self.is_fluid()
     }
 
     pub fn fluid_kind(self) -> Option<FluidKind> {
@@ -1568,6 +1568,8 @@ mod tests {
         assert!(Block::LAVA.is_fluid());
         assert!(!Block::LAVA.solid());
         assert!(Block::LAVA.is_opaque());
+        assert!(!Block::LAVA.is_opaque_for_culling());
+        assert!(!Block::WATER.is_opaque_for_culling());
         assert!(!Block::LAVA.is_translucent());
         assert!(!Block::LAVA.targetable());
         assert_eq!(Block::from_bucket_item("minecraft:water_bucket"), Some(Block::WATER));
@@ -1587,6 +1589,7 @@ mod tests {
         for fluid in [flowing_water, falling_water, flowing_lava, falling_lava] {
             assert!(fluid.is_fluid());
             assert!(!fluid.solid());
+            assert!(!fluid.is_opaque_for_culling());
             assert!(!fluid.targetable());
             assert!(fluid.filled_bucket_item().is_none());
         }

@@ -783,15 +783,28 @@ fn rebuild_chunks_around(
     let lz = pos.z.rem_euclid(crate::world::D as i32);
 
     let mut to_rebuild = vec![(cx, cz)];
-    if lx == 0 {
-        to_rebuild.push((cx - 1, cz));
+    let x_edge = if lx == 0 {
+        Some(-1)
     } else if lx == crate::world::W as i32 - 1 {
-        to_rebuild.push((cx + 1, cz));
-    }
-    if lz == 0 {
-        to_rebuild.push((cx, cz - 1));
+        Some(1)
+    } else {
+        None
+    };
+    let z_edge = if lz == 0 {
+        Some(-1)
     } else if lz == crate::world::D as i32 - 1 {
-        to_rebuild.push((cx, cz + 1));
+        Some(1)
+    } else {
+        None
+    };
+    if let Some(dx) = x_edge {
+        to_rebuild.push((cx + dx, cz));
+    }
+    if let Some(dz) = z_edge {
+        to_rebuild.push((cx, cz + dz));
+    }
+    if let (Some(dx), Some(dz)) = (x_edge, z_edge) {
+        to_rebuild.push((cx + dx, cz + dz));
     }
     to_rebuild.extend_from_slice(extra_chunks);
     to_rebuild.sort_unstable();

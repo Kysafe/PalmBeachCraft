@@ -58,7 +58,7 @@ fn atlas_animation_frames(base_tile: vec2<f32>, time_seconds: f32) -> AtlasFrame
         let frame_slot = first_frame + frame_scan;
         let frame_time = vec4<u32>(round(textureLoad(
             animation_metadata_atlas,
-            vec2<i32>(i32(frame_slot % 42u), i32(frame_slot / 42u + 42u)),
+            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
             0,
         ) * 255.0));
         total_ticks += max(frame_time.r + (frame_time.g << 8u), 1u);
@@ -73,7 +73,7 @@ fn atlas_animation_frames(base_tile: vec2<f32>, time_seconds: f32) -> AtlasFrame
         let frame_slot = first_frame + frame_scan;
         let frame_time = vec4<u32>(round(textureLoad(
             animation_metadata_atlas,
-            vec2<i32>(i32(frame_slot % 42u), i32(frame_slot / 42u + 42u)),
+            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
             0,
         ) * 255.0));
         let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
@@ -86,8 +86,8 @@ fn atlas_animation_frames(base_tile: vec2<f32>, time_seconds: f32) -> AtlasFrame
     }
     let current_frame = first_frame + frame_index;
     let next_frame = first_frame + ((frame_index + 1u) % frame_count);
-    selection.current = vec2<f32>(f32(current_frame % 42u), f32(current_frame / 42u));
-    selection.next = vec2<f32>(f32(next_frame % 42u), f32(next_frame / 42u));
+    selection.current = vec2<f32>(f32(current_frame % 44u), f32(current_frame / 44u));
+    selection.next = vec2<f32>(f32(next_frame % 44u), f32(next_frame / 44u));
     if (descriptor.a > 0u) {
         selection.blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
     }
@@ -191,7 +191,7 @@ fn fragment(
             + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
         let base_tile = floor(source_uv - vec2<f32>(10.0));
         let selection = atlas_animation_frames(base_tile, shader_cfg.time);
-        let cols = 42.0;
+        let cols = 44.0;
         let tile_span = 1.0 / cols;
         let inset = tile_span * 0.02;
         var local_uv: vec2<f32>;

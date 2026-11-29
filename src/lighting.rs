@@ -28,7 +28,7 @@ fn is_foliage(b: Block) -> bool {
 #[inline]
 fn light_through(b: Block, nl: u8) -> u8 {
     if b.is_opaque() {
-        if is_foliage(b) {
+        if is_foliage(b) || b.is_fluid() {
             nl.saturating_sub(1)
         } else {
             0
@@ -67,7 +67,7 @@ fn seed_chunk_columns(
                 }
 
                 if b.is_opaque() {
-                    if is_foliage(b) {
+                    if is_foliage(b) || b.is_fluid() {
                         light = light.saturating_sub(2);
                     } else {
                         light = 0;
@@ -77,7 +77,7 @@ fn seed_chunk_columns(
                 }
 
                 chunk.sky[idx] = light;
-                if light > 1 && (!b.is_opaque() || is_foliage(b)) {
+                if light > 1 && (!b.is_opaque() || is_foliage(b) || b.is_fluid()) {
                     sky_q.push_back((GlobalPos { cx, cz, x, y, z }, light));
                 }
             }
@@ -232,7 +232,7 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                 }
 
                 if b.is_opaque() {
-                    if is_foliage(b) {
+                    if is_foliage(b) || b.is_fluid() {
                         light = light.saturating_sub(2);
                     } else {
                         light = 0;
@@ -242,7 +242,7 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                 }
 
                 chunk.sky[idx] = light;
-                if light > 1 && (!b.is_opaque() || is_foliage(b)) {
+                if light > 1 && (!b.is_opaque() || is_foliage(b) || b.is_fluid()) {
                     sky_q.push_back((x, y, z, light));
                 }
             }
