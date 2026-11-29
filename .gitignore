@@ -1,0 +1,7 @@
+target/
+settings.json
+saves/**
+resourcepacks/**
+!resourcepacks/.keep
+mods/**
+!mods/.keep

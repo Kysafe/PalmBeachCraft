@@ -183,6 +183,34 @@ pub fn basic_recipes() -> Vec<Recipe> {
             },
         },
         Recipe {
+            pattern: vec![vec![s("acacia_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
+            pattern: vec![vec![s("jungle_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
+            pattern: vec![vec![s("cherry_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
+            pattern: vec![vec![s("dark_oak_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
             pattern: vec![vec![s("oak_planks")], vec![s("oak_planks")]],
             output: ItemStack {
                 id: "stick".into(),
@@ -260,6 +288,145 @@ pub fn basic_recipes() -> Vec<Recipe> {
                 count: 1,
             },
         },
+        Recipe {
+            pattern: vec![vec![s("raw_iron")], vec![s("coal")]],
+            output: ItemStack {
+                id: "iron_ingot".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot"), s("iron_ingot"), s("iron_ingot")],
+                vec![None, s("stick"), None],
+                vec![None, s("stick"), None],
+            ],
+            output: ItemStack {
+                id: "iron_pickaxe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond"), s("diamond"), s("diamond")],
+                vec![None, s("stick"), None],
+                vec![None, s("stick"), None],
+            ],
+            output: ItemStack {
+                id: "diamond_pickaxe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("cobblestone"), s("cobblestone")],
+                vec![s("cobblestone"), s("stick")],
+                vec![None, s("stick")],
+            ],
+            output: ItemStack {
+                id: "stone_axe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot"), s("iron_ingot")],
+                vec![s("iron_ingot"), s("stick")],
+                vec![None, s("stick")],
+            ],
+            output: ItemStack {
+                id: "iron_axe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond"), s("diamond")],
+                vec![s("diamond"), s("stick")],
+                vec![None, s("stick")],
+            ],
+            output: ItemStack {
+                id: "diamond_axe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("cobblestone")],
+                vec![s("stick")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "stone_shovel".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot")],
+                vec![s("stick")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "iron_shovel".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond")],
+                vec![s("stick")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "diamond_shovel".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("oak_planks")],
+                vec![s("oak_planks")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "wooden_sword".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("cobblestone")],
+                vec![s("cobblestone")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "stone_sword".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot")],
+                vec![s("iron_ingot")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "iron_sword".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond")],
+                vec![s("diamond")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "diamond_sword".into(),
+                count: 1,
+            },
+        },
     ]
 }
 
@@ -328,6 +495,88 @@ pub fn recipe_matches_grid(
     true
 }
 
+pub fn is_tool(id: &str) -> bool {
+    id.ends_with("_sword")
+        || id.ends_with("_pickaxe")
+        || id.ends_with("_axe")
+        || id.ends_with("_shovel")
+}
+
+pub fn all_creative_items() -> &'static [&'static str] {
+    &[
+        "grass_block",
+        "dirt",
+        "stone",
+        "cobblestone",
+        "sand",
+        "sandstone",
+        "red_sand",
+        "terracotta",
+        "red_terracotta",
+        "orange_terracotta",
+        "mud",
+        "clay",
+        "podzol",
+        "moss_block",
+        "snow",
+        "ice",
+        "packed_ice",
+        "blue_ice",
+        "oak_log",
+        "oak_leaves",
+        "spruce_log",
+        "spruce_leaves",
+        "birch_log",
+        "birch_leaves",
+        "acacia_log",
+        "acacia_leaves",
+        "jungle_log",
+        "jungle_leaves",
+        "cherry_log",
+        "cherry_leaves",
+        "dark_oak_log",
+        "dark_oak_leaves",
+        "cactus",
+        "coal_ore",
+        "iron_ore",
+        "diamond_ore",
+        "oak_planks",
+        "crafting_table",
+        "torch",
+        "tall_grass",
+        "fern",
+        "bush",
+        "dead_bush",
+        "flower_red",
+        "flower_yellow",
+        "pink_tulip",
+        "blue_orchid",
+        "pebbles",
+        "small_rock",
+        "stick",
+        "coal",
+        "raw_iron",
+        "iron_ingot",
+        "diamond",
+        "wooden_sword",
+        "stone_sword",
+        "iron_sword",
+        "diamond_sword",
+        "wooden_pickaxe",
+        "stone_pickaxe",
+        "iron_pickaxe",
+        "diamond_pickaxe",
+        "wooden_axe",
+        "stone_axe",
+        "iron_axe",
+        "diamond_axe",
+        "wooden_shovel",
+        "stone_shovel",
+        "iron_shovel",
+        "diamond_shovel",
+    ]
+}
+
 pub fn display_name(id: &str) -> &str {
     match id {
         "grass_block" => "Grass Block",
@@ -347,16 +596,57 @@ pub fn display_name(id: &str) -> &str {
         "cactus" => "Cactus",
         "coal_ore" => "Coal Ore",
         "iron_ore" => "Iron Ore",
+        "diamond_ore" => "Diamond Ore",
         "oak_planks" => "Oak Planks",
         "crafting_table" => "Crafting Table",
         "torch" => "Torch",
         "stick" => "Stick",
         "coal" => "Coal",
         "raw_iron" => "Raw Iron",
+        "iron_ingot" => "Iron Ingot",
+        "diamond" => "Diamond",
+        "wooden_sword" => "Wooden Sword",
+        "stone_sword" => "Stone Sword",
+        "iron_sword" => "Iron Sword",
+        "diamond_sword" => "Diamond Sword",
         "wooden_pickaxe" => "Wooden Pickaxe",
         "stone_pickaxe" => "Stone Pickaxe",
+        "iron_pickaxe" => "Iron Pickaxe",
+        "diamond_pickaxe" => "Diamond Pickaxe",
         "wooden_axe" => "Wooden Axe",
+        "stone_axe" => "Stone Axe",
+        "iron_axe" => "Iron Axe",
+        "diamond_axe" => "Diamond Axe",
         "wooden_shovel" => "Wooden Shovel",
+        "stone_shovel" => "Stone Shovel",
+        "iron_shovel" => "Iron Shovel",
+        "diamond_shovel" => "Diamond Shovel",
+        "tall_grass" => "Tall Grass",
+        "flower_red" => "Poppy",
+        "flower_yellow" => "Dandelion",
+        "bush" => "Bush",
+        "red_sand" => "Red Sand",
+        "terracotta" => "Terracotta",
+        "red_terracotta" => "Red Terracotta",
+        "orange_terracotta" => "Orange Terracotta",
+        "acacia_log" => "Acacia Log",
+        "acacia_leaves" => "Acacia Leaves",
+        "jungle_log" => "Jungle Log",
+        "jungle_leaves" => "Jungle Leaves",
+        "cherry_log" => "Cherry Log",
+        "cherry_leaves" => "Cherry Leaves",
+        "dark_oak_log" => "Dark Oak Log",
+        "dark_oak_leaves" => "Dark Oak Leaves",
+        "mud" => "Mud",
+        "clay" => "Clay",
+        "packed_ice" => "Packed Ice",
+        "blue_ice" => "Blue Ice",
+        "podzol" => "Podzol",
+        "moss_block" => "Moss Block",
+        "fern" => "Fern",
+        "pink_tulip" => "Pink Tulip",
+        "blue_orchid" => "Blue Orchid",
+        "dead_bush" => "Dead Bush",
         other => other.rsplit(':').next().unwrap_or(other),
     }
 }

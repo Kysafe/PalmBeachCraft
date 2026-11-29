@@ -34,6 +34,10 @@ pub struct WorldMetadata {
     pub player_pitch: f32,
     pub health: f32,
     pub hunger: f32,
+    #[serde(default)]
+    pub xp_level: u32,
+    #[serde(default)]
+    pub xp_progress: f32,
     pub inventory: Vec<Option<SavedItemStack>>,
     pub last_played_epoch: u64,
 }
@@ -46,12 +50,14 @@ impl WorldMetadata {
             name,
             seed,
             creative,
-            day_time: 60.0,
+            day_time: 240.0,
             player_pos: [8.5, 70.0, 24.5],
             player_yaw: 0.0,
             player_pitch: 0.0,
             health: 20.0,
             hunger: 20.0,
+            xp_level: 0,
+            xp_progress: 0.0,
             inventory: Vec::new(),
             last_played_epoch: current_epoch(),
         }
@@ -188,8 +194,10 @@ pub fn generate_or_load_chunk(
     let mut chunk = generator.generate_chunk(cx, cz);
     if let Some(id) = world_id {
         let path = chunk_delta_path(id, cx, cz);
-        if let Err(err) = load_delta(&path, &mut chunk) {
-            eprintln!("Failed to load chunk delta ({cx}, {cz}): {err}");
+        match load_delta(&path, &mut chunk) {
+            Ok(true) => crate::lighting::compute_chunk_light(&mut chunk),
+            Ok(false) => {}
+            Err(err) => eprintln!("Failed to load chunk delta ({cx}, {cz}): {err}"),
         }
     }
     chunk

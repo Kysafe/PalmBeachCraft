@@ -22,22 +22,26 @@ use bevy::pbr::MaterialPlugin;
 use bevy::post_process::{
     bloom::{Bloom, BloomPrefilter},
     dof::{DepthOfField, DepthOfFieldMode},
+    motion_blur::MotionBlur,
 };
 use bevy::prelude::*;
 use bevy::render::{
     settings::{Backends, RenderCreation, WgpuSettings},
     RenderPlugin,
 };
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{
+    CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow, WindowMode,
+    WindowResolution,
+};
 use bevy::log::{info, warn};
 use player::{Player, PlayerInput};
-use settings::GameSettings;
+use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode, RenderEngineMode};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use world::{ChunkData, ChunkMesh, ChunkMeshes, ChunkWaterMesh, VoxelWorld};
 
@@ -48,10 +52,32 @@ pub struct RayTracingConfig {
 
 impl Default for RayTracingConfig {
     fn default() -> Self {
-        let enabled = std::env::var("VOXEL_RT")
-            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-            .unwrap_or(false);
+        Self::from_settings(&GameSettings::default())
+    }
+}
+
+impl RayTracingConfig {
+    pub fn from_settings(settings: &GameSettings) -> Self {
+        let enabled = match std::env::var("VOXEL_RT") {
+            Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            Err(_) => settings.render_engine_mode() == RenderEngineMode::Raytracing,
+        };
         Self { enabled }
+    }
+}
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct MenuMicroscene {
+    pub focus: Vec3,
+    pub base_offset: Vec3,
+}
+
+impl Default for MenuMicroscene {
+    fn default() -> Self {
+        Self {
+            focus: Vec3::new(8.5, 68.0, 12.5),
+            base_offset: Vec3::new(7.5, 6.8, -11.0),
+        }
     }
 }
 
@@ -64,13 +90,26 @@ pub struct WorldState(pub VoxelWorld);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AppScreen {
     #[default]
+    Loading,
     MainMenu,
     Playing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MainMenuPage {
+    #[default]
+    Title,
+    Singleplayer,
+    CreateWorld,
+    Multiplayer,
+    Mods,
 }
 
 #[derive(Resource)]
 pub struct GameSession {
     pub screen: AppScreen,
+    pub menu_page: MainMenuPage,
+    pub loading_timer: f32,
     pub active_world: Option<save_load::WorldMetadata>,
     pub new_world_name: String,
     pub new_world_seed: String,
@@ -97,7 +136,9 @@ impl Default for GameSession {
             .wrapping_add(1442695040888963407);
         let initial_seed = ((seed_counter >> 24) % 99_999_999).to_string();
         Self {
-            screen: AppScreen::MainMenu,
+            screen: AppScreen::Loading,
+            menu_page: MainMenuPage::Title,
+            loading_timer: 0.0,
             active_world: None,
             new_world_name: format!("World {next_num}"),
             new_world_seed: initial_seed,
@@ -115,7 +156,9 @@ impl Default for GameSession {
 #[derive(Resource, Default)]
 pub struct MenuState {
     pub open: bool,
-    pub mods_page: bool,
+    pub options_open: bool,
+    pub draft_settings: Option<GameSettings>,
+    pub restart_notice: bool,
 }
 
 #[derive(Resource)]
@@ -144,6 +187,7 @@ pub struct ChunkRenderAssets {
     pub material: Handle<shader_pack::VoxelMaterial>,
     pub water_material: Handle<shader_pack::VoxelMaterial>,
     pub tile_size: u32,
+    pub crack_materials: Vec<Handle<StandardMaterial>>,
 }
 
 #[derive(Resource)]
@@ -155,7 +199,13 @@ pub struct ChunkEntityMap {
     pub water: HashMap<(i32, i32), Entity>,
     pub rebuild_queue: VecDeque<(i32, i32)>,
     pub rebuild_set: HashSet<(i32, i32)>,
+    pub edit_revisions: HashMap<(i32, i32), u64>,
     pub last_shadow_chunk: Option<(i32, i32)>,
+    pub last_evict_chunk: Option<(i32, i32)>,
+    pub last_evict_radius: i32,
+    pub cached_spiral_radius: i32,
+    pub cached_spiral: Vec<(i32, i32)>,
+    pub all_loaded_at: Option<(i32, i32, i32)>,
     pub last_world_id: Option<String>,
 }
 
@@ -165,35 +215,108 @@ impl ChunkEntityMap {
             self.rebuild_queue.push_back(key);
         }
     }
+
+    pub fn clear(&mut self) {
+        self.opaque.clear();
+        self.water.clear();
+        self.rebuild_queue.clear();
+        self.rebuild_set.clear();
+        self.edit_revisions.clear();
+        self.last_shadow_chunk = None;
+        self.last_evict_chunk = None;
+        self.last_evict_radius = 0;
+        self.all_loaded_at = None;
+        self.last_world_id = None;
+    }
 }
 
-struct ChunkJob {
-    cx: i32,
-    cz: i32,
-    seed: u64,
-    tile_size: u32,
-    world_id: Option<String>,
+enum ChunkJob {
+    Generate {
+        cx: i32,
+        cz: i32,
+        seed: u64,
+        tile_size: u32,
+        world_id: Option<String>,
+        generation: u64,
+    },
+    Rebuild {
+        cx: i32,
+        cz: i32,
+        tile_size: u32,
+        generation: u64,
+        revision: u64,
+        center: ChunkData,
+        borders: world::ChunkBorders,
+    },
 }
 
-struct ChunkBuildResult {
+struct GeneratedChunk {
     cx: i32,
     cz: i32,
     data: ChunkData,
     mesh: ChunkMeshes,
 }
 
+struct RebuiltChunk {
+    cx: i32,
+    cz: i32,
+    revision: u64,
+    mesh: ChunkMeshes,
+}
+
+enum ChunkResult {
+    Generated {
+        cx: i32,
+        cz: i32,
+        generation: u64,
+        data: ChunkData,
+        mesh: ChunkMeshes,
+    },
+    Rebuilt {
+        cx: i32,
+        cz: i32,
+        generation: u64,
+        revision: u64,
+        mesh: ChunkMeshes,
+    },
+}
+
 #[derive(Resource)]
 pub struct ChunkStreamer {
     jobs: mpsc::Sender<ChunkJob>,
-    results: Mutex<mpsc::Receiver<ChunkBuildResult>>,
-    ready: Vec<ChunkBuildResult>,
+    results: Mutex<mpsc::Receiver<ChunkResult>>,
+    ready: Vec<GeneratedChunk>,
+    ready_set: HashSet<(i32, i32)>,
+    ready_rebuilds: Vec<RebuiltChunk>,
     pub pending: HashSet<(i32, i32)>,
+    pub rebuilding: HashSet<(i32, i32)>,
+    pub generation: u64,
 }
 
 impl ChunkStreamer {
+    pub fn ready_count(&self) -> usize {
+        self.ready.len()
+    }
+
+    pub fn ready_rebuild_count(&self) -> usize {
+        self.ready_rebuilds.len()
+    }
+
+    pub fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.clear();
+        self.rebuilding.clear();
+        self.ready.clear();
+        self.ready_set.clear();
+        self.ready_rebuilds.clear();
+        if let Ok(receiver) = self.results.lock() {
+            while receiver.try_recv().is_ok() {}
+        }
+    }
+
     fn new(worker_count: usize) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<ChunkJob>();
-        let (result_tx, result_rx) = mpsc::channel::<ChunkBuildResult>();
+        let (result_tx, result_rx) = mpsc::channel::<ChunkResult>();
         let shared_jobs = Arc::new(Mutex::new(job_rx));
         for _ in 0..worker_count.max(1) {
             let jobs = Arc::clone(&shared_jobs);
@@ -204,23 +327,52 @@ impl ChunkStreamer {
                     Err(_) => return,
                 };
                 let Ok(job) = job else { return };
-                let generator = VoxelWorld::new(job.seed, Default::default());
-                let data = save_load::generate_or_load_chunk(
-                    job.world_id.as_deref(),
-                    &generator,
-                    job.cx,
-                    job.cz,
-                );
-                let mesh = world::build_chunk_mesh(&data, &generator, job.tile_size);
-                if results
-                    .send(ChunkBuildResult {
-                        cx: job.cx,
-                        cz: job.cz,
-                        data,
-                        mesh,
-                    })
-                    .is_err()
-                {
+                let out = match job {
+                    ChunkJob::Generate {
+                        cx,
+                        cz,
+                        seed,
+                        tile_size,
+                        world_id,
+                        generation,
+                    } => {
+                        let generator = VoxelWorld::new(seed, Default::default());
+                        let data = save_load::generate_or_load_chunk(
+                            world_id.as_deref(),
+                            &generator,
+                            cx,
+                            cz,
+                        );
+                        let mesh = world::build_chunk_mesh(&data, &generator, tile_size);
+                        ChunkResult::Generated {
+                            cx,
+                            cz,
+                            generation,
+                            data,
+                            mesh,
+                        }
+                    }
+                    ChunkJob::Rebuild {
+                        cx,
+                        cz,
+                        tile_size,
+                        generation,
+                        revision,
+                        center,
+                        borders,
+                    } => {
+                        let mesh =
+                            world::build_chunk_mesh_with_borders(&center, &borders, tile_size);
+                        ChunkResult::Rebuilt {
+                            cx,
+                            cz,
+                            generation,
+                            revision,
+                            mesh,
+                        }
+                    }
+                };
+                if results.send(out).is_err() {
                     return;
                 }
             });
@@ -229,14 +381,18 @@ impl ChunkStreamer {
             jobs: job_tx,
             results: Mutex::new(result_rx),
             ready: Vec::new(),
+            ready_set: HashSet::new(),
+            ready_rebuilds: Vec::new(),
             pending: HashSet::new(),
+            rebuilding: HashSet::new(),
+            generation: 0,
         }
     }
 }
 
 fn main() {
-    let rt_config = RayTracingConfig::default();
     let settings = GameSettings::load_or_default("settings.json");
+    let rt_config = RayTracingConfig::from_settings(&settings);
     let mod_registry = modding::ModManager::discover("mods");
     for issue in &mod_registry.issues {
         warn!("mod loader: {issue}");
@@ -257,19 +413,42 @@ fn main() {
         &settings.shader_profile,
     );
     info!(
-        "Shader pack: {} (enabled={}, profile={}, rt={})",
+        "Shader pack: {} (enabled={}, profile={}, api={}, rt={})",
         shader_state.pack_title,
         shader_state.enabled,
         shader_state.profile.as_str(),
+        settings.graphics_api_enum().as_str(),
         rt_config.enabled
     );
-    let _pcm = audio::AudioBank::synthesize();
+    let music_library = audio::MusicLibrary::discover("assets/music");
+    info!(
+        "Music library: {} album(s) discovered",
+        music_library.albums.len()
+    );
+    let initial_muted = settings.muted;
 
     let streamer_threads = thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).clamp(2, 4))
-        .unwrap_or(2);
+        .map(|n| n.get().saturating_sub(2).clamp(2, 8))
+        .unwrap_or(4);
 
-    let initial_shadow_size = shader_state.profile.shadow_map_size();
+    let initial_shadow_size = if shader_state.enabled {
+        shader_state.profile.shadow_map_size()
+    } else {
+        1024
+    };
+
+    let init_w = settings.window_width.clamp(640, 7680);
+    let init_h = settings.window_height.clamp(480, 4320);
+    let init_mode = if settings.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    let init_present = match settings.frame_limit_mode() {
+        FrameLimit::VSync => PresentMode::AutoVsync,
+        FrameLimit::Fps(_) | FrameLimit::Unlimited => PresentMode::AutoNoVsync,
+    };
+    let chosen_backends = render_backends(&settings);
 
     App::new()
         .insert_resource(rt_config)
@@ -280,38 +459,47 @@ fn main() {
         )))
         .insert_resource(GameSession::default())
         .insert_resource(MenuState::default())
+        .insert_resource(MenuMicroscene::default())
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
         .insert_resource(ui_hud::FpsTracker::default())
-        .insert_resource(DayTime(60.0))
+        .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
         .insert_resource(ChunkEntityMap::default())
         .insert_resource(GlobalAmbientLight {
             color: Color::WHITE,
-            brightness: 100.0,
+            brightness: 16.0,
             ..default()
         })
-        .insert_resource(ClearColor(Color::srgb(0.53, 0.73, 0.93)))
+        .insert_resource(ClearColor(Color::srgb(0.025, 0.035, 0.075)))
         .insert_resource(DirectionalLightShadowMap {
             size: initial_shadow_size,
         })
         .insert_resource(mod_registry)
         .insert_resource(pack)
         .insert_resource(shader_state)
-        .insert_resource(audio::AudioState::default())
+        .insert_resource(music_library)
+        .insert_resource(audio::AudioState {
+            muted: initial_muted,
+            ..default()
+        })
+        .insert_resource(audio::MusicPlayerState::default())
+        .insert_resource(audio::AmbientSoundState::default())
         .add_plugins(
             DefaultPlugins
                 .set(RenderPlugin {
                     render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                        backends: Some(render_backends()),
+                        backends: Some(chosen_backends),
                         ..default()
                     })),
                     ..default()
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Voxel Foundry — Rust voxel sandbox".into(),
-                        resolution: (1280_u32, 720_u32).into(),
+                        title: "PalmBeachCraft - PalmBeach Engine".into(),
+                        resolution: WindowResolution::new(init_w, init_h),
+                        mode: init_mode,
+                        present_mode: init_present,
                         ..default()
                     }),
                     ..default()
@@ -320,62 +508,103 @@ fn main() {
         .add_plugins(render_engine::RenderEnginePlugin)
         .add_plugins(MaterialPlugin::<shader_pack::VoxelMaterial>::default())
         .add_plugins(MaterialPlugin::<sky::SkyMaterial>::default())
+        .add_plugins((
+            bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            bevy::diagnostic::SystemInformationDiagnosticsPlugin,
+            bevy::render::diagnostic::RenderDiagnosticsPlugin,
+            bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
+        ))
         .add_systems(Startup, (render_engine::initialize, setup, ui_hud::setup_ui).chain())
         .add_systems(
             Update,
             (
+                ui_hud::update_loading_screen,
                 ui_hud::main_menu_actions,
+                ui_hud::pause_menu_actions,
+                ui_hud::options_actions,
                 ui_hud::toggle_pause,
                 ui_hud::handle_hotbar,
                 ui_hud::inventory_interactions,
                 ui_hud::refresh_hud,
+                ui_hud::update_title_effects,
+                ui_hud::update_stone_buttons,
                 ui_hud::sync_menu_visibility
+                    .after(ui_hud::update_loading_screen)
                     .after(ui_hud::main_menu_actions)
                     .after(ui_hud::pause_menu_actions)
+                    .after(ui_hud::options_actions)
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::handle_hotbar)
                     .after(ui_hud::inventory_interactions),
-                ui_hud::pause_menu_actions,
                 ui_hud::apply_fov,
             ),
         )
         .add_systems(
             Update,
             (
+                update_menu_microscene_camera,
                 player::mouse_look,
                 player::move_player,
                 player::block_interaction,
+                player::sync_block_crack_overlay.after(player::block_interaction),
+                player::update_held_torch_light
+                    .after(player::mouse_look)
+                    .after(player::move_player)
+                    .after(ui_hud::handle_hotbar),
+                audio::update_ambient_sounds
+                    .after(player::move_player),
+                audio::update_audio_and_music
+                    .after(player::move_player)
+                    .after(player::block_interaction)
+                    .after(audio::update_ambient_sounds)
+                    .after(ui_hud::main_menu_actions)
+                    .after(ui_hud::pause_menu_actions)
+                    .after(ui_hud::options_actions)
+                    .after(ui_hud::inventory_interactions),
                 update_day_night,
                 sky::update_sky_dome,
                 update_shader_uniforms,
                 sync_quality_profile,
+                sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks,
             ),
         )
+        .add_systems(Last, pace_frame_rate)
         .run();
 }
 
-fn render_backends() -> Backends {
-    let requested = std::env::var("VOXEL_WGPU_BACKEND").unwrap_or_else(|_| "vulkan".to_owned());
-    match requested.to_ascii_lowercase().as_str() {
-        "vulkan" | "vk" => Backends::VULKAN,
-        "dx12" | "directx12" => Backends::DX12,
-        "gl" | "opengl" => Backends::GL,
-        other => {
-            eprintln!("Unknown VOXEL_WGPU_BACKEND='{other}', defaulting to Vulkan");
-            Backends::VULKAN
-        }
+fn render_backends(settings: &GameSettings) -> Backends {
+    if let Ok(requested) = std::env::var("VOXEL_WGPU_BACKEND") {
+        return match requested.to_ascii_lowercase().as_str() {
+            "vulkan" | "vk" => Backends::VULKAN,
+            "dx12" | "directx12" => Backends::DX12,
+            "gl" | "opengl" => Backends::GL,
+            "auto" | "primary" => Backends::PRIMARY,
+            other => {
+                eprintln!("Unknown VOXEL_WGPU_BACKEND='{other}', defaulting to Vulkan");
+                Backends::VULKAN
+            }
+        };
+    }
+    match settings.graphics_api_enum() {
+        GraphicsApi::Vulkan => Backends::VULKAN,
+        GraphicsApi::Dx12 => Backends::DX12,
+        GraphicsApi::OpenGl => Backends::GL,
+        GraphicsApi::Auto => Backends::PRIMARY,
     }
 }
 
 fn setup(
     mut commands: Commands,
+    asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
+    mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut sky_materials: ResMut<Assets<sky::SkyMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut world: ResMut<WorldState>,
+    mut entity_map: ResMut<ChunkEntityMap>,
     settings: Res<RuntimeSettings>,
     pack: Res<resource_pack::ResourcePack>,
     shader_state: Res<shader_pack::ShaderPackState>,
@@ -386,29 +615,32 @@ fn setup(
         window.grab_mode = CursorGrabMode::None;
     }
 
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            let data = world.0.generate_chunk(cx, cz);
-            world.0.loaded.insert((cx, cz), data);
-        }
-    }
-    let spawn = find_surface_spawn(&world.0, 0, 1);
+    let microscene = setup_menu_microscene_chunks(&mut world.0);
+    commands.insert_resource(microscene);
 
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
     let enabled_flag = u32::from(shader_state.enabled);
 
+    let cam_pos = microscene.focus + microscene.base_offset;
+    let cam_look = microscene.focus + Vec3::new(0.0, -0.4, 2.5);
     let mut cam = commands.spawn((
         Camera3d::default(),
-        Transform::from_translation(spawn).looking_at(spawn - Vec3::Z + Vec3::Y * 0.2, Vec3::Y),
+        Transform::from_translation(cam_pos).looking_at(cam_look, Vec3::Y),
         Msaa::Off,
         Tonemapping::None,
         bevy::render::view::DebandDither::Disabled,
         bevy::camera::Hdr,
-        render_engine::bsl_post::BslPostSettings::default(),
+        render_engine::bsl_post::BslPostSettings {
+            exposure: settings.0.bsl_exposure.clamp(-6.0, 6.0),
+            gamma: settings.0.gamma.clamp(0.4, 2.5),
+            saturation: settings.0.saturation.clamp(0.3, 1.8),
+            vignette: if shader_state.enabled { 1.06 } else { 0.0 },
+            ..default()
+        },
         Bloom {
-            intensity: if shader_state.enabled {
+            intensity: if shader_state.enabled && settings.0.bloom_enabled {
                 bloom_intensity
             } else {
                 0.0
@@ -421,21 +653,33 @@ fn setup(
             ..Bloom::NATURAL
         },
         DistanceFog {
-            color: Color::srgba(0.62, 0.78, 0.94, 1.0),
+            color: Color::srgba(0.025, 0.035, 0.075, 1.0),
             falloff: FogFalloff::Linear {
-                start: (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.65).max(36.0),
-                end: (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(60.0),
+                start: 18.0,
+                end: 68.0,
             },
             ..default()
         },
-        ShadowFilteringMethod::Gaussian,
+        if shader_state.enabled && profile_level >= 1 {
+            ShadowFilteringMethod::Gaussian
+        } else {
+            ShadowFilteringMethod::Hardware2x2
+        },
         Player::default(),
         PlayerInput::default(),
     ));
 
     render_engine::configure_camera(&mut cam, &settings.0);
+    let fsr_active = render_engine::fsr_active_for(&settings.0);
+    let mb_mode = settings.0.motion_blur_mode();
+    if !fsr_active && mb_mode != MotionBlurMode::Off {
+        cam.insert(MotionBlur {
+            shutter_angle: mb_mode.shutter_angle(),
+            samples: mb_mode.samples(),
+        });
+    }
 
-    if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+    if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
         cam.insert(VolumetricFog {
             ambient_intensity: 0.008,
             step_count: if profile_level >= 3 { 48 } else { 32 },
@@ -443,7 +687,7 @@ fn setup(
             ..default()
         });
     }
-    if shader_state.enabled && shader_state.profile.use_dof() {
+    if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() {
         cam.insert(DepthOfField {
             mode: DepthOfFieldMode::Gaussian,
             focal_distance: 28.0,
@@ -457,13 +701,15 @@ fn setup(
     let mut sun = commands.spawn((
         DirectionalLight {
             illuminance: 6000.0,
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: settings.0.shadows_enabled,
+            shadow_depth_bias: 0.03,
+            shadow_normal_bias: 1.2,
             ..default()
         },
         CascadeShadowConfigBuilder {
             num_cascades: 3,
             minimum_distance: 0.5,
-            maximum_distance: 150.0,
+            maximum_distance: 100.0,
             first_cascade_far_bound: 18.0,
             overlap_proportion: 0.3,
             ..default()
@@ -477,7 +723,10 @@ fn setup(
 
     commands.spawn((
         FogVolume {
-            density_factor: if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+            density_factor: if !fsr_active
+                && shader_state.enabled
+                && shader_state.profile.use_volumetric_fog()
+            {
                 0.0008
             } else {
                 0.0
@@ -485,18 +734,34 @@ fn setup(
             scattering: 0.15,
             absorption: 0.02,
             scattering_asymmetry: 0.65,
-            fog_color: Color::srgb(0.75, 0.85, 0.98),
-            light_tint: Color::srgb(1.0, 0.95, 0.85),
+            fog_color: Color::srgb(0.04, 0.06, 0.12),
+            light_tint: Color::srgb(0.75, 0.80, 0.95),
             light_intensity: 0.06,
             ..default()
         },
-        Transform::from_translation(spawn).with_scale(Vec3::new(160.0, 96.0, 160.0)),
+        Transform::from_translation(cam_pos).with_scale(Vec3::new(160.0, 96.0, 160.0)),
     ));
 
     sky::spawn_sky_dome(&mut commands, &mut meshes, &mut sky_materials, &shader_state);
 
     let item_icons = pack.build_item_icons(&mut images);
     commands.insert_resource(item_icons);
+    let hud_sprites = pack.build_hud_sprites(&mut images);
+    commands.insert_resource(hud_sprites);
+    let crack_assets = pack.build_block_cracks(&mut images);
+    let mut crack_materials = Vec::with_capacity(crack_assets.stages.len());
+    for tex in &crack_assets.stages {
+        crack_materials.push(std_materials.add(StandardMaterial {
+            base_color: Color::srgba(0.62, 0.62, 0.62, 0.90),
+            base_color_texture: Some(tex.clone()),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.95,
+            reflectance: 0.05,
+            ..default()
+        }));
+    }
+    commands.insert_resource(crack_assets);
+    commands.insert_resource(audio::AudioBank::load(&asset_server));
 
     let atlas = pack.build_block_atlas();
     let atlas_cell = atlas.tile_size;
@@ -565,16 +830,289 @@ fn setup(
         material: material.clone(),
         water_material: water_material.clone(),
         tile_size: atlas_cell,
+        crack_materials: crack_materials.clone(),
     });
+
+    if let Some(first_crack) = crack_materials.first() {
+        commands.spawn((
+            player::BlockCrackOverlay,
+            Mesh3d(meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)))),
+            MeshMaterial3d(first_crack.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            NotShadowCaster,
+        ));
+    }
+
+    commands.spawn((
+        player::HeldTorchLight,
+        PointLight {
+            color: Color::srgb(1.0, 0.73, 0.42),
+            intensity: 0.0,
+            range: 16.0,
+            radius: 0.25,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::default(),
+        Visibility::Hidden,
+    ));
 
     spawn_loaded_chunk_meshes(
         &mut commands,
         &mut meshes,
         &world.0,
+        &mut entity_map,
         &material,
         &water_material,
         atlas_cell,
     );
+}
+
+fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
+    world.loaded.clear();
+    world.dirty_chunks.clear();
+    world.seed = 0xC0FFEE;
+
+    for cz in -1..=3 {
+        for cx in -2..=2 {
+            let data = world.generate_chunk(cx, cz);
+            world.loaded.insert((cx, cz), data);
+        }
+    }
+
+    // Find a solid reference height near the middle of chunk (0, 0) so the foreground
+    // slope transitions naturally into the distant forest/hill terrain.
+    let mut base_y = 66i32;
+    for y in (45..100).rev() {
+        let b = world.block_at_world(8, y, 12);
+        if b.solid() && b != world::Block::LEAVES && b != world::Block::SPRUCE_LEAVES {
+            base_y = y.clamp(60, 72);
+            break;
+        }
+    }
+
+    // Carve an unobstructed viewing corridor from the high camera side down toward the
+    // slope and distant hills, with a jagged terraced cliff on the left (high X) descending
+    // diagonally down to the right/valley.
+    for z in -4i32..=21 {
+        for x in -2i32..=17 {
+            let dx = x - 8;
+            let dz = z - 12;
+            let slope = ((dx as f32) * 0.58 - (dz as f32) * 0.42).round() as i32;
+            let jagged = if x >= 10 {
+                match (z.rem_euclid(5), x.rem_euclid(3)) {
+                    (0, _) | (_, 0) => 1,
+                    (2, 1) => -1,
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            let target_h = if (7..=9).contains(&x) && (11..=13).contains(&z) {
+                base_y
+            } else {
+                (base_y + slope + jagged).clamp(52, 82)
+            };
+
+            for y in 46..target_h {
+                let blk = if y == target_h - 1 {
+                    world::Block::GRASS
+                } else if y >= target_h - 3 {
+                    world::Block::DIRT
+                } else {
+                    world::Block::STONE
+                };
+                world.set_block_world(x, y, z, blk);
+            }
+            for y in target_h..world::H as i32 {
+                world.set_block_world(x, y, z, world::Block::AIR);
+            }
+        }
+    }
+
+    // Ensure the center ledge and jagged left step stay crisp and place a single torch.
+    world.set_block_world(8, base_y - 1, 12, world::Block::DIRT);
+    world.set_block_world(8, base_y, 12, world::Block::GRASS);
+    world.set_block_world(8, base_y + 1, 12, world::Block::TORCH);
+
+    // Add a subtle tuft of grass and a boulder step on the lower slope for blocky detail.
+    let low_y = (base_y - 2).max(52);
+    if world.block_at_world(5, low_y, 14).solid() {
+        world.set_block_world(5, low_y + 1, 14, world::Block::COBBLESTONE);
+    }
+    if world.block_at_world(10, base_y, 10) == world::Block::GRASS {
+        world.set_block_world(10, base_y + 1, 10, world::Block::TALL_GRASS);
+    }
+
+    // Anchor a few dark forest silhouettes on the background hills (z = 26..48) in fog.
+    for &(tx, tz, height) in &[
+        (4i32, 27i32, 7i32),
+        (13, 30, 8),
+        (-3, 33, 8),
+        (19, 36, 9),
+        (8, 39, 9),
+        (-8, 42, 8),
+        (15, 45, 9),
+    ] {
+        let mut sy = None;
+        for y in (48..105).rev() {
+            let b = world.block_at_world(tx, y, tz);
+            if b.solid() && b != world::Block::LEAVES && b != world::Block::SPRUCE_LEAVES {
+                sy = Some(y);
+                break;
+            }
+        }
+        if let Some(gy) = sy {
+            for h in 1..=height {
+                world.set_block_world(tx, gy + h, tz, world::Block::SPRUCE_LOG);
+            }
+            for ly in (gy + 3)..=(gy + height + 1) {
+                let rad: i32 = if ly >= gy + height { 1 } else { 2 };
+                for dz in -rad..=rad {
+                    for dx in -rad..=rad {
+                        if dx == 0 && dz == 0 && ly <= gy + height {
+                            continue;
+                        }
+                        if dx.abs() + dz.abs() <= rad + 1
+                            && world.block_at_world(tx + dx, ly, tz + dz) == world::Block::AIR
+                        {
+                            world.set_block_world(tx + dx, ly, tz + dz, world::Block::SPRUCE_LEAVES);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    lighting::propagate_world(&mut world.loaded);
+
+    MenuMicroscene {
+        focus: Vec3::new(8.5, base_y as f32 + 1.0, 12.5),
+        base_offset: Vec3::new(-7.8, 7.6, -11.5),
+    }
+}
+
+fn update_menu_microscene_camera(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    microscene: Res<MenuMicroscene>,
+    mut cameras: Query<&mut Transform, With<Camera3d>>,
+) {
+    if session.screen == AppScreen::Playing {
+        return;
+    }
+    let Ok(mut transform) = cameras.single_mut() else {
+        return;
+    };
+    let t = time.elapsed_secs();
+    let yaw = (t * 0.14).sin() * 0.22;
+    let pitch_bob = (t * 0.10).sin() * 0.40;
+    let rotated = Quat::from_rotation_y(yaw) * microscene.base_offset;
+    let cam_pos = microscene.focus + rotated + Vec3::Y * pitch_bob;
+    let look_target = microscene.focus + Vec3::new(0.0, -0.45, 2.2);
+    *transform = Transform::from_translation(cam_pos).looking_at(look_target, Vec3::Y);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn enter_main_menu_microscene(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    world: &mut WorldState,
+    streamer: &mut ChunkStreamer,
+    entity_map: &mut ChunkEntityMap,
+    render_assets: &ChunkRenderAssets,
+    microscene: &mut MenuMicroscene,
+    day_time: &mut DayTime,
+    session: &mut GameSession,
+    menu: &mut MenuState,
+    inventory: &mut InventoryState,
+    chunk_entities: &Query<Entity, With<ChunkMesh>>,
+    water_entities: &Query<Entity, With<ChunkWaterMesh>>,
+    windows: &mut Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    for entity in chunk_entities.iter() {
+        commands.entity(entity).despawn();
+    }
+    for entity in water_entities.iter() {
+        commands.entity(entity).despawn();
+    }
+    world.0.loaded.clear();
+    world.0.dirty_chunks.clear();
+    streamer.reset();
+    entity_map.clear();
+
+    *microscene = setup_menu_microscene_chunks(&mut world.0);
+    spawn_loaded_chunk_meshes(
+        commands,
+        meshes,
+        &world.0,
+        entity_map,
+        &render_assets.material,
+        &render_assets.water_material,
+        render_assets.tile_size,
+    );
+
+    day_time.0 = 1080.0;
+    session.active_world = None;
+    session.screen = AppScreen::MainMenu;
+    session.menu_page = MainMenuPage::Title;
+    session.status_message.clear();
+    menu.open = false;
+    menu.options_open = false;
+    menu.draft_settings = None;
+    inventory.open = false;
+
+    if let Ok(mut window) = windows.single_mut() {
+        window.visible = true;
+        window.grab_mode = CursorGrabMode::None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reload_resource_pack_assets(
+    settings: &GameSettings,
+    pack: &mut resource_pack::ResourcePack,
+    item_icons: &mut resource_pack::ItemIconAssets,
+    hud_sprites: &mut resource_pack::HudSpriteAssets,
+    render_assets: &mut ChunkRenderAssets,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<shader_pack::VoxelMaterial>,
+    std_materials: &mut Assets<StandardMaterial>,
+) {
+    let pack_dir = settings
+        .resource_pack
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("resourcepacks"));
+    *pack = resource_pack::ResourcePack::load_selected(&pack_dir, settings.selected_pack.as_deref());
+
+    let atlas = pack.build_block_atlas();
+    render_assets.tile_size = atlas.tile_size;
+    let tex_handle = images.add(atlas.image);
+    let norm_handle = images.add(atlas.normal_height_image);
+    let orm_handle = images.add(atlas.orm_image);
+
+    for handle in [&render_assets.material, &render_assets.water_material] {
+        if let Some(mut mat) = materials.get_mut(handle) {
+            mat.base.base_color_texture = Some(tex_handle.clone());
+            mat.extension.normal_height_atlas = Some(norm_handle.clone());
+            mat.extension.orm_atlas = Some(orm_handle.clone());
+        }
+    }
+
+    *item_icons = pack.build_item_icons(images);
+    *hud_sprites = pack.build_hud_sprites(images);
+    let crack_assets = pack.build_block_cracks(images);
+    for (mat_handle, tex) in render_assets
+        .crack_materials
+        .iter()
+        .zip(crack_assets.stages.iter())
+    {
+        if let Some(mut mat) = std_materials.get_mut(mat_handle) {
+            mat.base_color_texture = Some(tex.clone());
+        }
+    }
 }
 
 pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
@@ -588,6 +1126,11 @@ pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
                         && blk != world::Block::LEAVES
                         && blk != world::Block::SPRUCE_LEAVES
                         && blk != world::Block::BIRCH_LEAVES
+                        && blk != world::Block::ACACIA_LEAVES
+                        && blk != world::Block::JUNGLE_LEAVES
+                        && blk != world::Block::CHERRY_LEAVES
+                        && blk != world::Block::DARK_OAK_LEAVES
+                        && blk != world::Block::CACTUS
                         && chunk.get(x as i32, y as i32 + 1, z as i32) == world::Block::AIR
                         && chunk.get(x as i32, y as i32 + 2, z as i32) == world::Block::AIR
                     {
@@ -609,6 +1152,7 @@ fn spawn_loaded_chunk_meshes(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     world: &VoxelWorld,
+    entity_map: &mut ChunkEntityMap,
     material: &Handle<shader_pack::VoxelMaterial>,
     water_material: &Handle<shader_pack::VoxelMaterial>,
     tile_size: u32,
@@ -617,22 +1161,28 @@ fn spawn_loaded_chunk_meshes(
         let built = world::build_chunk_mesh(data, world, tile_size);
         if !built.opaque.is_empty() {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
-            commands.spawn((
-                Mesh3d(mesh_handle),
-                MeshMaterial3d(material.clone()),
-                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                ChunkMesh { cx, cz },
-            ));
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                    ChunkMesh { cx, cz },
+                ))
+                .id();
+            entity_map.opaque.insert((cx, cz), entity);
         }
         if !built.water.is_empty() {
             let water_handle = meshes.add(built.water.to_bevy_mesh());
-            commands.spawn((
-                Mesh3d(water_handle),
-                MeshMaterial3d(water_material.clone()),
-                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                ChunkWaterMesh { cx, cz },
-                NotShadowCaster,
-            ));
+            let water_entity = commands
+                .spawn((
+                    Mesh3d(water_handle),
+                    MeshMaterial3d(water_material.clone()),
+                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                    ChunkWaterMesh { cx, cz },
+                    NotShadowCaster,
+                ))
+                .id();
+            entity_map.water.insert((cx, cz), water_entity);
         }
     }
 }
@@ -645,6 +1195,7 @@ pub fn enter_world(
     meshes: &mut Assets<Mesh>,
     world: &mut WorldState,
     streamer: &mut ChunkStreamer,
+    entity_map: &mut ChunkEntityMap,
     render_assets: &ChunkRenderAssets,
     settings: &mut RuntimeSettings,
     day_time: &mut DayTime,
@@ -664,7 +1215,9 @@ pub fn enter_world(
     }
     world.0.loaded.clear();
     world.0.dirty_chunks.clear();
-    streamer.pending.clear();
+    streamer.reset();
+    entity_map.clear();
+    entity_map.last_world_id = Some(meta.id.clone());
 
     world.0.seed = meta.seed;
     settings.0.creative = meta.creative;
@@ -681,11 +1234,13 @@ pub fn enter_world(
             world.0.loaded.insert((cx, cz), data);
         }
     }
+    lighting::propagate_world(&mut world.0.loaded);
 
     spawn_loaded_chunk_meshes(
         commands,
         meshes,
         &world.0,
+        entity_map,
         &render_assets.material,
         &render_assets.water_material,
         render_assets.tile_size,
@@ -705,7 +1260,11 @@ pub fn enter_world(
         player.velocity = Vec3::ZERO;
         player.health = meta.health;
         player.hunger = meta.hunger;
+        player.xp_level = meta.xp_level;
+        player.xp_progress = meta.xp_progress;
         player.mining = 0.0;
+        player.step_dist = 0.0;
+        player.was_in_water = false;
     }
 
     if is_new_world {
@@ -726,7 +1285,8 @@ pub fn enter_world(
     session.screen = AppScreen::Playing;
     session.status_message.clear();
     menu.open = false;
-    menu.mods_page = false;
+    menu.options_open = false;
+    menu.draft_settings = None;
 
     if let Ok(mut window) = windows.single_mut() {
         window.visible = false;
@@ -740,17 +1300,19 @@ pub fn save_current_world(
     settings: &RuntimeSettings,
     day_time: &DayTime,
     inventory: &InventoryState,
-    player_query: &Query<(&Transform, &Player)>,
+    player_state: Option<(&Transform, &Player)>,
 ) -> Result<(), String> {
     let Some(mut meta) = session.active_world.clone() else {
         return Err("No active world to save".to_string());
     };
-    if let Ok((transform, player)) = player_query.single() {
+    if let Some((transform, player)) = player_state {
         meta.player_pos = transform.translation.to_array();
         meta.player_yaw = player.yaw;
         meta.player_pitch = player.pitch;
         meta.health = player.health;
         meta.hunger = player.hunger;
+        meta.xp_level = player.xp_level;
+        meta.xp_progress = player.xp_progress;
     }
     meta.creative = settings.0.creative;
     meta.day_time = day_time.0;
@@ -777,16 +1339,16 @@ fn quick_save_shortcut(
         return;
     }
     if keys.just_pressed(KeyCode::F6) {
-        day_time.0 = 12.0;
+        day_time.0 = 36.0;
         session.status_message = "Time set to Dawn (F6)".to_string();
     } else if keys.just_pressed(KeyCode::F7) {
-        day_time.0 = 60.0;
+        day_time.0 = 360.0;
         session.status_message = "Time set to Noon (F7)".to_string();
     } else if keys.just_pressed(KeyCode::F8) {
-        day_time.0 = 112.0;
+        day_time.0 = 696.0;
         session.status_message = "Time set to Sunset (F8)".to_string();
     } else if keys.just_pressed(KeyCode::F9) {
-        day_time.0 = 180.0;
+        day_time.0 = 1080.0;
         session.status_message = "Time set to Night (F9)".to_string();
     } else if keys.just_pressed(KeyCode::F10) {
         settings.0.day_speed = if settings.0.day_speed > 0.01 { 0.0 } else { 1.0 };
@@ -804,7 +1366,7 @@ fn quick_save_shortcut(
             &settings,
             &day_time,
             &inventory,
-            &player_query,
+            player_query.single().ok(),
         ) {
             Ok(()) => session.status_message = "World saved!".to_string(),
             Err(err) => session.status_message = format!("Save error: {err}"),
@@ -816,38 +1378,45 @@ fn update_shader_uniforms(
     time: Res<Time>,
     day_time: Res<DayTime>,
     shader_state: Res<shader_pack::ShaderPackState>,
+    settings: Res<RuntimeSettings>,
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
+    mut last_sun: Local<f32>,
 ) {
-    let sun_factor = lighting::day_factor(day_time.0, 240.0);
+    let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
     let enabled = u32::from(shader_state.enabled);
-    let elapsed = time.elapsed_secs();
 
-    for handle in [&render_assets.material, &render_assets.water_material] {
-        if let Some(mut mat) = materials.get_mut(handle) {
-            mat.extension.settings.time = elapsed;
-            mat.extension.settings.enabled = enabled;
-            mat.extension.settings.sun_factor = sun_factor;
-            mat.extension.settings.water_wave_strength = wave;
-            mat.extension.settings.warmth = warmth;
-            mat.extension.settings.saturation = sat;
-            mat.extension.settings.shadow_boost = shadow;
-            mat.extension.settings.ao_strength = ao_strength;
-            mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
-            mat.extension.settings.profile_level = profile_level;
+    if shader_state.enabled || shader_state.is_changed() || (sun_factor - *last_sun).abs() >= 0.002 {
+        *last_sun = sun_factor;
+        let elapsed = time.elapsed_secs();
+        for handle in [&render_assets.material, &render_assets.water_material] {
+            if let Some(mut mat) = materials.get_mut(handle) {
+                mat.extension.settings.time = elapsed;
+                mat.extension.settings.enabled = enabled;
+                mat.extension.settings.sun_factor = sun_factor;
+                mat.extension.settings.water_wave_strength = wave;
+                mat.extension.settings.warmth = warmth;
+                mat.extension.settings.saturation = sat;
+                mat.extension.settings.shadow_boost = shadow;
+                mat.extension.settings.ao_strength = ao_strength;
+                mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
+                mat.extension.settings.profile_level = profile_level;
+            }
         }
     }
 
-    if let Ok(mut bloom) = blooms.single_mut() {
-        bloom.intensity = if shader_state.enabled {
-            bloom_intensity
-        } else {
-            0.0
-        };
+    if shader_state.is_changed() || settings.is_changed() {
+        if let Ok(mut bloom) = blooms.single_mut() {
+            bloom.intensity = if shader_state.enabled && settings.0.bloom_enabled {
+                bloom_intensity
+            } else {
+                0.0
+            };
+        }
     }
 }
 
@@ -868,18 +1437,28 @@ fn update_day_night(
     player_query: Query<&Transform, (With<Player>, Without<FogVolume>)>,
     mut fog_volumes: Query<(&mut FogVolume, &mut Transform), Without<Player>>,
 ) {
-    if session.screen == AppScreen::Playing && !menu.open {
+    let in_menu_scene = session.screen != AppScreen::Playing;
+    if !in_menu_scene && !menu.open && !menu.options_open {
         day_time.0 += time.delta_secs() * settings.0.day_speed;
+    } else if in_menu_scene {
+        // Keep the main menu backdrop atmospheric at midnight.
+        day_time.0 = 1080.0;
     }
-    let factor = lighting::day_factor(day_time.0, 240.0);
-    let angle = (day_time.0 / 240.0) * std::f32::consts::TAU;
-    let sun_dir = Vec3::new(angle.cos(), angle.sin(), 0.2).normalize();
+    let factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
+    let sun_dir = sky::sun_direction(day_time.0);
 
-    let (horizon, _zenith) = sky::sky_colors(factor);
+    let (mut horizon, _zenith) = sky::sky_colors(factor);
+    if in_menu_scene {
+        horizon = Color::srgb(0.022, 0.032, 0.072);
+    }
     clear_color.0 = horizon;
-    ambient.brightness = 8.0 + 172.0 * factor;
+    ambient.brightness = if in_menu_scene {
+        16.0
+    } else {
+        8.0 + 172.0 * factor
+    };
 
-    let golden = (1.0 - (factor - 0.25).abs() * 4.0).clamp(0.0, 1.0);
+    let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
     let sun_col = Color::srgb(
         1.0,
         (0.86 + 0.14 * factor) - golden * 0.14,
@@ -887,7 +1466,11 @@ fn update_day_night(
     );
 
     if let Ok((mut light, mut transform)) = suns.single_mut() {
-        light.illuminance = 2000.0 * factor * factor + 6000.0 * factor;
+        light.illuminance = if in_menu_scene {
+            45.0
+        } else {
+            2000.0 * factor * factor + 6000.0 * factor
+        };
         light.color = sun_col;
         let up = if sun_dir.y.abs() < 0.9 {
             Vec3::Y
@@ -898,11 +1481,19 @@ fn update_day_night(
     }
     if let Ok(mut fog) = fogs.single_mut() {
         fog.color = horizon;
-        let end = (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0);
-        fog.falloff = FogFalloff::Linear {
-            start: (end * 0.65).max(36.0),
-            end,
-        };
+        if in_menu_scene {
+            let drift = (time.elapsed_secs() * 0.35).sin() * 2.5;
+            fog.falloff = FogFalloff::Linear {
+                start: 16.0 + drift,
+                end: 64.0 + drift * 1.5,
+            };
+        } else {
+            let end = (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0);
+            fog.falloff = FogFalloff::Linear {
+                start: (end * 0.65).max(36.0),
+                end,
+            };
+        }
     }
     if let Ok((mut vol, mut vol_tf)) = fog_volumes.single_mut() {
         if let Ok(ptf) = player_query.single() {
@@ -910,7 +1501,10 @@ fn update_day_night(
         }
         vol.fog_color = horizon;
         vol.light_tint = sun_col;
-        vol.density_factor = if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        vol.density_factor = if !render_engine::fsr_active_for(&settings.0)
+            && shader_state.enabled
+            && shader_state.profile.use_volumetric_fog()
+        {
             0.0008 + golden * 0.0008
         } else {
             0.0
@@ -921,13 +1515,22 @@ fn update_day_night(
 fn sync_quality_profile(
     mut commands: Commands,
     shader_state: Res<shader_pack::ShaderPackState>,
+    settings: Res<RuntimeSettings>,
+    mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cameras: Query<Entity, With<Camera3d>>,
-    suns: Query<Entity, With<DirectionalLight>>,
+    mut suns: Query<(Entity, &mut DirectionalLight)>,
 ) {
-    if !shader_state.is_changed() {
+    if !shader_state.is_changed() && !settings.is_changed() {
         return;
     }
+    shadow_map.size = if shader_state.enabled {
+        shader_state.profile.shadow_map_size()
+    } else {
+        1024
+    };
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
+    let fsr_active = render_engine::fsr_active_for(&settings.0);
+    let mb_mode = settings.0.motion_blur_mode();
 
     for cam_entity in &cameras {
         let mut ec = commands.entity(cam_entity);
@@ -937,7 +1540,16 @@ fn sync_quality_profile(
             ec.insert(ShadowFilteringMethod::Hardware2x2);
         }
 
-        if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        if !fsr_active && mb_mode != MotionBlurMode::Off {
+            ec.insert(MotionBlur {
+                shutter_angle: mb_mode.shutter_angle(),
+                samples: mb_mode.samples(),
+            });
+        } else {
+            ec.remove::<MotionBlur>();
+        }
+
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
             ec.insert(VolumetricFog {
                 ambient_intensity: 0.008,
                 step_count: if profile_level >= 3 { 48 } else { 32 },
@@ -948,7 +1560,7 @@ fn sync_quality_profile(
             ec.remove::<VolumetricFog>();
         }
 
-        if shader_state.enabled && shader_state.profile.use_dof() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() {
             ec.insert(DepthOfField {
                 mode: DepthOfFieldMode::Gaussian,
                 focal_distance: 28.0,
@@ -962,14 +1574,98 @@ fn sync_quality_profile(
         }
     }
 
-    for sun_entity in &suns {
+    for (sun_entity, mut light) in &mut suns {
+        light.shadow_maps_enabled = settings.0.shadows_enabled;
         let mut ec = commands.entity(sun_entity);
-        if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
             ec.insert(VolumetricLight);
         } else {
             ec.remove::<VolumetricLight>();
         }
     }
+}
+
+fn sync_window_settings(
+    settings: Res<RuntimeSettings>,
+    mut last_applied: Local<Option<(u32, u32, bool, FrameLimit)>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    let want = (
+        settings.0.window_width.clamp(640, 7680),
+        settings.0.window_height.clamp(480, 4320),
+        settings.0.fullscreen,
+        settings.0.frame_limit_mode(),
+    );
+    if last_applied.as_ref() == Some(&want) {
+        return;
+    }
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    let (w, h, fullscreen, limit) = want;
+    let target_mode = if fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if window.mode != target_mode {
+        window.mode = target_mode;
+    }
+    if !fullscreen {
+        let prev_size_or_mode = last_applied.map(|(pw, ph, pf, _)| (pw, ph, pf));
+        if prev_size_or_mode != Some((w, h, false)) {
+            window.resolution.set_physical_resolution(w, h);
+        }
+    }
+    let target_present = match limit {
+        FrameLimit::VSync => PresentMode::AutoVsync,
+        FrameLimit::Fps(_) | FrameLimit::Unlimited => PresentMode::AutoNoVsync,
+    };
+    if window.present_mode != target_present {
+        window.present_mode = target_present;
+    }
+    *last_applied = Some(want);
+}
+
+fn pace_frame_rate(
+    settings: Res<RuntimeSettings>,
+    mut next_deadline: Local<Option<Instant>>,
+) {
+    let FrameLimit::Fps(target_fps) = settings.0.frame_limit_mode() else {
+        *next_deadline = None;
+        return;
+    };
+    let target_period = Duration::from_secs_f64(1.0 / f64::from(target_fps.max(30)));
+    let now = Instant::now();
+    let deadline = match *next_deadline {
+        Some(prev) => {
+            if now > prev + target_period * 2 {
+                now + target_period
+            } else {
+                prev
+            }
+        }
+        None => {
+            *next_deadline = Some(now + target_period);
+            return;
+        }
+    };
+    if deadline > now {
+        let remaining = deadline - now;
+        let spin_margin = Duration::from_micros(1_200);
+        if remaining > spin_margin {
+            thread::sleep(remaining - spin_margin);
+        }
+        while Instant::now() < deadline {
+            std::hint::spin_loop();
+        }
+    }
+    let after = Instant::now();
+    *next_deadline = Some(if after > deadline + target_period {
+        after + target_period
+    } else {
+        deadline + target_period
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1007,8 +1703,10 @@ fn stream_chunks(
         entity_map.rebuild_queue.clear();
         entity_map.rebuild_set.clear();
         entity_map.last_shadow_chunk = None;
+        entity_map.last_evict_chunk = None;
+        entity_map.all_loaded_at = None;
         if entity_map.last_world_id != active_world_id {
-            streamer.ready.clear();
+            streamer.reset();
         }
         entity_map.last_world_id = active_world_id.clone();
         for (entity, chunk) in &chunk_entities {
@@ -1039,38 +1737,46 @@ fn stream_chunks(
         }
     }
 
-    let mut removed_chunks = Vec::new();
-    for (entity, chunk) in &chunk_entities {
-        let dx = chunk.cx - player_cx;
-        let dz = chunk.cz - player_cz;
-        if dx * dx + dz * dz > retain_sq {
-            let key = (chunk.cx, chunk.cz);
-            commands.entity(entity).despawn();
-            entity_map.opaque.remove(&key);
-            if world.0.dirty_chunks.remove(&key) {
-                if let (Some(world_id), Some(data)) =
-                    (active_world_id.as_deref(), world.0.loaded.get(&key))
-                {
-                    let _ = save_load::save_chunk_delta(world_id, &world.0, data);
+    if entity_map.last_evict_chunk != Some((player_cx, player_cz))
+        || entity_map.last_evict_radius != radius
+    {
+        entity_map.last_evict_chunk = Some((player_cx, player_cz));
+        entity_map.last_evict_radius = radius;
+        entity_map.all_loaded_at = None;
+
+        let mut removed_chunks = Vec::new();
+        for (entity, chunk) in &chunk_entities {
+            let dx = chunk.cx - player_cx;
+            let dz = chunk.cz - player_cz;
+            if dx * dx + dz * dz > retain_sq {
+                let key = (chunk.cx, chunk.cz);
+                commands.entity(entity).despawn();
+                entity_map.opaque.remove(&key);
+                if world.0.dirty_chunks.remove(&key) {
+                    if let (Some(world_id), Some(data)) =
+                        (active_world_id.as_deref(), world.0.loaded.get(&key))
+                    {
+                        let _ = save_load::save_chunk_delta(world_id, &world.0, data);
+                    }
                 }
+                world.0.loaded.remove(&key);
+                removed_chunks.push(key);
             }
-            world.0.loaded.remove(&key);
-            removed_chunks.push(key);
         }
-    }
-    for (entity, water) in &water_entities {
-        let dx = water.cx - player_cx;
-        let dz = water.cz - player_cz;
-        if dx * dx + dz * dz > retain_sq {
-            commands.entity(entity).despawn();
-            entity_map.water.remove(&(water.cx, water.cz));
+        for (entity, water) in &water_entities {
+            let dx = water.cx - player_cx;
+            let dz = water.cz - player_cz;
+            if dx * dx + dz * dz > retain_sq {
+                commands.entity(entity).despawn();
+                entity_map.water.remove(&(water.cx, water.cz));
+            }
         }
-    }
-    for (cx, cz) in removed_chunks {
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let neighbour_key = (cx + dx, cz + dz);
-            if world.0.loaded.contains_key(&neighbour_key) {
-                entity_map.queue_rebuild(neighbour_key);
+        for (cx, cz) in removed_chunks {
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let neighbour_key = (cx + dx, cz + dz);
+                if world.0.loaded.contains_key(&neighbour_key) {
+                    entity_map.queue_rebuild(neighbour_key);
+                }
             }
         }
     }
@@ -1078,46 +1784,94 @@ fn stream_chunks(
     let streamer_mut = &mut *streamer;
     if let Ok(receiver) = streamer_mut.results.lock() {
         while let Ok(result) = receiver.try_recv() {
-            let key = (result.cx, result.cz);
-            streamer_mut.pending.remove(&key);
-            let dx = result.cx - player_cx;
-            let dz = result.cz - player_cz;
-            if !world.0.loaded.contains_key(&key) && dx * dx + dz * dz <= retain_sq {
-                streamer_mut.ready.push(result);
+            match result {
+                ChunkResult::Generated {
+                    cx,
+                    cz,
+                    generation,
+                    data,
+                    mesh,
+                } => {
+                    if generation != streamer_mut.generation {
+                        continue;
+                    }
+                    let key = (cx, cz);
+                    streamer_mut.pending.remove(&key);
+                    let dx = cx - player_cx;
+                    let dz = cz - player_cz;
+                    if !world.0.loaded.contains_key(&key)
+                        && dx * dx + dz * dz <= retain_sq
+                        && streamer_mut.ready_set.insert(key)
+                    {
+                        streamer_mut.ready.push(GeneratedChunk { cx, cz, data, mesh });
+                    }
+                }
+                ChunkResult::Rebuilt {
+                    cx,
+                    cz,
+                    generation,
+                    revision,
+                    mesh,
+                } => {
+                    if generation != streamer_mut.generation {
+                        continue;
+                    }
+                    let key = (cx, cz);
+                    streamer_mut.rebuilding.remove(&key);
+                    let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
+                    if revision == cur_rev && world.0.loaded.contains_key(&key) {
+                        streamer_mut
+                            .ready_rebuilds
+                            .push(RebuiltChunk { cx, cz, revision, mesh });
+                    }
+                }
             }
         }
     }
-    if !streamer.ready.is_empty() {
-        streamer.ready.retain(|r| {
+
+    if !streamer_mut.ready.is_empty() {
+        let ready = &mut streamer_mut.ready;
+        let ready_set = &mut streamer_mut.ready_set;
+        ready.retain(|r| {
             let dx = r.cx - player_cx;
             let dz = r.cz - player_cz;
-            !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq
+            let keep = !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq;
+            if !keep {
+                ready_set.remove(&(r.cx, r.cz));
+            }
+            keep
         });
-        streamer.ready.sort_unstable_by_key(|r| {
+        ready.sort_unstable_by_key(|r| {
             let dx = r.cx - player_cx;
             let dz = r.cz - player_cz;
             std::cmp::Reverse(dx * dx + dz * dz)
         });
     }
 
-    const MAX_SPAWNS_PER_FRAME: usize = 3;
+    const MAX_SPAWNS_PER_FRAME: usize = 6;
     for _ in 0..MAX_SPAWNS_PER_FRAME {
         let Some(result) = streamer.ready.pop() else {
             break;
         };
         let key = (result.cx, result.cz);
+        streamer.ready_set.remove(&key);
         if world.0.loaded.contains_key(&key) {
             continue;
         }
         let dx = result.cx - player_cx;
         let dz = result.cz - player_cz;
-        let ChunkBuildResult {
+        let GeneratedChunk {
             cx,
             cz,
             data,
             mesh: built,
         } = result;
         world.0.loaded.insert(key, data);
+
+        let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
+        for lkey in lit_dirty {
+            entity_map.queue_rebuild(lkey);
+        }
 
         if !built.opaque.is_empty() {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
@@ -1159,7 +1913,13 @@ fn stream_chunks(
         }
     }
 
-    for _ in 0..2 {
+    // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
+    let mut dispatched = 0usize;
+    let max_attempts = entity_map.rebuild_queue.len().min(16);
+    for _ in 0..max_attempts {
+        if dispatched >= 8 || streamer.rebuilding.len() >= 24 {
+            break;
+        }
         let Some(key) = entity_map.rebuild_queue.pop_front() else {
             break;
         };
@@ -1167,18 +1927,46 @@ fn stream_chunks(
         let Some(data) = world.0.loaded.get(&key) else {
             continue;
         };
-        let rebuilt = world::build_chunk_mesh(data, &world.0, render_assets.tile_size);
+        if streamer.rebuilding.contains(&key) {
+            entity_map.queue_rebuild(key);
+            continue;
+        }
+        let revision = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
+        let job = ChunkJob::Rebuild {
+            cx: key.0,
+            cz: key.1,
+            tile_size: render_assets.tile_size,
+            generation: streamer.generation,
+            revision,
+            center: data.clone(),
+            borders: world::ChunkBorders::from_world(&world.0, key.0, key.1),
+        };
+        if streamer.jobs.send(job).is_ok() {
+            streamer.rebuilding.insert(key);
+            dispatched += 1;
+        }
+    }
+
+    // Apply finished worker-thread mesh rebuilds.
+    for _ in 0..8 {
+        let Some(res) = streamer.ready_rebuilds.pop() else {
+            break;
+        };
+        let key = (res.cx, res.cz);
+        let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
+        if res.revision != cur_rev || !world.0.loaded.contains_key(&key) {
+            continue;
+        }
+        let rebuilt = res.mesh;
         if let Some(&entity) = entity_map.opaque.get(&key) {
             if rebuilt.opaque.is_empty() {
                 commands.entity(entity).despawn();
                 entity_map.opaque.remove(&key);
+            } else if let Ok(mut ec) = commands.get_entity(entity) {
+                let replacement = meshes.add(rebuilt.opaque.to_opaque_mesh());
+                ec.insert(Mesh3d(replacement));
             } else {
-                if let Ok(mut ec) = commands.get_entity(entity) {
-                    let replacement = meshes.add(rebuilt.opaque.to_opaque_mesh());
-                    ec.insert(Mesh3d(replacement));
-                } else {
-                    entity_map.opaque.remove(&key);
-                }
+                entity_map.opaque.remove(&key);
             }
         } else if !rebuilt.opaque.is_empty() {
             let mesh_handle = meshes.add(rebuilt.opaque.to_opaque_mesh());
@@ -1203,48 +1991,81 @@ fn stream_chunks(
             if rebuilt.water.is_empty() {
                 commands.entity(water_entity).despawn();
                 entity_map.water.remove(&key);
+            } else if let Ok(mut ec) = commands.get_entity(water_entity) {
+                let water_rep = meshes.add(rebuilt.water.to_bevy_mesh());
+                ec.insert(Mesh3d(water_rep));
             } else {
-                if let Ok(mut ec) = commands.get_entity(water_entity) {
-                    let water_rep = meshes.add(rebuilt.water.to_bevy_mesh());
-                    ec.insert(Mesh3d(water_rep));
-                } else {
-                    entity_map.water.remove(&key);
-                }
+                entity_map.water.remove(&key);
             }
+        } else if !rebuilt.water.is_empty() {
+            let water_handle = meshes.add(rebuilt.water.to_bevy_mesh());
+            let water_entity = commands
+                .spawn((
+                    Mesh3d(water_handle),
+                    MeshMaterial3d(render_assets.water_material.clone()),
+                    Transform::from_xyz(key.0 as f32 * 16.0, 0.0, key.1 as f32 * 16.0),
+                    ChunkWaterMesh {
+                        cx: key.0,
+                        cz: key.1,
+                    },
+                    NotShadowCaster,
+                ))
+                .id();
+            entity_map.water.insert(key, water_entity);
         }
     }
 
-    if streamer.pending.len() < 24 && streamer.ready.len() < 32 {
-        let mut candidates = Vec::new();
-        for cz in player_cz - radius..=player_cz + radius {
-            for cx in player_cx - radius..=player_cx + radius {
-                let dx = cx - player_cx;
-                let dz = cz - player_cz;
-                let dist_sq = dx * dx + dz * dz;
-                if dist_sq > radius_sq {
-                    continue;
-                }
-                let key = (cx, cz);
-                if !world.0.loaded.contains_key(&key)
-                    && !streamer.pending.contains(&key)
-                    && !streamer.ready.iter().any(|r| (r.cx, r.cz) == key)
-                {
-                    candidates.push((dist_sq, cx, cz));
+    if entity_map.cached_spiral_radius != radius {
+        entity_map.cached_spiral_radius = radius;
+        entity_map.cached_spiral.clear();
+        entity_map.all_loaded_at = None;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx * dx + dz * dz <= radius_sq {
+                    entity_map.cached_spiral.push((dx, dz));
                 }
             }
         }
-        candidates.sort_unstable_by_key(|candidate| candidate.0);
-        for (_, cx, cz) in candidates.into_iter().take(6) {
-            let job = ChunkJob {
-                cx,
-                cz,
-                seed: world.0.seed,
-                tile_size: render_assets.tile_size,
-                world_id: active_world_id.clone(),
-            };
-            if streamer.jobs.send(job).is_ok() {
-                streamer.pending.insert((cx, cz));
+        entity_map
+            .cached_spiral
+            .sort_unstable_by_key(|&(dx, dz)| dx * dx + dz * dz);
+    }
+
+    if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
+        && streamer.pending.len() < 24
+        && streamer.ready.len() < 32
+    {
+        let mut enqueued = 0usize;
+        let mut any_missing = false;
+        for &(dx, dz) in &entity_map.cached_spiral {
+            let cx = player_cx + dx;
+            let cz = player_cz + dz;
+            let key = (cx, cz);
+            if !world.0.loaded.contains_key(&key)
+                && !streamer.pending.contains(&key)
+                && !streamer.ready_set.contains(&key)
+            {
+                any_missing = true;
+                if enqueued < 8 {
+                    let job = ChunkJob::Generate {
+                        cx,
+                        cz,
+                        seed: world.0.seed,
+                        tile_size: render_assets.tile_size,
+                        world_id: active_world_id.clone(),
+                        generation: streamer.generation,
+                    };
+                    if streamer.jobs.send(job).is_ok() {
+                        streamer.pending.insert(key);
+                        enqueued += 1;
+                    }
+                } else {
+                    break;
+                }
             }
+        }
+        if !any_missing && streamer.pending.is_empty() && streamer.ready.is_empty() {
+            entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
     }
 }

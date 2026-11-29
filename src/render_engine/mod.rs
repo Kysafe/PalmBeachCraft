@@ -1,5 +1,6 @@
 //! Vulkan renderer integration. Solari is optional at compile time and at startup.
 pub mod bsl_post;
+pub mod fsr;
 #[cfg(feature = "solari")]
 mod solari;
 
@@ -8,16 +9,26 @@ use bevy::{
     anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa},
     ecs::system::EntityCommands,
     prelude::*,
+    render::camera::MipBias,
 };
-use crate::{RayTracingConfig, settings::GameSettings, shader_pack::ShaderPackState};
+use crate::{
+    RayTracingConfig,
+    settings::{FsrMode, GameSettings},
+    shader_pack::ShaderPackState,
+};
 
 static RT_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub fn rt_active() -> bool { RT_ACTIVE.load(Ordering::Relaxed) }
 
+pub fn fsr_active_for(settings: &GameSettings) -> bool {
+    let taa_under_rt = rt_active() && settings.anti_aliasing.eq_ignore_ascii_case("taa");
+    !taa_under_rt && settings.fsr_mode_enum() != FsrMode::Off
+}
+
 pub struct RenderEnginePlugin;
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(bsl_post::BslPostPlugin)
+        app.add_plugins((bsl_post::BslPostPlugin, fsr::FsrUpscalePlugin))
             .add_systems(Update, sync_post_settings);
         #[cfg(feature = "solari")]
         if app.world().resource::<RayTracingConfig>().enabled {
@@ -52,14 +63,14 @@ pub fn initialize(
 }
 
 pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
-    let strength = if settings.cas_strength.is_finite() {
+    let base_strength = if settings.cas_strength.is_finite() {
         settings.cas_strength.clamp(0.0, 1.0)
     } else { 0.3 };
-    camera.insert(ContrastAdaptiveSharpening {
-        sharpening_strength: strength,
-        ..default()
-    });
+    let fsr_mode = settings.fsr_mode_enum();
+    #[allow(unused_mut)]
+    let mut use_fsr = fsr_mode != FsrMode::Off;
     let aa = settings.anti_aliasing.to_ascii_lowercase();
+
     #[cfg(feature = "solari")]
     if rt_active() {
         use bevy::{camera::CameraMainTextureUsages, render::render_resource::TextureUsages};
@@ -68,27 +79,93 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
             bevy::solari::prelude::SolariLighting { restir: true, ..default() },
         ));
         if aa == "taa" {
+            use_fsr = false;
             camera.insert(bevy::anti_alias::taa::TemporalAntiAliasing::default());
-            return;
         }
     }
-    if aa == "taa" {
-        warn!("TAA needs matching atlas, vegetation and motion-vector prepasses. Using SMAA for the custom raster material.");
+
+    camera.insert(ContrastAdaptiveSharpening {
+        sharpening_strength: if use_fsr { base_strength.max(0.45) } else { base_strength },
+        ..default()
+    });
+
+    if use_fsr {
+        camera.insert(fsr::FsrUpscale::new(fsr_mode.scale()));
     }
-    if aa != "off" { camera.insert(Smaa::default()); }
+
+    if aa == "taa" && !rt_active() {
+        warn!("TAA needs Solari; using SMAA / PalmBeachFSR temporal reconstruction for the raster material.");
+    }
+    if aa != "off" && !(rt_active() && aa == "taa") {
+        camera.insert(Smaa::default());
+    }
 }
 
 fn sync_post_settings(
+    mut commands: Commands,
     state: Res<ShaderPackState>,
     settings: Res<crate::RuntimeSettings>,
-    mut cameras: Query<&mut bsl_post::BslPostSettings>,
+    mut cameras: Query<(
+        Entity,
+        &mut bsl_post::BslPostSettings,
+        Option<&mut ContrastAdaptiveSharpening>,
+        Option<&mut fsr::FsrUpscale>,
+    )>,
 ) {
-    if !state.is_changed() && !settings.is_changed() { return; }
-    for mut post in &mut cameras {
-        post.exposure = if settings.0.bsl_exposure.is_finite() {
-            settings.0.bsl_exposure.clamp(-8.0, 8.0)
-        } else { 0.0 };
+    if !state.is_changed() && !settings.is_changed() {
+        return;
+    }
+    let exposure = if settings.0.bsl_exposure.is_finite() {
+        settings.0.bsl_exposure.clamp(-6.0, 6.0)
+    } else {
+        0.0
+    };
+    let gamma = if settings.0.gamma.is_finite() && settings.0.gamma > 0.0 {
+        settings.0.gamma.clamp(0.4, 2.5)
+    } else {
+        1.0
+    };
+    let saturation = if settings.0.saturation.is_finite() {
+        settings.0.saturation.clamp(0.3, 1.8)
+    } else {
+        1.0
+    };
+    let cas_strength = if settings.0.cas_strength.is_finite() {
+        settings.0.cas_strength.clamp(0.0, 1.0)
+    } else {
+        0.3
+    };
+    let fsr_mode = settings.0.fsr_mode_enum();
+    let use_fsr = fsr_active_for(&settings.0);
+
+    for (entity, mut post, cas, fsr) in &mut cameras {
+        post.exposure = exposure;
+        post.gamma = gamma;
+        post.saturation = saturation;
         post.vignette = if state.enabled { 1.06 } else { 0.0 };
-        // The display transform remains active when material effects are off.
+        if let Some(mut cas) = cas {
+            cas.sharpening_strength = if use_fsr {
+                cas_strength.max(0.45)
+            } else {
+                cas_strength
+            };
+        }
+
+        if use_fsr {
+            let scale = fsr_mode.scale();
+            if let Some(mut existing) = fsr {
+                if (existing.scale - scale).abs() > 0.005 {
+                    existing.scale = scale;
+                    existing.reset = true;
+                }
+            } else {
+                commands.entity(entity).insert(fsr::FsrUpscale::new(scale));
+            }
+        } else if fsr.is_some() {
+            commands.entity(entity).remove::<(
+                fsr::FsrUpscale,
+                MipBias,
+            )>();
+        }
     }
 }

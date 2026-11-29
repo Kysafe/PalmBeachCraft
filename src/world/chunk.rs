@@ -16,6 +16,12 @@ pub enum Biome {
     Desert,
     SnowyTaiga,
     Mountains,
+    Savanna,
+    Badlands,
+    Jungle,
+    CherryGrove,
+    Swamp,
+    IceSpikes,
 }
 
 impl Biome {
@@ -27,6 +33,12 @@ impl Biome {
             Self::Desert => "Desert",
             Self::SnowyTaiga => "Snowy Taiga",
             Self::Mountains => "Mountains",
+            Self::Savanna => "Savanna",
+            Self::Badlands => "Badlands",
+            Self::Jungle => "Jungle",
+            Self::CherryGrove => "Cherry Grove",
+            Self::Swamp => "Swamp",
+            Self::IceSpikes => "Ice Spikes",
         }
     }
 }
@@ -65,13 +77,42 @@ impl Block {
     pub const BUSH: Self = Self(26);
     pub const PEBBLES: Self = Self(27);
     pub const SMALL_ROCK: Self = Self(28);
+    // Extended biome blocks & flora
+    pub const RED_SAND: Self = Self(29);
+    pub const TERRACOTTA: Self = Self(30);
+    pub const RED_TERRACOTTA: Self = Self(31);
+    pub const ORANGE_TERRACOTTA: Self = Self(32);
+    pub const ACACIA_LOG: Self = Self(33);
+    pub const ACACIA_LEAVES: Self = Self(34);
+    pub const JUNGLE_LOG: Self = Self(35);
+    pub const JUNGLE_LEAVES: Self = Self(36);
+    pub const CHERRY_LOG: Self = Self(37);
+    pub const CHERRY_LEAVES: Self = Self(38);
+    pub const DARK_OAK_LOG: Self = Self(39);
+    pub const DARK_OAK_LEAVES: Self = Self(40);
+    pub const MUD: Self = Self(41);
+    pub const CLAY: Self = Self(42);
+    pub const PACKED_ICE: Self = Self(43);
+    pub const BLUE_ICE: Self = Self(44);
+    pub const PODZOL: Self = Self(45);
+    pub const MOSS_BLOCK: Self = Self(46);
+    pub const FERN: Self = Self(47);
+    pub const PINK_TULIP: Self = Self(48);
+    pub const BLUE_ORCHID: Self = Self(49);
+    pub const DEAD_BUSH: Self = Self(50);
 
     pub fn solid(self) -> bool {
-        !matches!(self.0, 0 | 4 | 21 | 23 | 24 | 25 | 26 | 27 | 28)
+        !matches!(
+            self.0,
+            0 | 4 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
+        )
     }
 
     pub fn is_opaque(self) -> bool {
-        !matches!(self.0, 0 | 4 | 10 | 15 | 21 | 23 | 24 | 25 | 26 | 27 | 28)
+        !matches!(
+            self.0,
+            0 | 4 | 10 | 15 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
+        )
     }
 
     pub fn is_translucent(self) -> bool {
@@ -83,27 +124,51 @@ impl Block {
     }
 
     pub fn is_decoration(self) -> bool {
-        matches!(self.0, 23 | 24 | 25 | 26 | 27 | 28)
+        matches!(self.0, 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50)
     }
 
     pub fn hardness(self) -> f32 {
         match self {
-            Self::LEAVES | Self::SPRUCE_LEAVES | Self::BIRCH_LEAVES | Self::SNOW | Self::TORCH => {
-                0.25
-            }
+            Self::LEAVES
+            | Self::SPRUCE_LEAVES
+            | Self::BIRCH_LEAVES
+            | Self::ACACIA_LEAVES
+            | Self::JUNGLE_LEAVES
+            | Self::CHERRY_LEAVES
+            | Self::DARK_OAK_LEAVES
+            | Self::SNOW
+            | Self::TORCH => 0.25,
             Self::TALL_GRASS
             | Self::FLOWER_RED
             | Self::FLOWER_YELLOW
             | Self::BUSH
             | Self::PEBBLES
-            | Self::SMALL_ROCK => 0.0,
-            Self::GRASS | Self::DIRT | Self::SAND | Self::CACTUS => 0.45,
-            Self::ICE => 0.5,
+            | Self::SMALL_ROCK
+            | Self::FERN
+            | Self::PINK_TULIP
+            | Self::BLUE_ORCHID
+            | Self::DEAD_BUSH => 0.0,
+            Self::MOSS_BLOCK => 0.35,
+            Self::GRASS
+            | Self::DIRT
+            | Self::SAND
+            | Self::RED_SAND
+            | Self::MUD
+            | Self::PODZOL
+            | Self::CACTUS => 0.45,
+            Self::ICE | Self::CLAY => 0.55,
+            Self::PACKED_ICE => 0.65,
+            Self::BLUE_ICE => 0.85,
             Self::LOG
             | Self::SPRUCE_LOG
             | Self::BIRCH_LOG
+            | Self::ACACIA_LOG
+            | Self::JUNGLE_LOG
+            | Self::CHERRY_LOG
+            | Self::DARK_OAK_LOG
             | Self::OAK_PLANKS
             | Self::CRAFTING_TABLE => 0.85,
+            Self::TERRACOTTA | Self::RED_TERRACOTTA | Self::ORANGE_TERRACOTTA => 1.25,
             Self::SANDSTONE | Self::COBBLESTONE | Self::STONE => 1.4,
             Self::COAL_ORE => 1.6,
             Self::IRON_ORE => 2.0,
@@ -121,6 +186,11 @@ impl Block {
                 | Self::COAL_ORE
                 | Self::IRON_ORE
                 | Self::DIAMOND_ORE
+                | Self::TERRACOTTA
+                | Self::RED_TERRACOTTA
+                | Self::ORANGE_TERRACOTTA
+                | Self::PACKED_ICE
+                | Self::BLUE_ICE
         )
     }
 
@@ -130,31 +200,62 @@ impl Block {
             Self::LOG
                 | Self::SPRUCE_LOG
                 | Self::BIRCH_LOG
+                | Self::ACACIA_LOG
+                | Self::JUNGLE_LOG
+                | Self::CHERRY_LOG
+                | Self::DARK_OAK_LOG
                 | Self::OAK_PLANKS
                 | Self::CRAFTING_TABLE
         )
     }
 
     pub fn is_dirt_like(self) -> bool {
-        matches!(self, Self::GRASS | Self::DIRT | Self::SAND | Self::SNOW)
+        matches!(
+            self,
+            Self::GRASS
+                | Self::DIRT
+                | Self::SAND
+                | Self::RED_SAND
+                | Self::SNOW
+                | Self::MUD
+                | Self::CLAY
+                | Self::PODZOL
+                | Self::MOSS_BLOCK
+        )
     }
 
     pub fn drop_item(self) -> Option<&'static str> {
         match self {
-            Self::GRASS => Some("dirt"),
-            Self::DIRT => Some("dirt"),
+            Self::GRASS | Self::DIRT | Self::PODZOL => Some("dirt"),
             Self::STONE => Some("cobblestone"),
             Self::COBBLESTONE => Some("cobblestone"),
             Self::LOG => Some("oak_log"),
             Self::SPRUCE_LOG => Some("spruce_log"),
             Self::BIRCH_LOG => Some("birch_log"),
-            Self::LEAVES => None,
-            Self::SPRUCE_LEAVES => None,
-            Self::BIRCH_LEAVES => None,
+            Self::ACACIA_LOG => Some("acacia_log"),
+            Self::JUNGLE_LOG => Some("jungle_log"),
+            Self::CHERRY_LOG => Some("cherry_log"),
+            Self::DARK_OAK_LOG => Some("dark_oak_log"),
+            Self::LEAVES
+            | Self::SPRUCE_LEAVES
+            | Self::BIRCH_LEAVES
+            | Self::ACACIA_LEAVES
+            | Self::JUNGLE_LEAVES
+            | Self::CHERRY_LEAVES
+            | Self::DARK_OAK_LEAVES => None,
             Self::SAND => Some("sand"),
+            Self::RED_SAND => Some("red_sand"),
             Self::SANDSTONE => Some("sandstone"),
+            Self::TERRACOTTA => Some("terracotta"),
+            Self::RED_TERRACOTTA => Some("red_terracotta"),
+            Self::ORANGE_TERRACOTTA => Some("orange_terracotta"),
             Self::SNOW => Some("snow"),
             Self::ICE => Some("ice"),
+            Self::PACKED_ICE => Some("packed_ice"),
+            Self::BLUE_ICE => Some("blue_ice"),
+            Self::MUD => Some("mud"),
+            Self::CLAY => Some("clay"),
+            Self::MOSS_BLOCK => Some("moss_block"),
             Self::CACTUS => Some("cactus"),
             Self::COAL_ORE => Some("coal"),
             Self::IRON_ORE => Some("raw_iron"),
@@ -162,6 +263,10 @@ impl Block {
             Self::OAK_PLANKS => Some("oak_planks"),
             Self::CRAFTING_TABLE => Some("crafting_table"),
             Self::TORCH => Some("torch"),
+            Self::FLOWER_RED => Some("flower_red"),
+            Self::FLOWER_YELLOW => Some("flower_yellow"),
+            Self::PINK_TULIP => Some("pink_tulip"),
+            Self::BLUE_ORCHID => Some("blue_orchid"),
             _ => None,
         }
     }
@@ -169,19 +274,37 @@ impl Block {
     pub fn from_item_id(id: &str) -> Option<Self> {
         match id {
             "grass_block" => Some(Self::GRASS),
-            "dirt" => Some("dirt").map(|_| Self::DIRT),
+            "dirt" => Some(Self::DIRT),
             "stone" => Some(Self::STONE),
             "cobblestone" => Some(Self::COBBLESTONE),
             "oak_log" => Some(Self::LOG),
             "spruce_log" => Some(Self::SPRUCE_LOG),
             "birch_log" => Some(Self::BIRCH_LOG),
+            "acacia_log" => Some(Self::ACACIA_LOG),
+            "jungle_log" => Some(Self::JUNGLE_LOG),
+            "cherry_log" => Some(Self::CHERRY_LOG),
+            "dark_oak_log" => Some(Self::DARK_OAK_LOG),
             "oak_leaves" => Some(Self::LEAVES),
             "spruce_leaves" => Some(Self::SPRUCE_LEAVES),
             "birch_leaves" => Some(Self::BIRCH_LEAVES),
+            "acacia_leaves" => Some(Self::ACACIA_LEAVES),
+            "jungle_leaves" => Some(Self::JUNGLE_LEAVES),
+            "cherry_leaves" => Some(Self::CHERRY_LEAVES),
+            "dark_oak_leaves" => Some(Self::DARK_OAK_LEAVES),
             "sand" => Some(Self::SAND),
+            "red_sand" => Some(Self::RED_SAND),
             "sandstone" => Some(Self::SANDSTONE),
+            "terracotta" => Some(Self::TERRACOTTA),
+            "red_terracotta" => Some(Self::RED_TERRACOTTA),
+            "orange_terracotta" => Some(Self::ORANGE_TERRACOTTA),
             "snow" => Some(Self::SNOW),
             "ice" => Some(Self::ICE),
+            "packed_ice" => Some(Self::PACKED_ICE),
+            "blue_ice" => Some(Self::BLUE_ICE),
+            "mud" => Some(Self::MUD),
+            "clay" => Some(Self::CLAY),
+            "podzol" => Some(Self::PODZOL),
+            "moss_block" => Some(Self::MOSS_BLOCK),
             "cactus" => Some(Self::CACTUS),
             "coal_ore" => Some(Self::COAL_ORE),
             "iron_ore" => Some(Self::IRON_ORE),
@@ -193,6 +316,10 @@ impl Block {
             "flower_red" => Some(Self::FLOWER_RED),
             "flower_yellow" => Some(Self::FLOWER_YELLOW),
             "bush" => Some(Self::BUSH),
+            "fern" => Some(Self::FERN),
+            "pink_tulip" => Some(Self::PINK_TULIP),
+            "blue_orchid" => Some(Self::BLUE_ORCHID),
+            "dead_bush" => Some(Self::DEAD_BUSH),
             _ => None,
         }
     }
@@ -230,6 +357,13 @@ impl ChunkData {
         self.blocks[Self::idx(x as usize, y as usize, z as usize)]
     }
 
+    pub fn get_sky(&self, x: i32, y: i32, z: i32) -> u8 {
+        if x < 0 || y < 0 || z < 0 || x >= W as i32 || y >= H as i32 || z >= D as i32 {
+            return 15;
+        }
+        self.sky[Self::idx(x as usize, y as usize, z as usize)]
+    }
+
     pub fn set(&mut self, x: usize, y: usize, z: usize, block: Block) {
         self.blocks[Self::idx(x, y, z)] = block;
     }
@@ -253,24 +387,95 @@ impl VoxelWorld {
         }
     }
 
-    pub fn biome_at(&self, world_x: i32, world_z: i32) -> Biome {
+    fn climate_at(&self, world_x: i32, world_z: i32) -> (Biome, f32, f32, f32, f32) {
         let temp = value_noise(world_x, world_z, 210.0, self.seed ^ 0x1111_2222);
         let moist = value_noise(world_x, world_z, 190.0, self.seed ^ 0x3333_4444);
         let ridge = value_noise(world_x, world_z, 145.0, self.seed ^ 0x5555_6666);
+        let weird = value_noise(world_x, world_z, 165.0, self.seed ^ 0x7777_8888);
 
-        if ridge > 0.72 {
+        let biome = if ridge > 0.72 {
             Biome::Mountains
-        } else if temp > 0.62 && moist < 0.46 {
-            Biome::Desert
-        } else if temp < 0.34 {
+        } else if temp < 0.28 {
+            if weird > 0.52 || ridge > 0.56 {
+                Biome::IceSpikes
+            } else {
+                Biome::SnowyTaiga
+            }
+        } else if temp < 0.36 {
             Biome::SnowyTaiga
-        } else if moist > 0.62 {
+        } else if temp > 0.62 {
+            if moist < 0.38 {
+                if weird > 0.50 {
+                    Biome::Badlands
+                } else {
+                    Biome::Desert
+                }
+            } else if moist < 0.54 {
+                Biome::Savanna
+            } else {
+                Biome::Jungle
+            }
+        } else if moist > 0.64 && ridge < 0.48 {
+            Biome::Swamp
+        } else if moist > 0.58 {
             Biome::Forest
-        } else if moist > 0.48 {
-            Biome::BirchForest
+        } else if moist > 0.44 {
+            if weird > 0.50 {
+                Biome::CherryGrove
+            } else {
+                Biome::BirchForest
+            }
         } else {
             Biome::Plains
-        }
+        };
+        (biome, temp, moist, ridge, weird)
+    }
+
+    pub fn biome_at(&self, world_x: i32, world_z: i32) -> Biome {
+        self.climate_at(world_x, world_z).0
+    }
+
+    pub fn is_chunk_loaded(&self, world_x: i32, world_z: i32) -> bool {
+        let cx = world_x.div_euclid(W as i32);
+        let cz = world_z.div_euclid(D as i32);
+        self.loaded.contains_key(&(cx, cz))
+    }
+
+    pub fn terrain_height_at(&self, world_x: i32, world_z: i32) -> usize {
+        let (_, temp, moist, ridge, weird) = self.climate_at(world_x, world_z);
+        let base_fbm = fbm(world_x, world_z, self.seed);
+
+        let t_birch = smooth_range(0.42, 0.54, moist);
+        let t_forest = smooth_range(0.58, 0.68, moist);
+        let mut base_moist = lerp(lerp(62.0, 63.5, t_birch), 64.0, t_forest);
+        let mut amp_moist = lerp(lerp(7.0, 10.5, t_birch), 13.0, t_forest);
+
+        // Swamp gently dips toward sea level with flatter terrain
+        let w_swamp = smooth_range(0.58, 0.70, moist)
+            * (1.0 - smooth_range(0.36, 0.52, ridge))
+            * (1.0 - smooth_range(0.60, 0.70, temp));
+        base_moist = lerp(base_moist, 59.5, w_swamp * 0.7);
+        amp_moist = lerp(amp_moist, 4.5, w_swamp * 0.7);
+
+        let w_warm = smooth_range(0.56, 0.68, temp);
+        let w_arid = w_warm * (1.0 - smooth_range(0.34, 0.46, moist));
+        let w_badlands = w_arid * smooth_range(0.46, 0.58, weird);
+        let mut base_warm = lerp(base_moist, 63.0, w_arid);
+        let mut amp_warm = lerp(amp_moist, 8.0, w_arid);
+        base_warm = lerp(base_warm, 70.0, w_badlands);
+        amp_warm = lerp(amp_warm, 11.0, w_badlands);
+
+        let w_snow = 1.0 - smooth_range(0.28, 0.40, temp);
+        let base_land = lerp(base_warm, 65.0, w_snow);
+        let amp_land = lerp(amp_warm, 12.0, w_snow);
+
+        let w_mtn = smooth_range(0.60, 0.76, ridge);
+        let base_h = lerp(base_land, 66.0, w_mtn);
+        let amp = lerp(amp_land, 14.0, w_mtn);
+        let peak = smooth_range(0.64, 0.98, ridge);
+
+        let height_f = base_h + base_fbm * amp + peak * 26.0;
+        (height_f as usize).clamp(4, H - 10)
     }
 
     pub fn block_at_world(&self, x: i32, y: i32, z: i32) -> Block {
@@ -287,7 +492,24 @@ impl VoxelWorld {
         self.loaded
             .get(&(cx, cz))
             .map(|chunk| chunk.get(local_x, y, local_z))
-            .unwrap_or(Block::STONE)
+            .unwrap_or(Block::AIR)
+    }
+
+    pub fn sky_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y < 0 {
+            return 0;
+        }
+        if y >= H as i32 {
+            return 15;
+        }
+        let cx = x.div_euclid(W as i32);
+        let cz = z.div_euclid(D as i32);
+        let local_x = x.rem_euclid(W as i32);
+        let local_z = z.rem_euclid(D as i32);
+        self.loaded
+            .get(&(cx, cz))
+            .map(|chunk| chunk.get_sky(local_x, y, local_z))
+            .unwrap_or(15)
     }
 
     pub fn set_block_world(&mut self, x: i32, y: i32, z: i32, block: Block) -> bool {
@@ -315,29 +537,55 @@ impl VoxelWorld {
                 let world_x = cx * W as i32 + x as i32;
                 let world_z = cz * D as i32 + z as i32;
                 let biome = self.biome_at(world_x, world_z);
-
-                let base_fbm = fbm(world_x, world_z, self.seed);
-                let ridge = value_noise(world_x, world_z, 145.0, self.seed ^ 0x5555_6666);
-                let height_f = match biome {
-                    Biome::Plains => 62.0 + base_fbm * 7.0,
-                    Biome::Forest | Biome::BirchForest => 64.0 + base_fbm * 13.0,
-                    Biome::Desert => 63.0 + base_fbm * 8.0,
-                    Biome::SnowyTaiga => 65.0 + base_fbm * 12.0,
-                    Biome::Mountains => {
-                        let peak = ((ridge - 0.72) / 0.28).clamp(0.0, 1.0);
-                        66.0 + base_fbm * 14.0 + peak * 24.0
-                    }
-                };
-                let height = (height_f as usize).clamp(4, H - 10);
+                let height = self.terrain_height_at(world_x, world_z);
                 let surface_y = height.min(H - 1);
+                let patch_hash = hash(world_x as i64, 7, world_z as i64, self.seed ^ 0xA1B2);
 
                 for y in 0..=surface_y {
                     let block = if y == surface_y {
                         match biome {
                             Biome::Desert => Block::SAND,
+                            Biome::Badlands => {
+                                if surface_y >= 69 {
+                                    badlands_strata_block(y, patch_hash)
+                                } else {
+                                    Block::RED_SAND
+                                }
+                            }
                             Biome::SnowyTaiga => Block::SNOW,
-                            Biome::Mountains if surface_y >= 82 => Block::SNOW,
-                            Biome::Mountains if surface_y >= 73 => Block::STONE,
+                            Biome::IceSpikes => {
+                                if patch_hash % 7 == 0 {
+                                    Block::PACKED_ICE
+                                } else {
+                                    Block::SNOW
+                                }
+                            }
+                            Biome::Mountains if surface_y >= 84 => Block::SNOW,
+                            Biome::Mountains if surface_y >= 76 => Block::STONE,
+                            Biome::Swamp => {
+                                if surface_y <= SEA_LEVEL {
+                                    if patch_hash % 4 == 0 {
+                                        Block::CLAY
+                                    } else {
+                                        Block::MUD
+                                    }
+                                } else if patch_hash % 3 == 0 {
+                                    Block::MUD
+                                } else {
+                                    Block::GRASS
+                                }
+                            }
+                            Biome::Jungle => {
+                                if surface_y <= SEA_LEVEL + 1 {
+                                    Block::SAND
+                                } else if patch_hash % 11 == 0 {
+                                    Block::MOSS_BLOCK
+                                } else if patch_hash % 9 == 0 {
+                                    Block::PODZOL
+                                } else {
+                                    Block::GRASS
+                                }
+                            }
                             _ if surface_y <= SEA_LEVEL + 1 => Block::SAND,
                             _ => Block::GRASS,
                         }
@@ -350,7 +598,22 @@ impl VoxelWorld {
                                     Block::SANDSTONE
                                 }
                             }
-                            Biome::Mountains if surface_y >= 73 => Block::STONE,
+                            Biome::Badlands => {
+                                if y + 1 >= surface_y && surface_y < 69 {
+                                    Block::RED_SAND
+                                } else {
+                                    badlands_strata_block(y, patch_hash)
+                                }
+                            }
+                            Biome::Swamp if surface_y <= SEA_LEVEL + 1 => {
+                                if patch_hash % 3 == 0 {
+                                    Block::CLAY
+                                } else {
+                                    Block::MUD
+                                }
+                            }
+                            Biome::IceSpikes if y + 2 >= surface_y => Block::PACKED_ICE,
+                            Biome::Mountains if surface_y >= 76 => Block::STONE,
                             _ if surface_y <= SEA_LEVEL + 1 => Block::SAND,
                             _ => Block::DIRT,
                         }
@@ -372,7 +635,9 @@ impl VoxelWorld {
 
                 for y in (height + 1)..=SEA_LEVEL {
                     if y < H {
-                        let water_block = if biome == Biome::SnowyTaiga && y == SEA_LEVEL {
+                        let water_block = if matches!(biome, Biome::SnowyTaiga | Biome::IceSpikes)
+                            && y == SEA_LEVEL
+                        {
                             Block::ICE
                         } else {
                             Block::WATER
@@ -388,18 +653,20 @@ impl VoxelWorld {
                     }
                 }
 
-                // Surface features: trees and cacti
+                // Surface features: biome trees, cacti, and ice spikes
                 let feat_hash = hash(world_x as i64, 0, world_z as i64, self.seed);
                 if height > SEA_LEVEL
-                    && height + 8 < H
+                    && height + 10 < H
                     && x >= 3
                     && x < W - 3
                     && z >= 3
                     && z < D - 3
+                    && chunk.get(x as i32, height as i32 + 1, z as i32) == Block::AIR
                 {
                     match biome {
-                        Biome::Desert => {
-                            if feat_hash % 19 == 0 {
+                        Biome::Desert | Biome::Badlands => {
+                            let cactus_mod = if biome == Biome::Desert { 19 } else { 43 };
+                            if feat_hash % cactus_mod == 0 {
                                 let has_adjacent_cactus = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
                                     .into_iter()
                                     .any(|(dx, dz)| {
@@ -419,12 +686,17 @@ impl VoxelWorld {
                             }
                         }
                         Biome::SnowyTaiga => {
-                            if feat_hash % 53 == 0 {
+                            if feat_hash % 53 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_spruce_tree(&mut chunk, x, height, z);
                             }
                         }
+                        Biome::IceSpikes => {
+                            if feat_hash % 61 == 0 && !has_nearby_tree(&chunk, x, height, z) {
+                                place_ice_spike(&mut chunk, x, height, z, feat_hash);
+                            }
+                        }
                         Biome::Forest => {
-                            if feat_hash % 47 == 0 {
+                            if feat_hash % 47 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_leaf_tree(
                                     &mut chunk,
                                     x,
@@ -436,7 +708,7 @@ impl VoxelWorld {
                             }
                         }
                         Biome::BirchForest => {
-                            if feat_hash % 53 == 0 {
+                            if feat_hash % 53 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_leaf_tree(
                                     &mut chunk,
                                     x,
@@ -447,8 +719,28 @@ impl VoxelWorld {
                                 );
                             }
                         }
+                        Biome::CherryGrove => {
+                            if feat_hash % 59 == 0 && !has_nearby_tree(&chunk, x, height, z) {
+                                place_cherry_tree(&mut chunk, x, height, z);
+                            }
+                        }
+                        Biome::Savanna => {
+                            if feat_hash % 83 == 0 && !has_nearby_tree(&chunk, x, height, z) {
+                                place_acacia_tree(&mut chunk, x, height, z, feat_hash);
+                            }
+                        }
+                        Biome::Jungle => {
+                            if feat_hash % 37 == 0 && !has_nearby_tree(&chunk, x, height, z) {
+                                place_jungle_tree(&mut chunk, x, height, z, feat_hash);
+                            }
+                        }
+                        Biome::Swamp => {
+                            if feat_hash % 67 == 0 && !has_nearby_tree(&chunk, x, height, z) {
+                                place_dark_oak_tree(&mut chunk, x, height, z);
+                            }
+                        }
                         Biome::Plains => {
-                            if feat_hash % 193 == 0 {
+                            if feat_hash % 193 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_leaf_tree(
                                     &mut chunk,
                                     x,
@@ -460,7 +752,10 @@ impl VoxelWorld {
                             }
                         }
                         Biome::Mountains => {
-                            if height < 74 && feat_hash % 127 == 0 {
+                            if height < 76
+                                && feat_hash % 127 == 0
+                                && !has_nearby_tree(&chunk, x, height, z)
+                            {
                                 place_spruce_tree(&mut chunk, x, height, z);
                             }
                         }
@@ -478,9 +773,59 @@ impl VoxelWorld {
             }
         }
 
-        chunk.sky.fill(0);
-        chunk.block_light.fill(0);
+        crate::lighting::compute_chunk_light(&mut chunk);
         chunk
+    }
+}
+
+fn badlands_strata_block(y: usize, patch_hash: u64) -> Block {
+    let shift = ((patch_hash >> 4) % 3) as usize;
+    match (y + shift) % 6 {
+        0 | 1 => Block::TERRACOTTA,
+        2 | 3 => Block::ORANGE_TERRACOTTA,
+        4 => Block::RED_TERRACOTTA,
+        _ => Block::TERRACOTTA,
+    }
+}
+
+fn has_nearby_tree(chunk: &ChunkData, x: usize, height: usize, z: usize) -> bool {
+    let y0 = height.saturating_sub(2) as i32;
+    let y1 = (height + 5).min(H - 1) as i32;
+    for dx in -2i32..=2 {
+        for dz in -2i32..=2 {
+            for y in y0..=y1 {
+                let b = chunk.get(x as i32 + dx, y, z as i32 + dz);
+                if matches!(
+                    b,
+                    Block::LOG
+                        | Block::SPRUCE_LOG
+                        | Block::BIRCH_LOG
+                        | Block::ACACIA_LOG
+                        | Block::JUNGLE_LOG
+                        | Block::CHERRY_LOG
+                        | Block::DARK_OAK_LOG
+                        | Block::PACKED_ICE
+                        | Block::BLUE_ICE
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn set_air_only(chunk: &mut ChunkData, x: i32, y: usize, z: i32, block: Block) {
+    if (0..W as i32).contains(&x) && (0..D as i32).contains(&z) && y < H {
+        if chunk.get(x, y as i32, z) == Block::AIR {
+            chunk.set(x as usize, y, z as usize, block);
+        }
+    }
+}
+
+fn set_solid(chunk: &mut ChunkData, x: i32, y: usize, z: i32, block: Block) {
+    if (0..W as i32).contains(&x) && (0..D as i32).contains(&z) && y < H {
+        chunk.set(x as usize, y, z as usize, block);
     }
 }
 
@@ -496,24 +841,20 @@ fn place_leaf_tree(
         chunk.set(x, y, z, log);
     }
     for dy in 3usize..=6 {
-        for dx in -2i32..=2 {
-            for dz in -2i32..=2 {
-                if dx.abs() + dz.abs() + dy as i32 >= 9 {
+        let radius: i32 = if dy <= 4 { 2 } else { 1 };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let corner = dx.abs() == radius && dz.abs() == radius;
+                if dy == 3 && corner {
                     continue;
                 }
-                let leaf_x = x as i32 + dx;
-                let leaf_z = z as i32 + dz;
-                let leaf_y = height + dy;
-                if leaf_x >= 0
-                    && leaf_x < W as i32
-                    && leaf_z >= 0
-                    && leaf_z < D as i32
-                    && leaf_y < H
-                {
-                    if chunk.get(leaf_x, leaf_y as i32, leaf_z) == Block::AIR {
-                        chunk.set(leaf_x as usize, leaf_y, leaf_z as usize, leaves);
-                    }
+                if dy == 4 && corner && (dx + dz + x as i32 + z as i32) % 2 == 0 {
+                    continue;
                 }
+                if dy == 6 && dx.abs() + dz.abs() > 1 {
+                    continue;
+                }
+                set_air_only(chunk, x as i32 + dx, height + dy, z as i32 + dz, leaves);
             }
         }
     }
@@ -534,24 +875,129 @@ fn place_spruce_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
                 if dx.abs() + dz.abs() > radius + 1 {
                     continue;
                 }
-                let leaf_x = x as i32 + dx;
-                let leaf_z = z as i32 + dz;
-                let leaf_y = height + dy;
-                if leaf_x >= 0
-                    && leaf_x < W as i32
-                    && leaf_z >= 0
-                    && leaf_z < D as i32
-                    && leaf_y < H
-                {
-                    if chunk.get(leaf_x, leaf_y as i32, leaf_z) == Block::AIR {
-                        chunk.set(
-                            leaf_x as usize,
-                            leaf_y,
-                            leaf_z as usize,
-                            Block::SPRUCE_LEAVES,
-                        );
-                    }
+                set_air_only(
+                    chunk,
+                    x as i32 + dx,
+                    height + dy,
+                    z as i32 + dz,
+                    Block::SPRUCE_LEAVES,
+                );
+            }
+        }
+    }
+}
+
+fn place_acacia_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
+    let lean_x: i32 = if (seed_hash >> 3) % 2 == 0 { 1 } else { -1 };
+    let lean_z: i32 = if (seed_hash >> 5) % 2 == 0 { 0 } else { 1 };
+    for dy in 1..=3 {
+        set_solid(chunk, x as i32, height + dy, z as i32, Block::ACACIA_LOG);
+    }
+    let top_x = (x as i32 + lean_x).clamp(2, W as i32 - 3);
+    let top_z = (z as i32 + lean_z).clamp(2, D as i32 - 3);
+    for dy in 4..=5 {
+        set_solid(chunk, top_x, height + dy, top_z, Block::ACACIA_LOG);
+    }
+    // Flat savanna umbrella canopy
+    for dx in -2i32..=2 {
+        for dz in -2i32..=2 {
+            if dx.abs() == 2 && dz.abs() == 2 {
+                continue;
+            }
+            set_air_only(chunk, top_x + dx, height + 5, top_z + dz, Block::ACACIA_LEAVES);
+            if dx.abs() <= 1 && dz.abs() <= 1 {
+                set_air_only(chunk, top_x + dx, height + 6, top_z + dz, Block::ACACIA_LEAVES);
+            }
+        }
+    }
+}
+
+fn place_jungle_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
+    let trunk_h = 6 + (seed_hash % 3) as usize;
+    for dy in 1..=trunk_h {
+        set_solid(chunk, x as i32, height + dy, z as i32, Block::JUNGLE_LOG);
+    }
+    let crown_base = trunk_h - 1;
+    for dy in crown_base..=(trunk_h + 2) {
+        let radius = if dy <= trunk_h { 2i32 } else { 1i32 };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                if dx.abs() == 2 && dz.abs() == 2 {
+                    continue;
                 }
+                set_air_only(
+                    chunk,
+                    x as i32 + dx,
+                    height + dy,
+                    z as i32 + dz,
+                    Block::JUNGLE_LEAVES,
+                );
+            }
+        }
+    }
+}
+
+fn place_cherry_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
+    for dy in 1..=5 {
+        set_solid(chunk, x as i32, height + dy, z as i32, Block::CHERRY_LOG);
+    }
+    for dy in 3usize..=6 {
+        let radius = if dy <= 5 { 2i32 } else { 1i32 };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                if dx.abs() == 2 && dz.abs() == 2 && dy != 4 {
+                    continue;
+                }
+                set_air_only(
+                    chunk,
+                    x as i32 + dx,
+                    height + dy,
+                    z as i32 + dz,
+                    Block::CHERRY_LEAVES,
+                );
+            }
+        }
+    }
+}
+
+fn place_dark_oak_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
+    for dy in 1..=4 {
+        set_solid(chunk, x as i32, height + dy, z as i32, Block::DARK_OAK_LOG);
+    }
+    for dy in 3usize..=5 {
+        let radius = if dy <= 4 { 2i32 } else { 1i32 };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                set_air_only(
+                    chunk,
+                    x as i32 + dx,
+                    height + dy,
+                    z as i32 + dz,
+                    Block::DARK_OAK_LEAVES,
+                );
+            }
+        }
+    }
+}
+
+fn place_ice_spike(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
+    let spike_h = 5 + (seed_hash % 5) as usize;
+    for dy in 1..=spike_h {
+        let ice = if dy + 2 >= spike_h {
+            Block::BLUE_ICE
+        } else {
+            Block::PACKED_ICE
+        };
+        set_solid(chunk, x as i32, height + dy, z as i32, ice);
+        if dy <= spike_h / 2 {
+            for &(dx, dz) in &[(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                set_solid(
+                    chunk,
+                    x as i32 + dx,
+                    height + dy,
+                    z as i32 + dz,
+                    Block::PACKED_ICE,
+                );
             }
         }
     }
@@ -568,9 +1014,12 @@ fn place_decoration(
     deco_hash: u64,
 ) {
     let surface = chunk.get(x as i32, height as i32, z as i32);
-    let is_grassy = matches!(surface, Block::GRASS);
-    let is_sandy = matches!(surface, Block::SAND | Block::SANDSTONE);
-    let is_snowy = matches!(surface, Block::SNOW);
+    let is_grassy = matches!(surface, Block::GRASS | Block::MOSS_BLOCK | Block::PODZOL);
+    let is_sandy = matches!(
+        surface,
+        Block::SAND | Block::SANDSTONE | Block::RED_SAND | Block::TERRACOTTA | Block::RED_TERRACOTTA | Block::ORANGE_TERRACOTTA
+    );
+    let is_snowy = matches!(surface, Block::SNOW | Block::PACKED_ICE);
     let is_stony = surface.is_stone_like();
     let dy = height + 1;
     if dy >= H {
@@ -612,11 +1061,53 @@ fn place_decoration(
                 }
             }
         }
-        Biome::Desert => {
+        Biome::CherryGrove => {
+            if is_grassy {
+                match deco_hash % 150 {
+                    0..=18 => chunk.set(x, dy, z, Block::TALL_GRASS),
+                    19..=34 => chunk.set(x, dy, z, Block::PINK_TULIP),
+                    35..=37 => chunk.set(x, dy, z, Block::BUSH),
+                    _ => {}
+                }
+            }
+        }
+        Biome::Savanna => {
+            if is_grassy {
+                match deco_hash % 160 {
+                    0..=36 => chunk.set(x, dy, z, Block::TALL_GRASS),
+                    37..=40 => chunk.set(x, dy, z, Block::DEAD_BUSH),
+                    41 => chunk.set(x, dy, z, Block::PEBBLES),
+                    _ => {}
+                }
+            }
+        }
+        Biome::Jungle => {
+            if is_grassy {
+                match deco_hash % 140 {
+                    0..=26 => chunk.set(x, dy, z, Block::FERN),
+                    27..=42 => chunk.set(x, dy, z, Block::TALL_GRASS),
+                    43..=50 => chunk.set(x, dy, z, Block::BUSH),
+                    _ => {}
+                }
+            }
+        }
+        Biome::Swamp => {
+            if is_grassy || surface == Block::MUD {
+                match deco_hash % 150 {
+                    0..=14 => chunk.set(x, dy, z, Block::TALL_GRASS),
+                    15..=22 => chunk.set(x, dy, z, Block::BLUE_ORCHID),
+                    23..=27 => chunk.set(x, dy, z, Block::FERN),
+                    28..=30 => chunk.set(x, dy, z, Block::BUSH),
+                    _ => {}
+                }
+            }
+        }
+        Biome::Desert | Biome::Badlands => {
             if is_sandy {
-                match deco_hash % 240 {
-                    0 => chunk.set(x, dy, z, Block::PEBBLES),
-                    1 => chunk.set(x, dy, z, Block::SMALL_ROCK),
+                match deco_hash % 180 {
+                    0..=4 => chunk.set(x, dy, z, Block::DEAD_BUSH),
+                    5 => chunk.set(x, dy, z, Block::PEBBLES),
+                    6 => chunk.set(x, dy, z, Block::SMALL_ROCK),
                     _ => {}
                 }
             }
@@ -625,8 +1116,16 @@ fn place_decoration(
             if is_snowy || is_grassy {
                 match deco_hash % 160 {
                     0..=8 => chunk.set(x, dy, z, Block::BUSH),
-                    9 => chunk.set(x, dy, z, Block::SMALL_ROCK),
+                    9..=12 => chunk.set(x, dy, z, Block::FERN),
+                    13 => chunk.set(x, dy, z, Block::SMALL_ROCK),
                     _ => {}
+                }
+            }
+        }
+        Biome::IceSpikes => {
+            if is_snowy {
+                if deco_hash % 140 == 0 {
+                    chunk.set(x, dy, z, Block::SMALL_ROCK);
                 }
             }
         }
@@ -683,6 +1182,10 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn smooth_range(edge0: f32, edge1: f32, x: f32) -> f32 {
+    smooth(((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0))
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -701,11 +1204,35 @@ mod tests {
                 seen.insert(format!("{:?}", world.biome_at(x, z)));
             }
         }
-        assert!(
-            seen.len() >= 4,
-            "Expected at least 4 biomes, got {:?}",
+        assert_eq!(
+            seen.len(),
+            12,
+            "Expected all 12 biomes, got {:?}",
             seen
         );
+    }
+
+    #[test]
+    fn test_terrain_smooth_across_biomes() {
+        let world = VoxelWorld::new(0xC0FFEE, BTreeMap::new());
+        for z in (-512..=512).step_by(7) {
+            for x in -512..=512 {
+                let h0 = world.terrain_height_at(x, z) as i32;
+                let hx = world.terrain_height_at(x + 1, z) as i32;
+                let hz = world.terrain_height_at(x, z + 1) as i32;
+                assert!(
+                    (h0 - hx).abs() <= 2 && (h0 - hz).abs() <= 2,
+                    "Steep terrain discontinuity near ({x}, {z}): h0={h0}, hx={hx}, hz={hz}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_chunk_sky_light_initialized() {
+        let world = VoxelWorld::new(0xC0FFEE, BTreeMap::new());
+        let chunk = world.generate_chunk(0, 0);
+        assert_eq!(chunk.sky[ChunkData::idx(0, H - 1, 0)], 15);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-pub const ATLAS_COLS: u32 = 6;
+pub const ATLAS_COLS: u32 = 8;
 
 #[derive(Deserialize)]
 struct Meta {
@@ -39,17 +39,70 @@ pub struct ItemIconAssets {
     pub icons: HashMap<String, Handle<Image>>,
 }
 
+#[derive(Resource, Default, Clone)]
+pub struct HudSpriteAssets {
+    pub heart_empty: Handle<Image>,
+    pub heart_full: Handle<Image>,
+    pub heart_half: Handle<Image>,
+    pub food_empty: Handle<Image>,
+    pub food_full: Handle<Image>,
+    pub food_half: Handle<Image>,
+    pub xp_bg: Handle<Image>,
+    pub xp_fill: Handle<Image>,
+}
+
+#[derive(Resource, Default, Clone)]
+pub struct BlockCrackAssets {
+    pub stages: Vec<Handle<Image>>,
+}
+
 #[derive(Resource, Default)]
 pub struct ResourcePack {
     pub root: Option<PathBuf>,
+    pub available_packs: Vec<String>,
+    pub selected_name: Option<String>,
     pub warnings: Vec<String>,
     pub description: String,
 }
 
 impl ResourcePack {
+    pub fn discover_packs(base: &Path) -> Vec<String> {
+        let mut packs = Vec::new();
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                let valid = if path.is_dir() {
+                    path.join("pack.mcmeta").is_file()
+                } else if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+                    Self::zip_read(&path, "pack.mcmeta").is_some()
+                } else {
+                    false
+                };
+                if valid {
+                    packs.push(name);
+                }
+            }
+        }
+        packs.sort();
+        packs
+    }
+
     pub fn load_selected(base: &Path, selected: Option<&str>) -> Self {
-        let mut r = Self::default();
-        let Some(name) = selected else { return r };
+        let mut r = Self {
+            available_packs: Self::discover_packs(base),
+            selected_name: selected.map(ToOwned::to_owned),
+            ..Self::default()
+        };
+        if selected == Some("Built-in") {
+            r.selected_name = Some("Built-in".to_string());
+            return r;
+        }
+        let effective_name = selected
+            .filter(|name| base.join(name).exists())
+            .or_else(|| r.available_packs.first().map(String::as_str));
+        let Some(name) = effective_name else { return r };
+        r.selected_name = Some(name.to_string());
         let path = base.join(name);
         if !path.exists() {
             r.warnings.push(format!(
@@ -192,7 +245,7 @@ impl ResourcePack {
     }
 
     pub fn build_block_atlas(&self) -> BlockAtlas {
-        const PATHS: [&str; 32] = [
+        const PATHS: [&str; 59] = [
             "block/grass_block_top",     // 0
             "block/grass_block_side",    // 1
             "block/dirt",                // 2
@@ -220,16 +273,44 @@ impl ResourcePack {
             "block/torch",               // 24
             "block/diamond_ore",         // 25
             // Decoration blocks (slots 26-31)
-            "block/tall_grass",          // 26
+            "block/short_grass",         // 26
             "block/poppy",               // 27  flower_red
             "block/dandelion",           // 28  flower_yellow
             "block/oak_leaves",          // 29  bush (reuse oak_leaves)
             "block/cobblestone",         // 30  pebbles (reuse cobblestone)
             "block/stone",               // 31  small_rock (reuse stone)
+            // Extended biome blocks & flora (slots 32-58)
+            "block/red_sand",            // 32
+            "block/terracotta",          // 33
+            "block/red_terracotta",      // 34
+            "block/orange_terracotta",   // 35
+            "block/acacia_log",          // 36
+            "block/acacia_log_top",      // 37
+            "block/acacia_leaves",       // 38
+            "block/jungle_log",          // 39
+            "block/jungle_log_top",      // 40
+            "block/jungle_leaves",       // 41
+            "block/cherry_log",          // 42
+            "block/cherry_log_top",      // 43
+            "block/cherry_leaves",       // 44
+            "block/dark_oak_log",        // 45
+            "block/dark_oak_log_top",    // 46
+            "block/dark_oak_leaves",     // 47
+            "block/mud",                 // 48
+            "block/clay",                // 49
+            "block/packed_ice",          // 50
+            "block/blue_ice",            // 51
+            "block/podzol_top",          // 52
+            "block/podzol_side",         // 53
+            "block/moss_block",          // 54
+            "block/fern",                // 55
+            "block/pink_tulip",          // 56
+            "block/blue_orchid",         // 57
+            "block/dead_bush",           // 58
         ];
         let mut decoded = Vec::with_capacity(PATHS.len());
         for path in PATHS {
-            let img = if path == "block/tall_grass" {
+            let img = if path == "block/short_grass" {
                 self.load_square_rgba("block/short_grass")
                     .or_else(|| self.load_square_rgba("block/grass"))
                     .or_else(|| self.load_square_rgba("block/tall_grass"))
@@ -248,7 +329,7 @@ impl ResourcePack {
         let overlay = self.load_square_rgba("block/grass_block_side_overlay").map(|image| {
             image::imageops::resize(&image, cell, cell, image::imageops::FilterType::Nearest)
         });
-        // Keep atlas square (ATLAS_COLS x ATLAS_COLS) so UV tile_span = 1.0 / 6.0 matches everywhere.
+        // Keep atlas square (ATLAS_COLS x ATLAS_COLS) so UV tile_span = 1.0 / ATLAS_COLS matches everywhere.
         let atlas_rows = ATLAS_COLS;
         let mut atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
         let mut normal_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
@@ -287,6 +368,29 @@ impl ResourcePack {
                 29 => {
                     // bush (oak_leaves) — darker green tint, KEEP alpha cutout intact
                     tint_rgb(&mut tile, [0.38, 0.72, 0.22]);
+                }
+                38 => {
+                    // acacia leaves — warm savanna olive-green tint
+                    tint_rgb(&mut tile, [0.56, 0.74, 0.24]);
+                    fill_leaf_alpha(&mut tile, [30, 44, 16, 255]);
+                }
+                41 => {
+                    // jungle leaves — vibrant tropical green tint
+                    tint_rgb(&mut tile, [0.32, 0.82, 0.20]);
+                    fill_leaf_alpha(&mut tile, [16, 48, 12, 255]);
+                }
+                44 => {
+                    // cherry leaves — already pink in resource packs, just fill transparent gaps
+                    fill_leaf_alpha(&mut tile, [172, 108, 134, 255]);
+                }
+                47 => {
+                    // dark oak leaves — deep forest green tint
+                    tint_rgb(&mut tile, [0.34, 0.62, 0.22]);
+                    fill_leaf_alpha(&mut tile, [18, 34, 14, 255]);
+                }
+                55 => {
+                    // fern — green tint, keep alpha cutout
+                    tint_rgb(&mut tile, [0.46, 0.82, 0.28]);
                 }
                 _ => {}
             }
@@ -391,6 +495,34 @@ impl ResourcePack {
             ("oak_planks", "block/oak_planks", None),
             ("crafting_table", "block/crafting_table_top", None),
             ("torch", "block/torch", None),
+            ("tall_grass", "block/short_grass", Some([0.58, 0.88, 0.34])),
+            ("flower_red", "block/poppy", None),
+            ("flower_yellow", "block/dandelion", None),
+            ("bush", "block/oak_leaves", Some([0.38, 0.72, 0.22])),
+            ("pebbles", "block/cobblestone", None),
+            ("small_rock", "block/stone", None),
+            ("red_sand", "block/red_sand", None),
+            ("terracotta", "block/terracotta", None),
+            ("red_terracotta", "block/red_terracotta", None),
+            ("orange_terracotta", "block/orange_terracotta", None),
+            ("acacia_log", "block/acacia_log", None),
+            ("acacia_leaves", "block/acacia_leaves", Some([0.56, 0.74, 0.24])),
+            ("jungle_log", "block/jungle_log", None),
+            ("jungle_leaves", "block/jungle_leaves", Some([0.32, 0.82, 0.20])),
+            ("cherry_log", "block/cherry_log", None),
+            ("cherry_leaves", "block/cherry_leaves", None),
+            ("dark_oak_log", "block/dark_oak_log", None),
+            ("dark_oak_leaves", "block/dark_oak_leaves", Some([0.34, 0.62, 0.22])),
+            ("mud", "block/mud", None),
+            ("clay", "block/clay", None),
+            ("packed_ice", "block/packed_ice", None),
+            ("blue_ice", "block/blue_ice", None),
+            ("podzol", "block/podzol_side", None),
+            ("moss_block", "block/moss_block", None),
+            ("fern", "block/fern", Some([0.46, 0.82, 0.28])),
+            ("pink_tulip", "block/pink_tulip", None),
+            ("blue_orchid", "block/blue_orchid", None),
+            ("dead_bush", "block/dead_bush", None),
             ("stick", "item/stick", None),
             ("coal", "item/coal", None),
             ("raw_iron", "item/raw_iron", None),
@@ -449,6 +581,58 @@ impl ResourcePack {
             icons.insert(id.to_string(), images.add(bevy_img));
         }
         ItemIconAssets { icons }
+    }
+
+    pub fn build_hud_sprites(&self, images: &mut Assets<Image>) -> HudSpriteAssets {
+        let load_exact = |logical: &str| -> Option<RgbaImage> {
+            self.texture(logical).ok().map(|img| img.to_rgba8())
+        };
+
+        let heart_bg = load_exact("gui/sprites/hud/heart/container")
+            .unwrap_or_else(|| fallback_heart_rgba(0));
+        let heart_full_ov = load_exact("gui/sprites/hud/heart/full")
+            .unwrap_or_else(|| fallback_heart_rgba(2));
+        let heart_half_ov = load_exact("gui/sprites/hud/heart/half")
+            .unwrap_or_else(|| fallback_heart_rgba(1));
+        let heart_full = composite_over(&heart_bg, &heart_full_ov);
+        let heart_half = composite_over(&heart_bg, &heart_half_ov);
+
+        let food_bg = load_exact("gui/sprites/hud/food_empty")
+            .unwrap_or_else(|| fallback_food_rgba(0));
+        let food_full_ov = load_exact("gui/sprites/hud/food_full")
+            .unwrap_or_else(|| fallback_food_rgba(2));
+        let food_half_ov = load_exact("gui/sprites/hud/food_half")
+            .unwrap_or_else(|| fallback_food_rgba(1));
+        let food_full = composite_over(&food_bg, &food_full_ov);
+        let food_half = composite_over(&food_bg, &food_half_ov);
+
+        let xp_bg = load_exact("gui/sprites/hud/experience_bar_background")
+            .unwrap_or_else(|| fallback_xp_rgba(false));
+        let xp_fill = load_exact("gui/sprites/hud/experience_bar_progress")
+            .unwrap_or_else(|| fallback_xp_rgba(true));
+
+        HudSpriteAssets {
+            heart_empty: rgba_to_bevy_image(heart_bg, images),
+            heart_full: rgba_to_bevy_image(heart_full, images),
+            heart_half: rgba_to_bevy_image(heart_half, images),
+            food_empty: rgba_to_bevy_image(food_bg, images),
+            food_full: rgba_to_bevy_image(food_full, images),
+            food_half: rgba_to_bevy_image(food_half, images),
+            xp_bg: rgba_to_bevy_image(xp_bg, images),
+            xp_fill: rgba_to_bevy_image(xp_fill, images),
+        }
+    }
+
+    pub fn build_block_cracks(&self, images: &mut Assets<Image>) -> BlockCrackAssets {
+        let mut stages = Vec::with_capacity(10);
+        for stage in 0..10 {
+            let logical = format!("block/destroy_stage_{stage}");
+            let rgba = self
+                .load_square_rgba(&logical)
+                .unwrap_or_else(|| fallback_destroy_stage_rgba(stage, 32));
+            stages.push(rgba_to_bevy_image(rgba, images));
+        }
+        BlockCrackAssets { stages }
     }
 
     pub fn nearest_sampler() -> ImageSamplerDescriptor {
@@ -541,13 +725,31 @@ fn composite_tinted(base: &mut RgbaImage, overlay: &RgbaImage, tint: [f32; 3]) {
 fn fallback_tile(path: &str, size: u32) -> RgbaImage {
     let color = match path {
         p if p.contains("sandstone") => [216, 198, 146, 255],
+        p if p.contains("red_sand") => [190, 102, 52, 255],
         p if p.contains("sand") => [226, 210, 158, 255],
+        p if p.contains("red_terracotta") => [144, 62, 46, 255],
+        p if p.contains("orange_terracotta") => [162, 84, 38, 255],
+        p if p.contains("terracotta") => [152, 92, 68, 255],
         p if p.contains("snow") => [244, 248, 255, 255],
+        p if p.contains("blue_ice") => [118, 174, 248, 255],
+        p if p.contains("packed_ice") => [140, 186, 244, 255],
         p if p.contains("ice") => [155, 205, 250, 235],
         p if p.contains("spruce_log") => [58, 40, 25, 255],
         p if p.contains("spruce_leaves") => [42, 82, 52, 255],
         p if p.contains("birch_log") => [215, 212, 204, 255],
         p if p.contains("birch_leaves") => [102, 162, 72, 255],
+        p if p.contains("acacia_log") => [104, 96, 86, 255],
+        p if p.contains("acacia_leaves") => [110, 134, 54, 255],
+        p if p.contains("jungle_log") => [84, 68, 36, 255],
+        p if p.contains("jungle_leaves") => [52, 132, 38, 255],
+        p if p.contains("cherry_log") => [54, 34, 42, 255],
+        p if p.contains("cherry_leaves") => [236, 164, 196, 255],
+        p if p.contains("dark_oak_log") => [60, 44, 28, 255],
+        p if p.contains("dark_oak_leaves") => [52, 88, 36, 255],
+        p if p.contains("mud") => [62, 56, 54, 255],
+        p if p.contains("clay") => [158, 164, 178, 255],
+        p if p.contains("podzol") => [102, 72, 38, 255],
+        p if p.contains("moss") => [88, 128, 46, 255],
         p if p.contains("cactus") => [44, 126, 48, 255],
         p if p.contains("coal") => [56, 56, 62, 255],
         p if p.contains("iron") => [186, 154, 134, 255],
@@ -559,7 +761,7 @@ fn fallback_tile(path: &str, size: u32) -> RgbaImage {
         p if p.contains("pickaxe") || p.contains("axe") || p.contains("shovel") => {
             [156, 142, 124, 255]
         }
-        p if p.contains("tall_grass") || p.contains("fern") => {
+        p if p.contains("short_grass") || p.contains("tall_grass") || p.contains("fern") => {
             let mut img = RgbaImage::new(size, size);
             for y in 0..size {
                 for x in 0..size {
@@ -587,6 +789,9 @@ fn fallback_tile(path: &str, size: u32) -> RgbaImage {
         }
         p if p.contains("poppy") || p.contains("flower_red") => [220, 50, 40, 255],
         p if p.contains("dandelion") || p.contains("flower_yellow") => [240, 210, 40, 255],
+        p if p.contains("pink_tulip") => [238, 152, 188, 255],
+        p if p.contains("blue_orchid") => [56, 174, 232, 255],
+        p if p.contains("dead_bush") => [128, 92, 48, 255],
         _ => {
             return image::imageops::resize(
                 &placeholder().to_rgba8(),
@@ -741,3 +946,196 @@ fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
     }
     out
 }
+
+fn rgba_to_bevy_image(rgba: RgbaImage, images: &mut Assets<Image>) -> Handle<Image> {
+    let w = rgba.width().max(1);
+    let h = rgba.height().max(1);
+    let mut img = Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba.into_raw(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ResourcePack::nearest_sampler());
+    images.add(img)
+}
+
+fn composite_over(base: &RgbaImage, overlay: &RgbaImage) -> RgbaImage {
+    let w = base.width().max(overlay.width());
+    let h = base.height().max(overlay.height());
+    let mut out = image::imageops::resize(base, w, h, image::imageops::FilterType::Nearest);
+    let over = image::imageops::resize(overlay, w, h, image::imageops::FilterType::Nearest);
+    for y in 0..h {
+        for x in 0..w {
+            let fg = over.get_pixel(x, y);
+            let bg = out.get_pixel(x, y);
+            let fa = fg[3] as f32 / 255.0;
+            let ba = bg[3] as f32 / 255.0;
+            let oa = fa + ba * (1.0 - fa);
+            if oa <= 1e-4 {
+                out.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+            } else {
+                let blend = |fc: u8, bc: u8| -> u8 {
+                    ((fc as f32 * fa + bc as f32 * ba * (1.0 - fa)) / oa).clamp(0.0, 255.0) as u8
+                };
+                out.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([
+                        blend(fg[0], bg[0]),
+                        blend(fg[1], bg[1]),
+                        blend(fg[2], bg[2]),
+                        (oa * 255.0).clamp(0.0, 255.0) as u8,
+                    ]),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn fallback_heart_rgba(fill_mode: u8) -> RgbaImage {
+    const PATTERN: [&str; 9] = [
+        ".OO...OO.",
+        "ORRO.ORRO",
+        "ORRRRRRRO",
+        "ORRRRRRRO",
+        "ORRRRRRRO",
+        ".ORRRRRO.",
+        "..ORRRO..",
+        "...ORO...",
+        "....O....",
+    ];
+    let mut img = RgbaImage::new(36, 36);
+    for (py, row) in PATTERN.iter().enumerate() {
+        for (px, ch) in row.chars().enumerate() {
+            let rgba = match ch {
+                'O' => [20, 12, 16, 255],
+                'R' => {
+                    let filled = fill_mode == 2 || (fill_mode == 1 && px <= 4);
+                    if !filled {
+                        [46, 36, 38, 220]
+                    } else if px == 2 && py == 2 {
+                        [255, 210, 210, 255]
+                    } else {
+                        [224, 34, 34, 255]
+                    }
+                }
+                _ => [0, 0, 0, 0],
+            };
+            for sy in 0..4u32 {
+                for sx in 0..4u32 {
+                    img.put_pixel(px as u32 * 4 + sx, py as u32 * 4 + sy, image::Rgba(rgba));
+                }
+            }
+        }
+    }
+    img
+}
+
+fn fallback_food_rgba(fill_mode: u8) -> RgbaImage {
+    const PATTERN: [&str; 9] = [
+        "....OOOO.",
+        "...OMMMMO",
+        "..OMMMMMO",
+        ".OMMMMMMO",
+        ".OMMMMMO.",
+        ".OMMMOO..",
+        "..OOOB...",
+        "..OBB....",
+        ".BB......",
+    ];
+    let mut img = RgbaImage::new(36, 36);
+    for (py, row) in PATTERN.iter().enumerate() {
+        for (px, ch) in row.chars().enumerate() {
+            let rgba = match ch {
+                'O' => [28, 18, 12, 255],
+                'B' => [216, 200, 178, 255],
+                'M' => {
+                    let filled = fill_mode == 2 || (fill_mode == 1 && px >= 4);
+                    if !filled {
+                        [52, 42, 34, 220]
+                    } else if py == 2 && px == 4 {
+                        [226, 152, 92, 255]
+                    } else {
+                        [182, 102, 48, 255]
+                    }
+                }
+                _ => [0, 0, 0, 0],
+            };
+            for sy in 0..4u32 {
+                for sx in 0..4u32 {
+                    img.put_pixel(px as u32 * 4 + sx, py as u32 * 4 + sy, image::Rgba(rgba));
+                }
+            }
+        }
+    }
+    img
+}
+
+fn fallback_xp_rgba(filled: bool) -> RgbaImage {
+    let w = 364u32;
+    let h = 10u32;
+    let mut img = RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let border = x == 0 || y == 0 || x == w - 1 || y == h - 1;
+            let px = if border {
+                [18, 26, 18, 240]
+            } else if filled {
+                if y <= 3 {
+                    [168, 248, 88, 255]
+                } else {
+                    [102, 212, 46, 255]
+                }
+            } else {
+                [26, 36, 26, 200]
+            };
+            img.put_pixel(x, y, image::Rgba(px));
+        }
+    }
+    img
+}
+
+fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
+    const CRACKS: &[&[(i32, i32, i32, i32)]] = &[
+        &[(7, 7, 9, 8)],
+        &[(8, 8, 5, 6), (8, 8, 11, 10)],
+        &[(7, 7, 4, 4), (9, 8, 12, 11)],
+        &[(8, 7, 6, 3), (8, 9, 10, 13), (5, 6, 3, 9)],
+        &[(7, 8, 2, 10), (10, 10, 14, 12), (9, 6, 13, 3)],
+        &[(6, 3, 2, 2), (10, 13, 14, 15), (6, 10, 4, 14)],
+        &[(12, 11, 15, 7), (4, 4, 1, 6), (11, 5, 15, 1)],
+        &[(4, 14, 1, 15), (7, 4, 9, 1), (13, 9, 15, 14)],
+        &[(2, 6, 0, 3), (3, 12, 0, 13), (9, 12, 6, 15)],
+        &[(1, 1, 5, 2), (12, 2, 15, 5), (5, 13, 11, 15), (14, 13, 15, 15)],
+    ];
+
+    let mut base = RgbaImage::new(16, 16);
+    let max_stage = stage.min(CRACKS.len() - 1);
+    for (s, segs) in CRACKS.iter().take(max_stage + 1).enumerate() {
+        let alpha = if s == max_stage { 220 } else { 245 };
+        for &(x0, y0, x1, y1) in *segs {
+            let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let px = (x0 as f32 + (x1 - x0) as f32 * t).round() as i32;
+                let py = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
+                if (0..16).contains(&px) && (0..16).contains(&py) {
+                    base.put_pixel(px as u32, py as u32, image::Rgba([28, 28, 28, alpha]));
+                }
+            }
+        }
+    }
+    if size == 16 {
+        base
+    } else {
+        image::imageops::resize(&base, size, size, image::imageops::FilterType::Nearest)
+    }
+}
+

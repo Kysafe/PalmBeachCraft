@@ -1,5 +1,6 @@
 use crate::world::{Block, ChunkData, D, H, W};
-use std::collections::{HashMap, VecDeque};
+use bevy::platform::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug)]
 struct GlobalPos {
@@ -10,89 +11,98 @@ struct GlobalPos {
     z: usize,
 }
 
-pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
-    let mut sky_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(1024);
-    let mut blk_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(512);
+const DIRS: [(i32, i32, i32); 6] = [
+    (1, 0, 0),
+    (-1, 0, 0),
+    (0, 1, 0),
+    (0, -1, 0),
+    (0, 0, 1),
+    (0, 0, -1),
+];
 
-    let keys: Vec<(i32, i32)> = loaded.keys().cloned().collect();
+#[inline]
+fn is_foliage(b: Block) -> bool {
+    matches!(
+        b,
+        Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
+    )
+}
 
-    for &(cx, cz) in &keys {
-        if let Some(chunk) = loaded.get_mut(&(cx, cz)) {
-            chunk.sky.fill(0);
-            chunk.block_light.fill(0);
+#[inline]
+fn light_through(b: Block, nl: u8) -> u8 {
+    if b.is_opaque() {
+        if is_foliage(b) {
+            nl.saturating_sub(1)
+        } else {
+            0
         }
+    } else {
+        nl
     }
+}
 
-    for &(cx, cz) in &keys {
-        for z in 0..D {
-            for x in 0..W {
-                let mut light = 15u8;
-                for y in (0..H).rev() {
-                    let idx = ChunkData::idx(x, y, z);
-                    let chunk = loaded.get(&(cx, cz)).unwrap();
-                    let b = chunk.blocks[idx];
+fn seed_chunk_columns(
+    chunk: &mut ChunkData,
+    cx: i32,
+    cz: i32,
+    sky_q: &mut VecDeque<(GlobalPos, u8)>,
+    blk_q: &mut VecDeque<(GlobalPos, u8)>,
+) {
+    chunk.sky.fill(0);
+    chunk.block_light.fill(0);
+    for z in 0..D {
+        for x in 0..W {
+            let mut light = 15u8;
+            for y in (0..H).rev() {
+                let idx = ChunkData::idx(x, y, z);
+                let b = chunk.blocks[idx];
 
-                    if b == Block::TORCH {
-                        let chunk_mut = loaded.get_mut(&(cx, cz)).unwrap();
-                        chunk_mut.block_light[idx] = 14;
-                        blk_q.push_back((GlobalPos { cx, cz, x, y, z }, 14));
-                    }
+                if b == Block::TORCH {
+                    chunk.block_light[idx] = 14;
+                    blk_q.push_back((GlobalPos { cx, cz, x, y, z }, 14));
+                }
 
-                    if b.is_opaque() {
-                        if matches!(
-                            b,
-                            Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
-                        ) {
-                            light = light.saturating_sub(2);
-                        } else {
-                            light = 0;
-                        }
-                    } else if matches!(b, Block::WATER | Block::ICE) {
+                if b.is_opaque() {
+                    if is_foliage(b) {
                         light = light.saturating_sub(2);
+                    } else {
+                        light = 0;
                     }
+                } else if matches!(b, Block::WATER | Block::ICE) {
+                    light = light.saturating_sub(2);
+                }
 
-                    let chunk_mut = loaded.get_mut(&(cx, cz)).unwrap();
-                    chunk_mut.sky[idx] = light;
-                    if light > 1
-                        && (!b.is_opaque()
-                            || matches!(
-                                b,
-                                Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
-                            ))
-                    {
-                        sky_q.push_back((GlobalPos { cx, cz, x, y, z }, light));
-                    }
+                chunk.sky[idx] = light;
+                if light > 1 && (!b.is_opaque() || is_foliage(b)) {
+                    sky_q.push_back((GlobalPos { cx, cz, x, y, z }, light));
                 }
             }
         }
     }
+}
 
+fn run_queues(
+    loaded: &mut HashMap<(i32, i32), ChunkData>,
+    sky_q: &mut VecDeque<(GlobalPos, u8)>,
+    blk_q: &mut VecDeque<(GlobalPos, u8)>,
+    allowed: Option<&HashSet<(i32, i32)>>,
+    modified: &mut HashSet<(i32, i32)>,
+) {
     while let Some((pos, l)) = sky_q.pop_front() {
         if l <= 1 {
             continue;
         }
         let nl = l - 1;
-
-        for (dx, dy, dz) in [
-            (1i32, 0i32, 0i32),
-            (-1, 0, 0),
-            (0, 1, 0),
-            (0, -1, 0),
-            (0, 0, 1),
-            (0, 0, -1),
-        ] {
+        for (dx, dy, dz) in DIRS {
             let target_x = pos.x as i32 + dx;
             let target_y = pos.y as i32 + dy;
             let target_z = pos.z as i32 + dz;
-
             if target_y < 0 || target_y >= H as i32 {
                 continue;
             }
-
             let (mut t_cx, mut t_cz) = (pos.cx, pos.cz);
             let mut t_x = target_x;
             let mut t_z = target_z;
-
             if target_x < 0 {
                 t_cx -= 1;
                 t_x = W as i32 - 1;
@@ -100,7 +110,6 @@ pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
                 t_cx += 1;
                 t_x = 0;
             }
-
             if target_z < 0 {
                 t_cz -= 1;
                 t_z = D as i32 - 1;
@@ -108,30 +117,18 @@ pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
                 t_cz += 1;
                 t_z = 0;
             }
-
-            let ux = t_x as usize;
-            let uy = target_y as usize;
-            let uz = t_z as usize;
-
-            if let Some(target_chunk) = loaded.get(&(t_cx, t_cz)) {
+            if let Some(allow) = allowed {
+                if !allow.contains(&(t_cx, t_cz)) {
+                    continue;
+                }
+            }
+            let (ux, uy, uz) = (t_x as usize, target_y as usize, t_z as usize);
+            if let Some(target_chunk) = loaded.get_mut(&(t_cx, t_cz)) {
                 let i = ChunkData::idx(ux, uy, uz);
-                let b = target_chunk.blocks[i];
-                let step_light = if b.is_opaque() {
-                    if matches!(
-                        b,
-                        Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
-                    ) {
-                        nl.saturating_sub(1)
-                    } else {
-                        0
-                    }
-                } else {
-                    nl
-                };
-
+                let step_light = light_through(target_chunk.blocks[i], nl);
                 if step_light > 0 && target_chunk.sky[i] < step_light {
-                    let mut_chunk = loaded.get_mut(&(t_cx, t_cz)).unwrap();
-                    mut_chunk.sky[i] = step_light;
+                    target_chunk.sky[i] = step_light;
+                    modified.insert((t_cx, t_cz));
                     sky_q.push_back((
                         GlobalPos {
                             cx: t_cx,
@@ -152,27 +149,16 @@ pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
             continue;
         }
         let nl = l - 1;
-
-        for (dx, dy, dz) in [
-            (1i32, 0i32, 0i32),
-            (-1, 0, 0),
-            (0, 1, 0),
-            (0, -1, 0),
-            (0, 0, 1),
-            (0, 0, -1),
-        ] {
+        for (dx, dy, dz) in DIRS {
             let target_x = pos.x as i32 + dx;
             let target_y = pos.y as i32 + dy;
             let target_z = pos.z as i32 + dz;
-
             if target_y < 0 || target_y >= H as i32 {
                 continue;
             }
-
             let (mut t_cx, mut t_cz) = (pos.cx, pos.cz);
             let mut t_x = target_x;
             let mut t_z = target_z;
-
             if target_x < 0 {
                 t_cx -= 1;
                 t_x = W as i32 - 1;
@@ -180,7 +166,6 @@ pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
                 t_cx += 1;
                 t_x = 0;
             }
-
             if target_z < 0 {
                 t_cz -= 1;
                 t_z = D as i32 - 1;
@@ -188,29 +173,18 @@ pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
                 t_cz += 1;
                 t_z = 0;
             }
-
-            let ux = t_x as usize;
-            let uy = target_y as usize;
-            let uz = t_z as usize;
-
-            if let Some(target_chunk) = loaded.get(&(t_cx, t_cz)) {
+            if let Some(allow) = allowed {
+                if !allow.contains(&(t_cx, t_cz)) {
+                    continue;
+                }
+            }
+            let (ux, uy, uz) = (t_x as usize, target_y as usize, t_z as usize);
+            if let Some(target_chunk) = loaded.get_mut(&(t_cx, t_cz)) {
                 let i = ChunkData::idx(ux, uy, uz);
-                let b = target_chunk.blocks[i];
-                let step_light = if b.is_opaque() {
-                    if matches!(
-                        b,
-                        Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
-                    ) {
-                        nl.saturating_sub(1)
-                    } else {
-                        0
-                    }
-                } else {
-                    nl
-                };
+                let step_light = light_through(target_chunk.blocks[i], nl);
                 if step_light > 0 && target_chunk.block_light[i] < step_light {
-                    let mut_chunk = loaded.get_mut(&(t_cx, t_cz)).unwrap();
-                    mut_chunk.block_light[i] = step_light;
+                    target_chunk.block_light[i] = step_light;
+                    modified.insert((t_cx, t_cz));
                     blk_q.push_back((
                         GlobalPos {
                             cx: t_cx,
@@ -226,6 +200,268 @@ pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
         }
     }
 }
+
+/// Fast single-chunk sky + torch propagation suitable for worker threads.
+pub fn compute_chunk_light(chunk: &mut ChunkData) {
+    let mut sky_q: VecDeque<(usize, usize, usize, u8)> = VecDeque::with_capacity(512);
+    let mut blk_q: VecDeque<(usize, usize, usize, u8)> = VecDeque::with_capacity(128);
+    chunk.sky.fill(0);
+    chunk.block_light.fill(0);
+
+    for z in 0..D {
+        for x in 0..W {
+            let mut light = 15u8;
+            for y in (0..H).rev() {
+                let idx = ChunkData::idx(x, y, z);
+                let b = chunk.blocks[idx];
+
+                if b == Block::TORCH {
+                    chunk.block_light[idx] = 14;
+                    blk_q.push_back((x, y, z, 14));
+                }
+
+                if b.is_opaque() {
+                    if is_foliage(b) {
+                        light = light.saturating_sub(2);
+                    } else {
+                        light = 0;
+                    }
+                } else if matches!(b, Block::WATER | Block::ICE) {
+                    light = light.saturating_sub(2);
+                }
+
+                chunk.sky[idx] = light;
+                if light > 1 && (!b.is_opaque() || is_foliage(b)) {
+                    sky_q.push_back((x, y, z, light));
+                }
+            }
+        }
+    }
+
+    while let Some((x, y, z, l)) = sky_q.pop_front() {
+        if l <= 1 {
+            continue;
+        }
+        let nl = l - 1;
+        for (dx, dy, dz) in DIRS {
+            let nx = x as i32 + dx;
+            let ny = y as i32 + dy;
+            let nz = z as i32 + dz;
+            if nx < 0 || ny < 0 || nz < 0 || nx >= W as i32 || ny >= H as i32 || nz >= D as i32 {
+                continue;
+            }
+            let (ux, uy, uz) = (nx as usize, ny as usize, nz as usize);
+            let i = ChunkData::idx(ux, uy, uz);
+            let step_light = light_through(chunk.blocks[i], nl);
+            if step_light > 0 && chunk.sky[i] < step_light {
+                chunk.sky[i] = step_light;
+                sky_q.push_back((ux, uy, uz, step_light));
+            }
+        }
+    }
+
+    while let Some((x, y, z, l)) = blk_q.pop_front() {
+        if l <= 1 {
+            continue;
+        }
+        let nl = l - 1;
+        for (dx, dy, dz) in DIRS {
+            let nx = x as i32 + dx;
+            let ny = y as i32 + dy;
+            let nz = z as i32 + dz;
+            if nx < 0 || ny < 0 || nz < 0 || nx >= W as i32 || ny >= H as i32 || nz >= D as i32 {
+                continue;
+            }
+            let (ux, uy, uz) = (nx as usize, ny as usize, nz as usize);
+            let i = ChunkData::idx(ux, uy, uz);
+            let step_light = light_through(chunk.blocks[i], nl);
+            if step_light > 0 && chunk.block_light[i] < step_light {
+                chunk.block_light[i] = step_light;
+                blk_q.push_back((ux, uy, uz, step_light));
+            }
+        }
+    }
+}
+
+/// Full propagation across all currently loaded chunks (used for initial 3x3 spawn area).
+pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
+    let mut sky_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(1024);
+    let mut blk_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(512);
+    let keys: Vec<(i32, i32)> = loaded.keys().copied().collect();
+
+    for &(cx, cz) in &keys {
+        if let Some(chunk) = loaded.get_mut(&(cx, cz)) {
+            seed_chunk_columns(chunk, cx, cz, &mut sky_q, &mut blk_q);
+        }
+    }
+
+    let mut modified = HashSet::new();
+    run_queues(loaded, &mut sky_q, &mut blk_q, None, &mut modified);
+}
+
+/// Incremental border light propagation when a newly streamed chunk `(cx, cz)` enters `loaded`.
+/// Returns any chunk coordinates whose light values changed.
+pub fn propagate_border_for_chunk(
+    loaded: &mut HashMap<(i32, i32), ChunkData>,
+    cx: i32,
+    cz: i32,
+) -> Vec<(i32, i32)> {
+    let mut sky_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(256);
+    let mut blk_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(128);
+
+    let push_slice = |chunk: &ChunkData,
+                      c_cx: i32,
+                      c_cz: i32,
+                      fixed_x: Option<usize>,
+                      fixed_z: Option<usize>,
+                      sky_q: &mut VecDeque<(GlobalPos, u8)>,
+                      blk_q: &mut VecDeque<(GlobalPos, u8)>| {
+        let xs = fixed_x.map(|x| x..=x).unwrap_or(0..=W - 1);
+        for x in xs {
+            let zs = fixed_z.map(|z| z..=z).unwrap_or(0..=D - 1);
+            for z in zs {
+                for y in 0..H {
+                    let i = ChunkData::idx(x, y, z);
+                    let sl = chunk.sky[i];
+                    if sl > 1 {
+                        sky_q.push_back((GlobalPos { cx: c_cx, cz: c_cz, x, y, z }, sl));
+                    }
+                    let bl = chunk.block_light[i];
+                    if bl > 1 {
+                        blk_q.push_back((GlobalPos { cx: c_cx, cz: c_cz, x, y, z }, bl));
+                    }
+                }
+            }
+        }
+    };
+
+    if let Some(center) = loaded.get(&(cx, cz)) {
+        push_slice(center, cx, cz, Some(0), None, &mut sky_q, &mut blk_q);
+        push_slice(center, cx, cz, Some(W - 1), None, &mut sky_q, &mut blk_q);
+        push_slice(center, cx, cz, None, Some(0), &mut sky_q, &mut blk_q);
+        push_slice(center, cx, cz, None, Some(D - 1), &mut sky_q, &mut blk_q);
+    }
+
+    for (ncx, ncz, fx, fz) in [
+        (cx - 1, cz, Some(W - 1), None),
+        (cx + 1, cz, Some(0), None),
+        (cx, cz - 1, None, Some(D - 1)),
+        (cx, cz + 1, None, Some(0)),
+    ] {
+        if let Some(neighbour) = loaded.get(&(ncx, ncz)) {
+            push_slice(neighbour, ncx, ncz, fx, fz, &mut sky_q, &mut blk_q);
+        }
+    }
+
+    let mut modified = HashSet::new();
+    run_queues(loaded, &mut sky_q, &mut blk_q, None, &mut modified);
+    modified.into_iter().collect()
+}
+
+/// Recomputes lighting in the 3x3 chunk neighborhood around `(center_cx, center_cz)` after
+/// a block edit, preserving light entering from the outer ring of chunks.
+/// Returns chunk coordinates within the 3x3 region whose light arrays changed.
+pub fn propagate_local(
+    loaded: &mut HashMap<(i32, i32), ChunkData>,
+    center_cx: i32,
+    center_cz: i32,
+) -> Vec<(i32, i32)> {
+    let mut region_keys = Vec::with_capacity(9);
+    let mut region_set = HashSet::new();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let key = (center_cx + dx, center_cz + dz);
+            if loaded.contains_key(&key) {
+                region_keys.push(key);
+                region_set.insert(key);
+            }
+        }
+    }
+
+    let mut snapshots: Vec<((i32, i32), Vec<u8>, Vec<u8>)> = Vec::with_capacity(region_keys.len());
+    for &key in &region_keys {
+        if let Some(chunk) = loaded.get(&key) {
+            snapshots.push((key, chunk.sky.clone(), chunk.block_light.clone()));
+        }
+    }
+
+    let mut sky_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(1024);
+    let mut blk_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(512);
+
+    for &(cx, cz) in &region_keys {
+        if let Some(chunk) = loaded.get_mut(&(cx, cz)) {
+            seed_chunk_columns(chunk, cx, cz, &mut sky_q, &mut blk_q);
+        }
+    }
+
+    // Seed light entering the 3x3 box from the outer ring of chunks.
+    let seed_outer_edge = |loaded: &HashMap<(i32, i32), ChunkData>,
+                           ocx: i32,
+                           ocz: i32,
+                           fx: Option<usize>,
+                           fz: Option<usize>,
+                           sky_q: &mut VecDeque<(GlobalPos, u8)>,
+                           blk_q: &mut VecDeque<(GlobalPos, u8)>| {
+        let Some(chunk) = loaded.get(&(ocx, ocz)) else {
+            return;
+        };
+        let xs = fx.map(|x| x..=x).unwrap_or(0..=W - 1);
+        for x in xs {
+            let zs = fz.map(|z| z..=z).unwrap_or(0..=D - 1);
+            for z in zs {
+                for y in 0..H {
+                    let i = ChunkData::idx(x, y, z);
+                    if chunk.sky[i] > 1 {
+                        sky_q.push_back((
+                            GlobalPos {
+                                cx: ocx,
+                                cz: ocz,
+                                x,
+                                y,
+                                z,
+                            },
+                            chunk.sky[i],
+                        ));
+                    }
+                    if chunk.block_light[i] > 1 {
+                        blk_q.push_back((
+                            GlobalPos {
+                                cx: ocx,
+                                cz: ocz,
+                                x,
+                                y,
+                                z,
+                            },
+                            chunk.block_light[i],
+                        ));
+                    }
+                }
+            }
+        }
+    };
+
+    for d in -1..=1 {
+        seed_outer_edge(loaded, center_cx - 2, center_cz + d, Some(W - 1), None, &mut sky_q, &mut blk_q);
+        seed_outer_edge(loaded, center_cx + 2, center_cz + d, Some(0), None, &mut sky_q, &mut blk_q);
+        seed_outer_edge(loaded, center_cx + d, center_cz - 2, None, Some(D - 1), &mut sky_q, &mut blk_q);
+        seed_outer_edge(loaded, center_cx + d, center_cz + 2, None, Some(0), &mut sky_q, &mut blk_q);
+    }
+
+    let mut modified = HashSet::new();
+    run_queues(loaded, &mut sky_q, &mut blk_q, Some(&region_set), &mut modified);
+
+    let mut changed = Vec::new();
+    for (key, old_sky, old_blk) in snapshots {
+        if let Some(chunk) = loaded.get(&key) {
+            if chunk.sky != old_sky || chunk.block_light != old_blk {
+                changed.push(key);
+            }
+        }
+    }
+    changed
+}
+
+pub const DAY_LENGTH_SECS: f32 = 1440.0;
 
 pub fn day_factor(time_seconds: f32, day_length: f32) -> f32 {
     let phase = (time_seconds / day_length.max(1.0) * std::f32::consts::TAU)

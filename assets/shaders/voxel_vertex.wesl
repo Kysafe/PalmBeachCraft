@@ -19,25 +19,28 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     }
 
     @if(VERTEX_POSITIONS) {
-        var world_pos = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+        let world_pos = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+        var swayed_pos = world_pos;
 
         @if(VERTEX_UVS_B) {
-            // Cross-quad vegetation encodes (uv_b.y > 1.5). Only sway upper vertices (fract(y) > 0.1).
-            if vertex.uv_b.y > 1.5 {
+            // Only sway upper vertices of cross-quad plants (1.5 < uv_b.y < 3.5).
+            // Tree canopy leaves keep exact vertex positions so greedy-merged leaf faces
+            // never split apart or reveal gaps against trunks and neighboring leaves.
+            if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
                 let local_h = fract(vertex.position.y);
                 if local_h > 0.1 {
                     let t = globals.time;
                     let phase = world_pos.x * 0.65 + world_pos.z * 0.55;
-                    let sway_x = sin(t * 1.7 + phase) * 0.065 + cos(t * 2.9 + phase * 1.3) * 0.025;
-                    let sway_z = cos(t * 1.4 + phase * 0.9) * 0.055;
-                    world_pos.x += sway_x * local_h;
-                    world_pos.z += sway_z * local_h;
+                    let sway_x = sin(t * 1.7 + phase) * 0.038 + cos(t * 2.9 + phase * 1.3) * 0.015;
+                    let sway_z = cos(t * 1.4 + phase * 0.9) * 0.032;
+                    swayed_pos.x += sway_x * local_h;
+                    swayed_pos.z += sway_z * local_h;
                 }
             }
         }
 
         out.world_position = world_pos;
-        out.position = position_world_to_clip(out.world_position.xyz);
+        out.position = position_world_to_clip(swayed_pos.xyz);
     }
 
     @if(VERTEX_UVS_A) {

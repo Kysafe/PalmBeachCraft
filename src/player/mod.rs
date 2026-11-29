@@ -1,4 +1,9 @@
-use bevy::{input::mouse::MouseMotion, prelude::*, window::{CursorOptions, PrimaryWindow}};
+use bevy::{
+    input::mouse::MouseMotion,
+    light::NotShadowCaster,
+    prelude::*,
+    window::{CursorOptions, PrimaryWindow},
+};
 use std::f32::consts::FRAC_PI_2;
 
 #[derive(Component)]
@@ -8,9 +13,13 @@ pub struct Player {
     pub pitch: f32,
     pub health: f32,
     pub hunger: f32,
+    pub xp_level: u32,
+    pub xp_progress: f32,
     pub on_ground: bool,
     pub mining: f32,
     pub selected_slot: u8,
+    pub step_dist: f32,
+    pub was_in_water: bool,
 }
 
 impl Default for Player {
@@ -21,9 +30,27 @@ impl Default for Player {
             pitch: 0.0,
             health: 20.0,
             hunger: 20.0,
+            xp_level: 0,
+            xp_progress: 0.0,
             on_ground: false,
             mining: 0.0,
             selected_slot: 0,
+            step_dist: 0.0,
+            was_in_water: false,
+        }
+    }
+}
+
+impl Player {
+    pub fn award_xp(&mut self, amount: f32) {
+        if amount <= 0.0 {
+            return;
+        }
+        let xp_to_next = (7 + self.xp_level * 3).max(7) as f32;
+        self.xp_progress += amount / xp_to_next;
+        while self.xp_progress >= 1.0 {
+            self.xp_progress -= 1.0;
+            self.xp_level = self.xp_level.saturating_add(1);
         }
     }
 }
@@ -54,11 +81,11 @@ pub fn mouse_look(
 
     let delta: Vec2 = mouse_motion.read().map(|event| event.delta).sum();
     player.yaw -= delta.x * 0.0025;
-    player.pitch = (player.pitch - delta.y * 0.0025)
-        .clamp(-FRAC_PI_2 + 0.01, FRAC_PI_2 - 0.01);
+    player.pitch = (player.pitch - delta.y * 0.0025).clamp(-FRAC_PI_2 + 0.01, FRAC_PI_2 - 0.01);
     transform.rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.0);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn move_player(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -67,6 +94,7 @@ pub fn move_player(
     menu: Res<crate::MenuState>,
     inventory_ui: Res<crate::InventoryState>,
     session: Res<crate::GameSession>,
+    mut audio: ResMut<crate::audio::AudioState>,
     mut query: Query<(&mut Transform, &mut Player, &mut PlayerInput)>,
 ) {
     let Ok((mut transform, mut player, mut input)) = query.single_mut() else {
@@ -80,10 +108,18 @@ pub fn move_player(
     let mut direction = Vec3::ZERO;
     let forward = Vec3::new(-player.yaw.sin(), 0.0, -player.yaw.cos());
     let right = Vec3::new(player.yaw.cos(), 0.0, -player.yaw.sin());
-    if keys.pressed(KeyCode::KeyW) { direction += forward; }
-    if keys.pressed(KeyCode::KeyS) { direction -= forward; }
-    if keys.pressed(KeyCode::KeyD) { direction += right; }
-    if keys.pressed(KeyCode::KeyA) { direction -= right; }
+    if keys.pressed(KeyCode::KeyW) {
+        direction += forward;
+    }
+    if keys.pressed(KeyCode::KeyS) {
+        direction -= forward;
+    }
+    if keys.pressed(KeyCode::KeyD) {
+        direction += right;
+    }
+    if keys.pressed(KeyCode::KeyA) {
+        direction -= right;
+    }
 
     input.crouching = keys.pressed(KeyCode::ShiftLeft);
     let speed = if keys.pressed(KeyCode::ControlLeft) {
@@ -107,39 +143,55 @@ pub fn move_player(
         };
         player.velocity.x = direction.x * fly_speed;
         player.velocity.z = direction.z * fly_speed;
-        let vertical = (keys.pressed(KeyCode::Space) as i8 - keys.pressed(KeyCode::ShiftLeft) as i8) as f32;
+        let vertical =
+            (keys.pressed(KeyCode::Space) as i8 - keys.pressed(KeyCode::ShiftLeft) as i8) as f32;
         player.velocity.y = vertical * fly_speed;
         player.on_ground = false;
         transform.translation += player.velocity * dt;
         return;
     }
 
-    let submerged = [0.0, 0.8, 1.6].into_iter().any(|drop| {
+    let px = transform.translation.x.floor() as i32;
+    let pz = transform.translation.z.floor() as i32;
+    if !world.0.is_chunk_loaded(px, pz) {
+        player.velocity = Vec3::ZERO;
+        return;
+    }
+
+    let upper_in_water = [0.1, 0.85, 1.35].into_iter().any(|drop| {
         let cell = (transform.translation - Vec3::Y * drop).floor().as_ivec3();
         world.0.block_at_world(cell.x, cell.y, cell.z) == crate::world::Block::WATER
     });
-    if submerged {
+    let feet_in_water = [1.55, 1.75].into_iter().any(|drop| {
+        let cell = (transform.translation - Vec3::Y * drop).floor().as_ivec3();
+        world.0.block_at_world(cell.x, cell.y, cell.z) == crate::world::Block::WATER
+    });
+    let in_water = upper_in_water || feet_in_water;
+
+    if in_water {
         if keys.pressed(KeyCode::Space) {
-            player.velocity.y = 3.5;
+            player.velocity.y = if upper_in_water { 5.0 } else { 8.8 };
         } else if keys.pressed(KeyCode::ShiftLeft) {
-            player.velocity.y = -3.0;
+            player.velocity.y = -3.5;
         } else {
-            player.velocity.y = (player.velocity.y + 10.0 * dt).clamp(-2.0, 2.0) * 0.94;
+            player.velocity.y = (player.velocity.y + 10.0 * dt).clamp(-3.5, 2.0) * 0.94;
         }
-        player.velocity.x *= 0.72;
-        player.velocity.z *= 0.72;
+        player.velocity.x *= 0.85;
+        player.velocity.z *= 0.85;
         player.on_ground = false;
     } else {
         if keys.just_pressed(KeyCode::Space) && player.on_ground {
             player.velocity.y = 8.2;
             player.on_ground = false;
+            audio.play(crate::audio::Cue::Jump);
         }
         player.velocity.y -= 24.0 * dt;
     }
 
     // Transform is the camera/eye position. The collision body is 1.8 blocks tall.
     let body_center = transform.translation - Vec3::Y * 0.9;
-    let falling = player.velocity.y < 0.0;
+    let pre_vy = player.velocity.y;
+    let falling = pre_vy < 0.0;
     let (resolved_center, resolved_velocity) = crate::physics::resolve_aabb(
         body_center,
         player.velocity,
@@ -147,15 +199,108 @@ pub fn move_player(
         dt,
         |cell| world.0.block_at_world(cell.x, cell.y, cell.z).solid(),
     );
-    player.on_ground = falling && resolved_velocity.y == 0.0;
+    if in_water && !player.was_in_water {
+        if pre_vy.abs() > 2.2 {
+            audio.play(crate::audio::Cue::Splash);
+        } else {
+            audio.play(crate::audio::Cue::Swim);
+        }
+    }
+    player.was_in_water = in_water;
+
+    let landed = falling && resolved_velocity.y == 0.0;
+    if landed && !in_water {
+        if pre_vy < -13.0 {
+            let fall_dist = (pre_vy * pre_vy) / (2.0 * 24.0);
+            let dmg = (fall_dist - 3.0).floor();
+            if dmg >= 1.0 {
+                player.health = (player.health - dmg).max(0.0);
+                if dmg >= 4.0 {
+                    audio.play(crate::audio::Cue::FallBig);
+                } else {
+                    audio.play(crate::audio::Cue::FallSmall);
+                }
+                audio.play(crate::audio::Cue::Hurt);
+            }
+        } else if pre_vy < -8.0 {
+            let ux = resolved_center.x.floor() as i32;
+            let uy = (resolved_center.y - 0.92).floor() as i32;
+            let uz = resolved_center.z.floor() as i32;
+            let gb = world.0.block_at_world(ux, uy, uz);
+            if gb != crate::world::Block::AIR {
+                audio.play(crate::audio::Cue::Step(
+                    crate::audio::SoundMaterial::from_block(gb),
+                ));
+            }
+        }
+    }
+    player.on_ground = landed && !in_water;
     player.velocity = resolved_velocity;
     transform.translation = resolved_center + Vec3::Y * 0.9;
+
+    let horiz_dist = Vec2::new(
+        resolved_center.x - body_center.x,
+        resolved_center.z - body_center.z,
+    )
+    .length();
+    if in_water && horiz_dist > 0.0001 {
+        player.step_dist += horiz_dist;
+        if player.step_dist >= 2.2 {
+            player.step_dist = 0.0;
+            audio.play(crate::audio::Cue::Swim);
+        }
+    } else if player.on_ground && horiz_dist > 0.0001 {
+        player.step_dist += horiz_dist;
+        if player.step_dist >= 1.85 {
+            player.step_dist = 0.0;
+            let ux = resolved_center.x.floor() as i32;
+            let uy = (resolved_center.y - 0.92).floor() as i32;
+            let uz = resolved_center.z.floor() as i32;
+            let gb = world.0.block_at_world(ux, uy, uz);
+            if gb != crate::world::Block::AIR {
+                audio.play(crate::audio::Cue::Step(
+                    crate::audio::SoundMaterial::from_block(gb),
+                ));
+            }
+        }
+    } else if !player.on_ground && !in_water {
+        player.step_dist = player.step_dist.min(1.5);
+    }
+
+    if player.health > 0.0 && player.health < 20.0 && player.hunger >= 14.0 {
+        player.health = (player.health + dt * 0.4).min(20.0);
+    }
+
+    if player.health <= 0.0 || transform.translation.y < -16.0 {
+        let rx = transform.translation.x.floor() as i32;
+        let rz = transform.translation.z.floor() as i32;
+        let mut spawn_y = world.0.terrain_height_at(rx, rz) as f32 + 2.8;
+        if world.0.is_chunk_loaded(rx, rz) {
+            for y in (1..crate::world::H as i32 - 2).rev() {
+                if world.0.block_at_world(rx, y, rz).solid()
+                    && !world.0.block_at_world(rx, y + 1, rz).solid()
+                    && !world.0.block_at_world(rx, y + 2, rz).solid()
+                {
+                    spawn_y = y as f32 + 2.8;
+                    break;
+                }
+            }
+        }
+        transform.translation.y = spawn_y;
+        player.velocity = Vec3::ZERO;
+        player.health = 20.0;
+        player.hunger = 20.0;
+    }
 }
 
 #[derive(Resource, Default)]
 pub struct MiningState {
     pub target: Option<IVec3>,
+    pub dig_sound_timer: f32,
 }
+
+#[derive(Component)]
+pub struct BlockCrackOverlay;
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ChunkMeshQueries<'w, 's> {
@@ -172,6 +317,7 @@ pub struct BlockCtx<'w> {
     pub inventory_ui: ResMut<'w, crate::InventoryState>,
     pub audio: ResMut<'w, crate::audio::AudioState>,
     pub mining_state: ResMut<'w, MiningState>,
+    pub entity_map: ResMut<'w, crate::ChunkEntityMap>,
 }
 
 pub fn block_interaction(
@@ -195,6 +341,7 @@ pub fn block_interaction(
     if ctx.session.screen != crate::AppScreen::Playing || ctx.menu.open || ctx.inventory_ui.open {
         player.mining = 0.0;
         ctx.mining_state.target = None;
+        ctx.mining_state.dig_sound_timer = 0.0;
         return;
     }
 
@@ -207,6 +354,7 @@ pub fn block_interaction(
     let Some(hit) = hit else {
         player.mining = 0.0;
         ctx.mining_state.target = None;
+        ctx.mining_state.dig_sound_timer = 0.0;
         return;
     };
 
@@ -215,46 +363,77 @@ pub fn block_interaction(
     let half = Vec3::splat(0.5025);
     let corners = [
         center + Vec3::new(-half.x, -half.y, -half.z),
-        center + Vec3::new( half.x, -half.y, -half.z),
-        center + Vec3::new( half.x,  half.y, -half.z),
-        center + Vec3::new(-half.x,  half.y, -half.z),
-        center + Vec3::new(-half.x, -half.y,  half.z),
-        center + Vec3::new( half.x, -half.y,  half.z),
-        center + Vec3::new( half.x,  half.y,  half.z),
-        center + Vec3::new(-half.x,  half.y,  half.z),
+        center + Vec3::new(half.x, -half.y, -half.z),
+        center + Vec3::new(half.x, half.y, -half.z),
+        center + Vec3::new(-half.x, half.y, -half.z),
+        center + Vec3::new(-half.x, -half.y, half.z),
+        center + Vec3::new(half.x, -half.y, half.z),
+        center + Vec3::new(half.x, half.y, half.z),
+        center + Vec3::new(-half.x, half.y, half.z),
     ];
     let edges = [
-        (0, 1), (1, 2), (2, 3), (3, 0),
-        (4, 5), (5, 6), (6, 7), (7, 4),
-        (0, 4), (1, 5), (2, 6), (3, 7),
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
     ];
     for (a, b) in edges {
         gizmos.line(corners[a], corners[b], Color::srgba(0.08, 0.08, 0.08, 0.9));
     }
 
+    let player_chunk = (
+        (transform.translation.x / 16.0).floor() as i32,
+        (transform.translation.z / 16.0).floor() as i32,
+    );
     let target_block = world.0.block_at_world(hit.block.x, hit.block.y, hit.block.z);
 
     // Mining (Left Click)
     if mouse.pressed(MouseButton::Left) && target_block.targetable() {
+        let mat = crate::audio::SoundMaterial::from_block(target_block);
         let should_break = if settings.0.creative {
             mouse.just_pressed(MouseButton::Left)
         } else {
+            let dt = time.delta_secs().min(0.05);
             if ctx.mining_state.target != Some(hit.block) {
                 ctx.mining_state.target = Some(hit.block);
+                ctx.mining_state.dig_sound_timer = 0.24;
                 player.mining = 0.0;
+                ctx.audio.play(crate::audio::Cue::Dig(mat));
+            } else {
+                ctx.mining_state.dig_sound_timer -= dt;
+                if ctx.mining_state.dig_sound_timer <= 0.0 {
+                    ctx.mining_state.dig_sound_timer = 0.24;
+                    ctx.audio.play(crate::audio::Cue::Dig(mat));
+                }
             }
-            let tool_mult = match ctx.inventory_ui
+            let tool_mult = match ctx
+                .inventory_ui
                 .inventory
                 .selected_item()
                 .map(|s| s.id.as_str())
             {
+                Some("diamond_pickaxe") if target_block.is_stone_like() => 8.0,
+                Some("iron_pickaxe") if target_block.is_stone_like() => 6.0,
                 Some("stone_pickaxe") if target_block.is_stone_like() => 4.0,
                 Some("wooden_pickaxe") if target_block.is_stone_like() => 2.5,
+                Some("diamond_axe") if target_block.is_wood_like() => 8.0,
+                Some("iron_axe") if target_block.is_wood_like() => 6.0,
+                Some("stone_axe") if target_block.is_wood_like() => 4.0,
                 Some("wooden_axe") if target_block.is_wood_like() => 2.5,
+                Some("diamond_shovel") if target_block.is_dirt_like() => 8.0,
+                Some("iron_shovel") if target_block.is_dirt_like() => 6.0,
+                Some("stone_shovel") if target_block.is_dirt_like() => 4.0,
                 Some("wooden_shovel") if target_block.is_dirt_like() => 2.5,
                 _ => 1.0,
             };
-            let dt = time.delta_secs().min(0.05);
             player.mining += dt * tool_mult / target_block.hardness().max(0.1);
             player.mining >= 1.0
         };
@@ -268,29 +447,59 @@ pub fn block_interaction(
                     if let Some(drop) = target_block.drop_item() {
                         ctx.inventory_ui.inventory.insert(drop, 1);
                     }
+                    let xp = match target_block {
+                        crate::world::Block::DIAMOND_ORE => 5.0,
+                        crate::world::Block::IRON_ORE => 2.5,
+                        crate::world::Block::COAL_ORE => 2.0,
+                        _ if target_block.is_stone_like() => 0.4,
+                        _ if target_block.is_wood_like() => 0.5,
+                        _ => 0.15,
+                    };
+                    let prev_level = player.xp_level;
+                    player.award_xp(xp);
+                    if player.xp_level > prev_level {
+                        ctx.audio.play(crate::audio::Cue::LevelUp);
+                    } else if xp >= 2.0 {
+                        ctx.audio.play(crate::audio::Cue::XpOrb);
+                    }
                 }
+                clear_unsupported_above(
+                    hit.block,
+                    &mut world.0,
+                    settings.0.creative,
+                    &mut ctx.inventory_ui.inventory,
+                );
+                let cx = hit.block.x.div_euclid(crate::world::W as i32);
+                let cz = hit.block.z.div_euclid(crate::world::D as i32);
+                let lit_changed = crate::lighting::propagate_local(&mut world.0.loaded, cx, cz);
                 rebuild_chunks_around(
                     hit.block,
+                    &lit_changed,
+                    player_chunk,
                     &world.0,
                     &render_assets,
                     &mut meshes,
                     &mut commands,
                     &chunk_queries.opaque,
                     &chunk_queries.water,
+                    &mut ctx.entity_map,
                 );
-                ctx.audio.play(crate::audio::Cue::Break);
+                ctx.audio.play(crate::audio::Cue::Break(mat));
             }
             player.mining = 0.0;
             ctx.mining_state.target = None;
+            ctx.mining_state.dig_sound_timer = 0.0;
         }
     } else {
         player.mining = 0.0;
         ctx.mining_state.target = None;
+        ctx.mining_state.dig_sound_timer = 0.0;
     }
 
     // Placing / Interacting (Right Click)
     if mouse.just_pressed(MouseButton::Right) {
-        if target_block == crate::world::Block::CRAFTING_TABLE && !keys.pressed(KeyCode::ShiftLeft) {
+        if target_block == crate::world::Block::CRAFTING_TABLE && !keys.pressed(KeyCode::ShiftLeft)
+        {
             ctx.inventory_ui.open = true;
             if let Ok(mut window) = windows.single_mut() {
                 window.visible = true;
@@ -303,37 +512,85 @@ pub fn block_interaction(
         if place_pos.y >= 0 && place_pos.y < crate::world::H as i32 {
             let existing = world.0.block_at_world(place_pos.x, place_pos.y, place_pos.z);
             if !existing.targetable() {
-                if let Some(item_id) = ctx.inventory_ui
+                if let Some(item_id) = ctx
+                    .inventory_ui
                     .inventory
                     .selected_item()
                     .map(|s| s.id.clone())
                 {
                     if let Some(place_block) = crate::world::Block::from_item_id(&item_id) {
+                        let needs_support = place_block == crate::world::Block::TORCH
+                            || place_block.is_decoration();
+                        let supported = !needs_support
+                            || world
+                                .0
+                                .block_at_world(place_pos.x, place_pos.y - 1, place_pos.z)
+                                .solid();
                         let intersects_player = place_block.solid()
                             && block_intersects_player(place_pos, transform.translation);
-                        if !intersects_player
-                            && world
-                                .0
-                                .set_block_world(place_pos.x, place_pos.y, place_pos.z, place_block)
+                        if supported
+                            && !intersects_player
+                            && world.0.set_block_world(
+                                place_pos.x,
+                                place_pos.y,
+                                place_pos.z,
+                                place_block,
+                            )
                         {
                             if !settings.0.creative {
                                 ctx.inventory_ui.inventory.take_one_selected();
                             }
+                            let cx = place_pos.x.div_euclid(crate::world::W as i32);
+                            let cz = place_pos.z.div_euclid(crate::world::D as i32);
+                            let lit_changed =
+                                crate::lighting::propagate_local(&mut world.0.loaded, cx, cz);
                             rebuild_chunks_around(
                                 place_pos,
+                                &lit_changed,
+                                player_chunk,
                                 &world.0,
                                 &render_assets,
                                 &mut meshes,
                                 &mut commands,
                                 &chunk_queries.opaque,
                                 &chunk_queries.water,
+                                &mut ctx.entity_map,
                             );
-                            ctx.audio.play(crate::audio::Cue::Place);
+                            ctx.audio.play(crate::audio::Cue::Place(
+                                crate::audio::SoundMaterial::from_block(place_block),
+                            ));
                         }
                     }
                 }
             }
         }
+    }
+}
+
+fn clear_unsupported_above(
+    pos: IVec3,
+    world: &mut crate::world::VoxelWorld,
+    creative: bool,
+    inventory: &mut crate::inventory_crafting::Inventory,
+) {
+    let mut y = pos.y + 1;
+    while y < crate::world::H as i32 {
+        let above = world.block_at_world(pos.x, y, pos.z);
+        let fragile = above == crate::world::Block::TORCH
+            || above == crate::world::Block::CACTUS
+            || above.is_decoration();
+        if !fragile {
+            break;
+        }
+        if world.set_block_world(pos.x, y, pos.z, crate::world::Block::AIR) && !creative {
+            if let Some(drop) = above.drop_item() {
+                inventory.insert(drop, 1);
+            }
+        }
+        if above != crate::world::Block::CACTUS {
+            break;
+        }
+        y += 1;
     }
 }
 
@@ -352,14 +609,18 @@ fn block_intersects_player(block_pos: IVec3, eye_pos: Vec3) -> bool {
         && p_max.z > b_min.z
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild_chunks_around(
     pos: IVec3,
+    extra_chunks: &[(i32, i32)],
+    player_chunk: (i32, i32),
     world: &crate::world::VoxelWorld,
     render_assets: &crate::ChunkRenderAssets,
     meshes: &mut Assets<Mesh>,
     commands: &mut Commands,
     chunk_entities: &Query<(Entity, &crate::world::ChunkMesh)>,
     water_entities: &Query<(Entity, &crate::world::ChunkWaterMesh)>,
+    entity_map: &mut crate::ChunkEntityMap,
 ) {
     let cx = pos.x.div_euclid(crate::world::W as i32);
     let cz = pos.z.div_euclid(crate::world::D as i32);
@@ -377,51 +638,233 @@ fn rebuild_chunks_around(
     } else if lz == crate::world::D as i32 - 1 {
         to_rebuild.push((cx, cz + 1));
     }
+    to_rebuild.extend_from_slice(extra_chunks);
+    to_rebuild.sort_unstable();
+    to_rebuild.dedup();
+
+    const SHADOW_RADIUS_SQ: i32 = 7 * 7;
 
     for (rcx, rcz) in to_rebuild {
         let Some(data) = world.loaded.get(&(rcx, rcz)) else {
             continue;
         };
+        let rev = entity_map.edit_revisions.entry((rcx, rcz)).or_insert(0);
+        *rev = rev.wrapping_add(1);
         let built = crate::world::build_chunk_mesh(data, world, render_assets.tile_size);
-        let existing_opaque = chunk_entities
-            .iter()
-            .find(|(_, c)| c.cx == rcx && c.cz == rcz)
-            .map(|(entity, _)| entity);
+        let existing_opaque = entity_map
+            .opaque
+            .get(&(rcx, rcz))
+            .copied()
+            .filter(|&e| chunk_entities.get(e).is_ok())
+            .or_else(|| {
+                chunk_entities
+                    .iter()
+                    .find(|(_, c)| c.cx == rcx && c.cz == rcz)
+                    .map(|(entity, _)| entity)
+            });
         if built.opaque.is_empty() {
-            if let Some(entity) = existing_opaque { commands.entity(entity).despawn(); }
+            if let Some(entity) = existing_opaque {
+                commands.entity(entity).despawn();
+            }
+            entity_map.opaque.remove(&(rcx, rcz));
         } else {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
             if let Some(entity) = existing_opaque {
                 commands.entity(entity).insert(Mesh3d(mesh_handle));
+                entity_map.opaque.insert((rcx, rcz), entity);
             } else {
-                commands.spawn((
-                    Mesh3d(mesh_handle), MeshMaterial3d(render_assets.material.clone()),
+                let mut ec = commands.spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(render_assets.material.clone()),
                     Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
                     crate::world::ChunkMesh { cx: rcx, cz: rcz },
                 ));
+                let dx = rcx - player_chunk.0;
+                let dz = rcz - player_chunk.1;
+                if dx * dx + dz * dz > SHADOW_RADIUS_SQ {
+                    ec.insert(NotShadowCaster);
+                }
+                entity_map.opaque.insert((rcx, rcz), ec.id());
             }
         }
 
-        let existing_water = water_entities
-            .iter()
-            .find(|(_, c)| c.cx == rcx && c.cz == rcz)
-            .map(|(e, _)| e);
+        let existing_water = entity_map
+            .water
+            .get(&(rcx, rcz))
+            .copied()
+            .filter(|&e| water_entities.get(e).is_ok())
+            .or_else(|| {
+                water_entities
+                    .iter()
+                    .find(|(_, c)| c.cx == rcx && c.cz == rcz)
+                    .map(|(e, _)| e)
+            });
         if built.water.is_empty() {
             if let Some(e) = existing_water {
                 commands.entity(e).despawn();
             }
+            entity_map.water.remove(&(rcx, rcz));
         } else {
             let water_handle = meshes.add(built.water.to_bevy_mesh());
             if let Some(e) = existing_water {
                 commands.entity(e).insert(Mesh3d(water_handle));
+                entity_map.water.insert((rcx, rcz), e);
             } else {
-                commands.spawn((
-                    Mesh3d(water_handle),
-                    MeshMaterial3d(render_assets.water_material.clone()),
-                    Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
-                    crate::world::ChunkWaterMesh { cx: rcx, cz: rcz },
-                ));
+                let id = commands
+                    .spawn((
+                        Mesh3d(water_handle),
+                        MeshMaterial3d(render_assets.water_material.clone()),
+                        Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
+                        crate::world::ChunkWaterMesh { cx: rcx, cz: rcz },
+                        NotShadowCaster,
+                    ))
+                    .id();
+                entity_map.water.insert((rcx, rcz), id);
             }
         }
     }
 }
+
+#[derive(Component)]
+pub struct HeldTorchLight;
+
+pub fn update_held_torch_light(
+    time: Res<Time>,
+    session: Res<crate::GameSession>,
+    inv_state: Res<crate::InventoryState>,
+    world: Res<crate::WorldState>,
+    player_query: Query<&Transform, (With<Player>, Without<HeldTorchLight>)>,
+    mut light_query: Query<
+        (&mut PointLight, &mut Transform, &mut Visibility),
+        With<HeldTorchLight>,
+    >,
+) {
+    let Ok((mut light, mut light_tf, mut vis)) = light_query.single_mut() else {
+        return;
+    };
+    let holding_torch = session.screen == crate::AppScreen::Playing
+        && inv_state
+            .inventory
+            .selected_item()
+            .is_some_and(|stack| stack.id == "torch");
+
+    if !holding_torch {
+        if light.intensity != 0.0 {
+            light.intensity = 0.0;
+        }
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+
+    let Ok(player_tf) = player_query.single() else {
+        return;
+    };
+
+    let right = player_tf.right().as_vec3();
+    let up = player_tf.up().as_vec3();
+    let forward = player_tf.forward().as_vec3();
+    let mut light_pos = player_tf.translation + right * 0.28 - up * 0.20 + forward * 0.40;
+    let cell = light_pos.floor().as_ivec3();
+    if world.0.block_at_world(cell.x, cell.y, cell.z).solid() {
+        let fallback = player_tf.translation + right * 0.12 - up * 0.16 + forward * 0.14;
+        let fcell = fallback.floor().as_ivec3();
+        light_pos = if world.0.block_at_world(fcell.x, fcell.y, fcell.z).solid() {
+            player_tf.translation - up * 0.10
+        } else {
+            fallback
+        };
+    }
+
+    let t = time.elapsed_secs();
+    let flicker = 1.0 + (t * 6.7).sin() * 0.035 + (t * 14.3).cos() * 0.02;
+    light.color = Color::srgb(1.0, 0.73, 0.42);
+    light.intensity = 15000.0 * flicker;
+    light.range = 16.0;
+    light.radius = 0.25;
+    light_tf.translation = light_pos;
+    if *vis != Visibility::Inherited {
+        *vis = Visibility::Inherited;
+    }
+}
+
+pub fn sync_block_crack_overlay(
+    mining_state: Res<MiningState>,
+    session: Res<crate::GameSession>,
+    settings: Res<crate::RuntimeSettings>,
+    world: Res<crate::WorldState>,
+    render_assets: Res<crate::ChunkRenderAssets>,
+    player_query: Query<&Player>,
+    mut overlay_query: Query<
+        (
+            &mut Transform,
+            &mut MeshMaterial3d<StandardMaterial>,
+            &mut Visibility,
+        ),
+        With<BlockCrackOverlay>,
+    >,
+) {
+    let Ok((mut tf, mut mat, mut vis)) = overlay_query.single_mut() else {
+        return;
+    };
+    let Ok(player) = player_query.single() else {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    let target = if session.screen == crate::AppScreen::Playing
+        && !settings.0.creative
+        && player.mining > 0.0
+    {
+        mining_state.target
+    } else {
+        None
+    };
+
+    let Some(pos) = target else {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    let block = world.0.block_at_world(pos.x, pos.y, pos.z);
+    if !block.targetable() || block.is_decoration() {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+
+    let stage = ((player.mining.clamp(0.0, 0.999) * 10.0).floor() as usize).min(9);
+    if let Some(stage_mat) = render_assets.crack_materials.get(stage) {
+        if mat.0 != *stage_mat {
+            mat.0 = stage_mat.clone();
+        }
+    }
+
+    let base = pos.as_vec3();
+    match block {
+        crate::world::Block::CACTUS => {
+            tf.translation = base + Vec3::splat(0.5);
+            tf.scale = Vec3::new(0.882, 1.004, 0.882);
+        }
+        crate::world::Block::TORCH => {
+            tf.translation = base + Vec3::new(0.5, 0.3125, 0.5);
+            tf.scale = Vec3::new(0.132, 0.630, 0.132);
+        }
+        _ => {
+            tf.translation = base + Vec3::splat(0.5);
+            tf.scale = Vec3::splat(1.004);
+        }
+    }
+
+    if *vis != Visibility::Inherited {
+        *vis = Visibility::Inherited;
+    }
+}
+
+

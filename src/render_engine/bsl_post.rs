@@ -19,10 +19,23 @@ pub struct BslPostSettings {
     pub vignette: f32,
     pub saturation: f32,
     pub vibrance: f32,
+    pub gamma: f32,
+    pub _pad0: f32,
+    pub _pad1: f32,
+    pub _pad2: f32,
 }
 impl Default for BslPostSettings {
     fn default() -> Self {
-        Self { exposure: 0.0, vignette: 1.06, saturation: 1.0, vibrance: 1.0 }
+        Self {
+            exposure: 0.0,
+            vignette: 1.06,
+            saturation: 1.0,
+            vibrance: 1.0,
+            gamma: 1.0,
+            _pad0: 0.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
+        }
     }
 }
 pub struct BslPostPlugin;

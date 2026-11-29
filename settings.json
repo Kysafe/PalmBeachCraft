@@ -7,9 +7,18 @@
   "muted": false,
   "resource_pack": "resourcepacks",
   "selected_pack": "Faithful 64x - Release 15.zip",
-  "shaders_enabled": false,
-  "shader_profile": "Ultra",
+  "shaders_enabled": true,
+  "shader_profile": "High",
   "anti_aliasing": "smaa",
   "cas_strength": 0.3,
-  "bsl_exposure": 0.0
+  "bsl_exposure": 0.0,
+  "gamma": 0.65,
+  "shadows_enabled": true,
+  "bloom_enabled": true,
+  "saturation": 1.0,
+  "frame_limit": "VSync",
+  "window_width": 3840,
+  "window_height": 2160,
+  "fullscreen": true,
+  "fsr_mode": "Off"
 }
