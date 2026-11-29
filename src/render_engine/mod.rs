@@ -236,6 +236,14 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     }
 }
 
+#[cfg(feature = "solari")]
+type RtCameraQueryData = (
+    Option<&'static mut bevy::solari::prelude::SolariLighting>,
+    Option<&'static mut rt_hybrid::RtHybridSettings>,
+);
+#[cfg(not(feature = "solari"))]
+type RtCameraQueryData = ();
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_post_settings(
     mut commands: Commands,
@@ -248,8 +256,7 @@ fn sync_post_settings(
         Option<&mut fsr::FsrUpscale>,
         Has<TemporalJitter>,
         Has<Smaa>,
-        #[cfg(feature = "solari")] Option<&mut bevy::solari::prelude::SolariLighting>,
-        #[cfg(feature = "solari")] Option<&mut rt_hybrid::RtHybridSettings>,
+        RtCameraQueryData,
     )>,
     mut last_applied_rt: Local<Option<(RenderEngineMode, bool)>>,
 ) {
@@ -291,17 +298,7 @@ fn sync_post_settings(
     let need_depth_prepass = ffx_temporal || eff_mode.uses_solari_gi() || need_hybrid_pass;
     let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
 
-    for (
-        entity,
-        mut post,
-        cas,
-        mut fsr,
-        has_jitter,
-        has_smaa,
-        #[cfg(feature = "solari")] solari_opt,
-        #[cfg(feature = "solari")] hybrid_opt,
-    ) in &mut cameras
-    {
+    for (entity, mut post, cas, mut fsr, has_jitter, has_smaa, rt_cam_data) in &mut cameras {
         post.exposure = exposure;
         post.gamma = gamma;
         post.saturation = saturation;
@@ -321,6 +318,7 @@ fn sync_post_settings(
 
         #[cfg(feature = "solari")]
         {
+            let (solari_opt, hybrid_opt) = rt_cam_data;
             if eff_mode.uses_solari_gi() {
                 let target_solari = solari::solari_lighting_for(eff_mode);
                 if let Some(mut existing_solari) = solari_opt {
@@ -365,7 +363,7 @@ fn sync_post_settings(
             }
         }
         #[cfg(not(feature = "solari"))]
-        let _ = (eff_mode, eff_refl, need_hybrid_pass);
+        let _ = (eff_mode, eff_refl, need_hybrid_pass, rt_cam_data);
 
         if use_fsr {
             let scale = fsr_mode.scale();

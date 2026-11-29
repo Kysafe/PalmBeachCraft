@@ -4062,7 +4062,7 @@ pub struct OptionsAssetParams<'w, 's> {
 pub fn pause_menu_actions(
     mouse: Res<ButtonInput<MouseButton>>,
     mut menu: ResMut<MenuState>,
-    mut settings: ResMut<RuntimeSettings>,
+    settings: Res<RuntimeSettings>,
     mut session: ResMut<GameSession>,
     mut audio: ResMut<AudioState>,
     mut exit: MessageWriter<AppExit>,

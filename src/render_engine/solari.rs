@@ -62,9 +62,9 @@ pub fn solari_lighting_for(mode: RenderEngineMode) -> SolariLighting {
 fn build_rt_standard_material(source: &VoxelMaterial, deferred: bool) -> StandardMaterial {
     let mut material = source.base.clone();
     material.opaque_render_method = if deferred {
-        bevy::pbr::OpaqueRendererMethod::Deferred
+        bevy::material::OpaqueRendererMethod::Deferred
     } else {
-        bevy::pbr::OpaqueRendererMethod::Forward
+        bevy::material::OpaqueRendererMethod::Forward
     };
     material.normal_map_texture = source.extension.normal_height_atlas.clone();
     if let Some(orm) = source.extension.orm_atlas.clone() {
@@ -187,14 +187,14 @@ pub fn sync_chunks(
                 base_color: Color::srgb(1.0, 0.78, 0.42),
                 emissive: LinearRgba::rgb(260.0, 145.0, 48.0),
                 perceptual_roughness: 0.9,
-                opaque_render_method: bevy::pbr::OpaqueRendererMethod::Deferred,
+                opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
                 ..default()
             });
             let lava_emitter_mat = materials.add(StandardMaterial {
                 base_color: Color::srgb(1.0, 0.42, 0.08),
                 emissive: LinearRgba::rgb(85.0, 24.0, 3.5),
                 perceptual_roughness: 0.85,
-                opaque_render_method: bevy::pbr::OpaqueRendererMethod::Deferred,
+                opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
                 ..default()
             });
             let torch_emitter_mesh = meshes.add(build_emitter_box_mesh(Vec3::new(0.14, 0.16, 0.14)));
@@ -258,7 +258,7 @@ pub fn sync_chunks(
                                     TorchRtLight,
                                 ));
                                 count += 1;
-                            } else if block == crate::world::Block::LAVA_SOURCE
+                            } else if block == crate::world::Block::LAVA
                                 && data.get(x, y + 1, z) == crate::world::Block::AIR
                                 && ((x + z) & 1) == 0
                             {
