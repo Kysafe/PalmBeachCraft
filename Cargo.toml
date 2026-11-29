@@ -26,6 +26,7 @@ bevy = { version = "=0.20.1", default-features = false, features = [
     "bevy_text",
     "bevy_sprite",
     "bevy_gizmos",
+    "bevy_gizmos_render",
     "bevy_picking",
     "bevy_audio",
     "mp3",
@@ -42,7 +43,8 @@ bevy = { version = "=0.20.1", default-features = false, features = [
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "exr"] }
+half = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 bincode = "1.3"
 

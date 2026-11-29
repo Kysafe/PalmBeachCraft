@@ -41,6 +41,7 @@ pub struct BlockAtlas {
     pub image: Image,
     pub normal_height_image: Image,
     pub orm_image: Image,
+    pub specular_image: Image,
     pub animation_image: Image,
     pub tile_size: u32,
     pub texture_layout: BlockTextureLayout,
@@ -261,7 +262,32 @@ impl ResourcePack {
         Some(square_rgba(self.texture(logical).ok()?))
     }
 
-    pub fn build_block_atlas(&self) -> BlockAtlas {
+    pub fn build_block_atlas(&self, pbr_format: &str) -> BlockAtlas {
+        let lab = match pbr_format.to_ascii_lowercase().as_str() {
+            "labpbr" => true,
+            "seuspbr" => false,
+            _ => self
+                .root
+                .as_ref()
+                .and_then(|root| {
+                    let path = "assets/minecraft/optifine/texture.properties";
+                    if root.is_dir() {
+                        fs::read(root.join(path)).ok()
+                    } else {
+                        Self::zip_bytes(root, path)
+                    }
+                })
+                .map(|bytes| {
+                    String::from_utf8_lossy(&bytes).lines().any(|line| {
+                        line.split_once('=')
+                            .map(|(key, value)| {
+                                key.trim() == "format" && value.trim().starts_with("lab-pbr")
+                            })
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false),
+        };
         const PATHS: [&str; 60] = [
             "block/grass_block_top",     // 0
             "block/grass_block_side",    // 1
@@ -492,6 +518,8 @@ impl ResourcePack {
         let mut atlas = RgbaImage::new(atlas_size, atlas_size);
         let mut normal_atlas = RgbaImage::new(atlas_size, atlas_size);
         let mut orm_atlas = RgbaImage::new(atlas_size, atlas_size);
+        let mut specular_atlas =
+            RgbaImage::from_pixel(atlas_size, atlas_size, image::Rgba([10, 0, 0, 255]));
         let mut pending_animations = Vec::new();
         let base_tile_count = decoded.len();
 
@@ -521,13 +549,51 @@ impl ResourcePack {
             );
 
             let normal_name = format!("{}_n", paths[slot]);
-            let normal_tile = match load_pack_texture(&normal_name, &mut selected_pack_zip) {
+            let normal_source = load_pack_texture(&normal_name, &mut selected_pack_zip);
+            let mut normal_tile = match normal_source.as_ref() {
                 Some(normal) => resize_tile(&normal.image),
                 None => generate_normal_height_tile(&tile, &paths[slot]),
             };
-            let orm_tile = generate_orm_tile(&tile, &paths[slot]);
+            let mut orm_tile = generate_orm_tile(&tile, &paths[slot]);
+            let mut specular_tile =
+                RgbaImage::from_pixel(cell, cell, image::Rgba([10, 0, 0, 255]));
+            let specular_name = format!("{}_s", paths[slot]);
+            let specular = load_pack_texture(&specular_name, &mut selected_pack_zip)
+                .map(|spec| resize_tile(&spec.image));
+            if (lab && normal_source.is_some()) || specular.is_some() {
+                for y in 0..cell {
+                    for x in 0..cell {
+                        if lab && normal_source.is_some() {
+                            let n = normal_tile.get_pixel_mut(x, y);
+                            orm_tile.get_pixel_mut(x, y)[0] = n[2];
+                            let nx = n[0] as f32 / 127.5 - 1.0;
+                            let ny = n[1] as f32 / 127.5 - 1.0;
+                            n[2] = ((1.0 - nx * nx - ny * ny).max(0.0).sqrt() * 127.5 + 127.5)
+                                .round() as u8;
+                        }
+                        if let Some(spec) = &specular {
+                            let p = spec.get_pixel(x, y);
+                            let orm = orm_tile.get_pixel_mut(x, y);
+                            let (roughness, metallic, f0, emission) =
+                                decode_pbr_specular(p.0, lab);
+                            orm[1] = roughness;
+                            orm[2] = metallic;
+                            let dst = specular_tile.get_pixel_mut(x, y);
+                            dst[0] = f0;
+                            dst[1] = emission;
+                        }
+                    }
+                }
+            }
+
             let col = (slot as u32 % ATLAS_COLS) as i64;
             let row = (slot as u32 / ATLAS_COLS) as i64;
+            image::imageops::replace(
+                &mut specular_atlas,
+                &specular_tile,
+                col * cell as i64,
+                row * cell as i64,
+            );
             image::imageops::replace(&mut atlas, &tile, col * cell as i64, row * cell as i64);
             image::imageops::replace(
                 &mut normal_atlas,
@@ -577,12 +643,23 @@ impl ResourcePack {
                 continue;
             }
             let start_slot = next_animation_slot;
+            let base_col = (animation.base_slot as u32 % ATLAS_COLS) * cell;
+            let base_row = (animation.base_slot as u32 / ATLAS_COLS) * cell;
+            let base_spec_tile =
+                image::imageops::crop_imm(&specular_atlas, base_col, base_row, cell, cell)
+                    .to_image();
             for frame in animation.frames {
                 let tile = frame.image;
                 let normal_tile = generate_normal_height_tile(&tile, &animation.texture_path);
                 let orm_tile = generate_orm_tile(&tile, &animation.texture_path);
                 let col = (next_animation_slot as u32 % ATLAS_COLS) as i64;
                 let row = (next_animation_slot as u32 / ATLAS_COLS) as i64;
+                image::imageops::replace(
+                    &mut specular_atlas,
+                    &base_spec_tile,
+                    col * cell as i64,
+                    row * cell as i64,
+                );
                 image::imageops::replace(&mut atlas, &tile, col * cell as i64, row * cell as i64);
                 image::imageops::replace(
                     &mut normal_atlas,
@@ -664,6 +741,9 @@ impl ResourcePack {
         );
         orm_image.sampler = ImageSampler::Descriptor(Self::nearest_sampler());
 
+        let mut specular_image = orm_image.clone();
+        specular_image.data = Some(specular_atlas.into_raw());
+
         let mut animation_image = Image::new(
             Extent3d {
                 width: ATLAS_COLS,
@@ -681,6 +761,7 @@ impl ResourcePack {
             image,
             normal_height_image,
             orm_image,
+            specular_image,
             animation_image,
             tile_size: cell,
             texture_layout,
@@ -1880,6 +1961,42 @@ mod tests {
         assert_eq!(super::ATLAS_COLS, 44);
         assert!(texture_count + 3 <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
         assert_eq!(super::BLOCK_ATLAS_TILE_SIZE, 64);
+    }
+}
+
+/// Convert LabPBR / SeusPBR `_s` channels into the renderer's linear material maps:
+/// `(roughness, metallic, dielectric_f0, emission)`.
+fn decode_pbr_specular(p: [u8; 4], lab: bool) -> (u8, u8, u8, u8) {
+    let roughness = 255 - p[0];
+    if lab {
+        (
+            roughness,
+            if p[1] >= 230 { 255 } else { 0 },
+            if p[1] < 230 { p[1] } else { 10 },
+            if p[3] == 255 { 0 } else { p[3] },
+        )
+    } else {
+        (roughness, p[1], 10, p[2])
+    }
+}
+
+#[cfg(test)]
+mod pbr_format_tests {
+    use super::decode_pbr_specular;
+
+    #[test]
+    fn lab_dielectric_keeps_f0_and_ignores_opaque_alpha() {
+        assert_eq!(decode_pbr_specular([200, 229, 120, 255], true), (55, 0, 229, 0));
+    }
+
+    #[test]
+    fn lab_metal_threshold_and_emission() {
+        assert_eq!(decode_pbr_specular([255, 230, 0, 254], true), (0, 255, 10, 254));
+    }
+
+    #[test]
+    fn seus_reads_metal_and_emission_from_different_channels() {
+        assert_eq!(decode_pbr_specular([64, 128, 192, 255], false), (191, 128, 10, 192));
     }
 }
 

@@ -11,8 +11,8 @@ struct Settings {
     saturation: f32,
     vibrance: f32,
     gamma: f32,
-    _pad0: f32,
-    _pad1: f32,
+    underwater: f32,
+    lens_flare: f32,
     _pad2: f32,
 }
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -48,12 +48,45 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92,
         c <= vec3<f32>(0.04045));
 }
+fn flare_highlights(uv: vec2<f32>) -> vec3<f32> {
+    let edge = min(uv, 1.0 - uv);
+    let fade = smoothstep(0.0, 0.045, min(edge.x, edge.y));
+    if fade <= 0.0 { return vec3<f32>(0.0); }
+    let hdr = textureSampleLevel(scene, scene_sampler, uv, 0.0).rgb;
+    let peak = max(hdr.r, max(hdr.g, hdr.b));
+    return min(hdr, vec3<f32>(8.0)) * smoothstep(2.4, 4.2, peak) * fade;
+}
+
+fn lens_flare(uv: vec2<f32>) -> vec3<f32> {
+    let axis = uv - vec2<f32>(0.5);
+    let size = vec2<f32>(textureDimensions(scene));
+    let blur_scale = min(size.x, size.y) / size;
+    var ghosts = vec3<f32>(0.0);
+    for (var i = 1; i <= 3; i++) {
+        let source_uv = vec2<f32>(0.5) - axis * (0.4 + f32(i) * 0.49);
+        let spread = blur_scale * (0.008 + 0.005 * f32(i));
+        let dx = vec2<f32>(spread.x, 0.0);
+        let dy = vec2<f32>(0.0, spread.y);
+        let highlights = flare_highlights(source_uv) * 0.28 + 0.18 * (
+            flare_highlights(source_uv + dx) + flare_highlights(source_uv - dx)
+            + flare_highlights(source_uv + dy) + flare_highlights(source_uv - dy));
+        let tint = mix(vec3<f32>(0.46, 0.72, 1.0), vec3<f32>(1.0, 0.7, 0.42), f32(i) / 3.0);
+        ghosts += highlights * tint * (0.042 / f32(i));
+    }
+    return ghosts * (1.0 - smoothstep(0.3, 0.71, length(axis)));
+}
+
 @fragment
 fn fragment(in: FullscreenInput) -> @location(0) vec4<f32> {
     let source = textureSample(scene, scene_sampler, in.uv);
     let radius = length(in.uv - vec2<f32>(0.5));
     let vignette = max(0.0, 1.0 - radius * (radius * 0.3535 + 0.75) * cfg.vignette);
-    let mapped = bsl_tonemap(source.rgb * vignette);
+    var hdr = source.rgb;
+    if cfg.lens_flare > 0.0 {
+        hdr += lens_flare(in.uv);
+    }
+    hdr *= mix(vec3<f32>(1.0), vec3<f32>(0.58, 0.87, 0.96), cfg.underwater);
+    let mapped = bsl_tonemap(hdr * vignette);
     // BSL grades after gamma 2.2. Apply user display gamma, then return linear light
     // so Bevy/sRGB output does not apply a second gamma transform.
     var display = clamp(bsl_saturation(pow(max(mapped, vec3<f32>(1e-5)), vec3<f32>(1.0 / 2.2))), vec3<f32>(0.0), vec3<f32>(1.0));
