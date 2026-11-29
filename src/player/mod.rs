@@ -160,11 +160,11 @@ pub fn move_player(
 
     let upper_in_water = [0.1, 0.85, 1.35].into_iter().any(|drop| {
         let cell = (transform.translation - Vec3::Y * drop).floor().as_ivec3();
-        world.0.block_at_world(cell.x, cell.y, cell.z) == crate::world::Block::WATER
+        world.0.block_at_world(cell.x, cell.y, cell.z).is_water()
     });
     let feet_in_water = [1.55, 1.75].into_iter().any(|drop| {
         let cell = (transform.translation - Vec3::Y * drop).floor().as_ivec3();
-        world.0.block_at_world(cell.x, cell.y, cell.z) == crate::world::Block::WATER
+        world.0.block_at_world(cell.x, cell.y, cell.z).is_water()
     });
     let in_water = upper_in_water || feet_in_water;
 
@@ -361,7 +361,7 @@ pub fn block_interaction(
             dir,
             5.5,
             |cell| world.0.block_at_world(cell.x, cell.y, cell.z),
-            |block| block != crate::world::Block::AIR,
+            |block| block.targetable() || block.is_source_fluid(),
         )
     } else {
         crate::physics::voxel_raycast(origin, dir, 5.5, |cell| {
@@ -535,7 +535,7 @@ pub fn block_interaction(
             .as_deref()
             .map(|id| id.rsplit(':').next().unwrap_or(id));
 
-        // Empty buckets can target the fluid cell itself; scoop exactly that static block.
+        // Empty buckets can target fluid cells directly; only source blocks are collectible.
         if selected_item_path == Some("bucket") && target_block.is_fluid() {
             if let Some(filled_bucket) = target_block.filled_bucket_item() {
                 let can_transform = ctx
@@ -584,7 +584,7 @@ pub fn block_interaction(
             return;
         }
 
-        // A filled bucket places one non-flowing fluid block beside the hit surface.
+        // A filled bucket creates a source block beside the hit surface; the fluid system takes over.
         if let Some(item_id) = selected_item_id.as_deref() {
             if let Some(fluid) = crate::world::Block::from_bucket_item(item_id) {
                 let place_pos = hit.previous;
@@ -618,9 +618,13 @@ pub fn block_interaction(
                                 &chunk_queries,
                                 &mut ctx.entity_map,
                             );
-                            ctx.audio.play(crate::audio::Cue::Place(
-                                crate::audio::SoundMaterial::from_block(fluid),
-                            ));
+                            if fluid.is_lava() {
+                                ctx.audio.play(crate::audio::Cue::LavaHiss);
+                            } else {
+                                ctx.audio.play(crate::audio::Cue::Place(
+                                    crate::audio::SoundMaterial::from_block(fluid),
+                                ));
+                            }
                         } else {
                             world.0.set_block_world(
                                 place_pos.x,

@@ -1,5 +1,5 @@
 use bevy::platform::collections::{HashMap, HashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::super::modding::BlockDef;
 
@@ -62,6 +62,12 @@ impl Biome {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Block(pub u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FluidKind {
+    Water,
+    Lava,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct GeneratedBlockInfo {
@@ -134,8 +140,41 @@ impl Block {
     pub const PINK_TULIP: Self = Self(48);
     pub const BLUE_ORCHID: Self = Self(49);
     pub const DEAD_BUSH: Self = Self(50);
-    /// Appended after the Java 26.3 generated block range (51..=1133).
+    /// Still/source lava, appended after the Java 26.3 generated block range (51..=1133).
     pub const LAVA: Self = Self(1134);
+
+    // Flow levels are persisted as append-only block IDs. Level 1 is nearest to a
+    // source; the falling variants render at full height while descending.
+    const FLOWING_WATER_START: u16 = 1135;
+    const FALLING_WATER_START: u16 = 1142;
+    const FLOWING_LAVA_START: u16 = 1149;
+    const FALLING_LAVA_START: u16 = 1156;
+    const MAX_FLOW_LEVEL: u8 = 7;
+
+    pub fn flowing_water(level: u8, falling: bool) -> Self {
+        let level = level.clamp(1, Self::MAX_FLOW_LEVEL) as u16;
+        Self(if falling {
+            Self::FALLING_WATER_START + level - 1
+        } else {
+            Self::FLOWING_WATER_START + level - 1
+        })
+    }
+
+    pub fn flowing_lava(level: u8, falling: bool) -> Self {
+        let level = level.clamp(1, Self::MAX_FLOW_LEVEL) as u16;
+        Self(if falling {
+            Self::FALLING_LAVA_START + level - 1
+        } else {
+            Self::FLOWING_LAVA_START + level - 1
+        })
+    }
+
+    pub fn flowing(kind: FluidKind, level: u8, falling: bool) -> Self {
+        match kind {
+            FluidKind::Water => Self::flowing_water(level, falling),
+            FluidKind::Lava => Self::flowing_lava(level, falling),
+        }
+    }
 
     fn generated_info(self) -> Option<&'static GeneratedBlockInfo> {
         let index = self.0.checked_sub(GENERATED_BLOCK_START_ID)? as usize;
@@ -160,6 +199,9 @@ impl Block {
     }
 
     pub fn is_opaque(self) -> bool {
+        if self.is_water() {
+            return false;
+        }
         if let Some(info) = self.generated_info() {
             return info.opaque;
         }
@@ -173,14 +215,53 @@ impl Block {
         self.is_opaque() && !self.is_leaves()
     }
 
-    /// Water and lava are static, non-colliding fluid blocks. They do not flow or spread.
+    pub fn fluid_kind(self) -> Option<FluidKind> {
+        match self.0 {
+            4 | 1135..=1148 => Some(FluidKind::Water),
+            1134 | 1149..=1162 => Some(FluidKind::Lava),
+            _ => None,
+        }
+    }
+
+    /// Source blocks have level zero; flowing levels range from one to seven.
+    pub fn fluid_level(self) -> Option<u8> {
+        match self.0 {
+            4 | 1134 => Some(0),
+            1135..=1141 => Some((self.0 - 1134) as u8),
+            1142..=1148 => Some((self.0 - 1141) as u8),
+            1149..=1155 => Some((self.0 - 1148) as u8),
+            1156..=1162 => Some((self.0 - 1155) as u8),
+            _ => None,
+        }
+    }
+
+    pub fn is_falling_fluid(self) -> bool {
+        matches!(self.0, 1142..=1148 | 1156..=1162)
+    }
+
+    pub fn is_source_fluid(self) -> bool {
+        self.fluid_level() == Some(0)
+    }
+
+    pub fn is_flowing_fluid(self) -> bool {
+        self.fluid_level().is_some_and(|level| level > 0)
+    }
+
+    pub fn is_water(self) -> bool {
+        matches!(self.0, 4 | 1135..=1148)
+    }
+
+    pub fn is_lava(self) -> bool {
+        matches!(self.0, 1134 | 1149..=1162)
+    }
+
     pub fn is_fluid(self) -> bool {
-        matches!(self, Self::WATER | Self::LAVA)
+        self.fluid_kind().is_some()
     }
 
     pub fn is_translucent(self) -> bool {
         // Lava uses the opaque voxel material; water and ice use the blended mesh/material.
-        matches!(self.0, 4 | 10)
+        self.is_water() || self == Self::ICE
     }
 
     pub fn targetable(self) -> bool {
@@ -351,7 +432,7 @@ impl Block {
             .find_map(|&(item_id, block)| (item_id == id).then_some(block))
     }
 
-    /// Resolve one of the supported filled buckets to its static fluid block.
+    /// Resolve one of the supported filled buckets to its source fluid block.
     pub fn from_bucket_item(id: &str) -> Option<Self> {
         match id.rsplit(':').next().unwrap_or(id) {
             "water_bucket" => Some(Self::WATER),
@@ -361,10 +442,12 @@ impl Block {
     }
 
     pub fn filled_bucket_item(self) -> Option<&'static str> {
-        match self {
-            Self::WATER => Some("water_bucket"),
-            Self::LAVA => Some("lava_bucket"),
-            _ => None,
+        if !self.is_source_fluid() {
+            return None;
+        }
+        match self.fluid_kind()? {
+            FluidKind::Water => Some("water_bucket"),
+            FluidKind::Lava => Some("lava_bucket"),
         }
     }
 }
@@ -426,12 +509,18 @@ impl ChunkData {
     }
 }
 
+pub fn can_fluid_displace(block: Block) -> bool {
+    block == Block::AIR || (!block.is_fluid() && !block.solid())
+}
+
 #[derive(bevy::prelude::Resource)]
 pub struct VoxelWorld {
     pub seed: u64,
     pub loaded: HashMap<(i32, i32), ChunkData>,
     pub custom_blocks: BTreeMap<String, BlockDef>,
     pub dirty_chunks: HashSet<(i32, i32)>,
+    pending_fluid_updates: VecDeque<(i32, i32, i32)>,
+    queued_fluid_updates: HashSet<(i32, i32, i32)>,
 }
 
 impl VoxelWorld {
@@ -441,7 +530,119 @@ impl VoxelWorld {
             loaded: HashMap::new(),
             custom_blocks,
             dirty_chunks: HashSet::new(),
+            pending_fluid_updates: VecDeque::new(),
+            queued_fluid_updates: HashSet::new(),
         }
+    }
+
+    pub fn clear_fluid_updates(&mut self) {
+        self.pending_fluid_updates.clear();
+        self.queued_fluid_updates.clear();
+    }
+
+    pub fn pending_fluid_update_count(&self) -> usize {
+        self.pending_fluid_updates.len()
+    }
+
+    pub fn deactivate_fluid_updates_in_chunk(&mut self, cx: i32, cz: i32) {
+        self.pending_fluid_updates.retain(|&(x, _, z)| {
+            x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz
+        });
+        self.queued_fluid_updates.retain(|&(x, _, z)| {
+            x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz
+        });
+    }
+
+    pub fn enqueue_fluid_update(&mut self, x: i32, y: i32, z: i32) {
+        if y < 0 || y >= H as i32 || !self.is_chunk_loaded(x, z) {
+            return;
+        }
+        let pos = (x, y, z);
+        if self.queued_fluid_updates.insert(pos) {
+            self.pending_fluid_updates.push_back(pos);
+        }
+    }
+
+    pub fn pop_fluid_update(&mut self) -> Option<(i32, i32, i32)> {
+        let pos = self.pending_fluid_updates.pop_front()?;
+        self.queued_fluid_updates.remove(&pos);
+        Some(pos)
+    }
+
+    /// Activate fluid cells that can currently advance, and wake existing fluid
+    /// at the newly loaded chunk's borders so flows resume after streaming.
+    pub fn activate_fluid_updates_in_chunk(&mut self, cx: i32, cz: i32) {
+        let Some(chunk) = self.loaded.get(&(cx, cz)) else {
+            return;
+        };
+        let fluid_positions: Vec<_> = chunk
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                if !block.is_fluid() {
+                    return None;
+                }
+                let x = index % W;
+                let z = (index / W) % D;
+                let y = index / (W * D);
+                Some((cx * W as i32 + x as i32, y as i32, cz * D as i32 + z as i32, *block))
+            })
+            .collect();
+
+        for (x, y, z, block) in fluid_positions {
+            if self.fluid_needs_update(x, y, z, block) {
+                self.enqueue_fluid_update(x, y, z);
+            }
+        }
+
+        let min_x = cx * W as i32;
+        let min_z = cz * D as i32;
+        let max_x = min_x + W as i32 - 1;
+        let max_z = min_z + D as i32 - 1;
+        for y in 0..H as i32 {
+            for offset in 0..W as i32 {
+                for (nx, nz) in [
+                    (min_x - 1, min_z + offset),
+                    (max_x + 1, min_z + offset),
+                    (min_x + offset, min_z - 1),
+                    (min_x + offset, max_z + 1),
+                ] {
+                    if self.block_at_world(nx, y, nz).is_fluid() {
+                        self.enqueue_fluid_update(nx, y, nz);
+                    }
+                }
+            }
+        }
+    }
+
+    fn fluid_needs_update(&self, x: i32, y: i32, z: i32, block: Block) -> bool {
+        if block.is_flowing_fluid() {
+            return true;
+        }
+        let Some(kind) = block.fluid_kind() else {
+            return false;
+        };
+        let below = (x, y - 1, z);
+        if self.is_chunk_loaded(below.0, below.2) {
+            let b = self.block_at_world(below.0, below.1, below.2);
+            if can_fluid_displace(b) || b.fluid_kind().is_some_and(|other| other != kind) {
+                return true;
+            }
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, nz) = (x + dx, z + dz);
+            if !self.is_chunk_loaded(nx, nz) {
+                continue;
+            }
+            let neighbor = self.block_at_world(nx, y, nz);
+            if can_fluid_displace(neighbor)
+                || neighbor.fluid_kind().is_some_and(|other| other != kind)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn climate_at(&self, world_x: i32, world_z: i32) -> (Biome, f32, f32, f32, f32) {
@@ -587,9 +788,29 @@ impl VoxelWorld {
         let Some(chunk) = self.loaded.get_mut(&(cx, cz)) else {
             return false;
         };
+        let old = chunk.get(local_x as i32, y, local_z as i32);
+        if old == block {
+            return true;
+        }
         chunk.set(local_x, y as usize, local_z, block);
 
         self.dirty_chunks.insert((cx, cz));
+        if block.is_fluid() {
+            self.enqueue_fluid_update(x, y, z);
+        }
+        for (dx, dy, dz) in [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            if self.block_at_world(nx, ny, nz).is_fluid() {
+                self.enqueue_fluid_update(nx, ny, nz);
+            }
+        }
         true
     }
 
@@ -1354,6 +1575,26 @@ mod tests {
         assert_eq!(Block::WATER.filled_bucket_item(), Some("water_bucket"));
         assert_eq!(Block::LAVA.filled_bucket_item(), Some("lava_bucket"));
         assert_eq!(Block::from_item_id("lava_bucket"), None);
+
+        let flowing_water = Block::flowing_water(3, false);
+        let falling_water = Block::flowing_water(3, true);
+        let flowing_lava = Block::flowing_lava(3, false);
+        let falling_lava = Block::flowing_lava(3, true);
+        assert_eq!(flowing_water.0, 1137);
+        assert_eq!(falling_water.0, 1144);
+        assert_eq!(flowing_lava.0, 1151);
+        assert_eq!(falling_lava.0, 1158);
+        for fluid in [flowing_water, falling_water, flowing_lava, falling_lava] {
+            assert!(fluid.is_fluid());
+            assert!(!fluid.solid());
+            assert!(!fluid.targetable());
+            assert!(fluid.filled_bucket_item().is_none());
+        }
+        assert!(flowing_water.is_translucent());
+        assert!(falling_water.is_water());
+        assert!(flowing_lava.is_opaque());
+        assert!(falling_lava.is_lava());
+        assert!(falling_lava.is_falling_fluid());
     }
 
     #[test]

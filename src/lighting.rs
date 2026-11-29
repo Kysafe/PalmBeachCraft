@@ -54,10 +54,12 @@ fn seed_chunk_columns(
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
-                let emission = match b {
-                    Block::TORCH => 14,
-                    Block::LAVA => 15,
-                    _ => 0,
+                let emission = if b == Block::TORCH {
+                    14
+                } else if b.is_lava() {
+                    15
+                } else {
+                    0
                 };
                 if emission > 0 {
                     chunk.block_light[idx] = emission;
@@ -70,7 +72,7 @@ fn seed_chunk_columns(
                     } else {
                         light = 0;
                     }
-                } else if matches!(b, Block::WATER | Block::ICE) {
+                } else if b.is_water() || b == Block::ICE {
                     light = light.saturating_sub(2);
                 }
 
@@ -217,10 +219,12 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
-                let emission = match b {
-                    Block::TORCH => 14,
-                    Block::LAVA => 15,
-                    _ => 0,
+                let emission = if b == Block::TORCH {
+                    14
+                } else if b.is_lava() {
+                    15
+                } else {
+                    0
                 };
                 if emission > 0 {
                     chunk.block_light[idx] = emission;
@@ -233,7 +237,7 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                     } else {
                         light = 0;
                     }
-                } else if matches!(b, Block::WATER | Block::ICE) {
+                } else if b.is_water() || b == Block::ICE {
                     light = light.saturating_sub(2);
                 }
 
@@ -484,8 +488,11 @@ mod tests {
     fn lava_emits_maximum_block_light() {
         let mut chunk = ChunkData::new(0, 0);
         chunk.set(8, 8, 8, Block::LAVA);
+        chunk.set(4, 8, 4, Block::flowing_lava(1, false));
         compute_chunk_light(&mut chunk);
         assert_eq!(chunk.block_light[ChunkData::idx(8, 8, 8)], 15);
         assert_eq!(chunk.block_light[ChunkData::idx(9, 8, 8)], 14);
+        assert_eq!(chunk.block_light[ChunkData::idx(4, 8, 4)], 15);
+        assert_eq!(chunk.block_light[ChunkData::idx(5, 8, 4)], 14);
     }
 }
