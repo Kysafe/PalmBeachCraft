@@ -531,6 +531,7 @@ fn main() {
                 ui_hud::toggle_pause,
                 ui_hud::handle_hotbar,
                 ui_hud::inventory_interactions,
+                ui_hud::scroll_creative_catalog.after(ui_hud::inventory_interactions),
                 ui_hud::refresh_hud,
                 ui_hud::update_title_effects,
                 ui_hud::update_stone_buttons,
@@ -1262,16 +1263,30 @@ pub fn enter_world(
         render_assets.tile_size,
     );
 
-    let spawn_pos = if is_new_world {
+    let is_debug_showcase = meta.seed == world::DEBUG_SHOWCASE_SEED;
+    let use_debug_spawn = is_new_world && is_debug_showcase;
+    let spawn_pos = if use_debug_spawn {
+        Vec3::from_array(world::DEBUG_SHOWCASE_SPAWN)
+    } else if is_new_world {
         find_surface_spawn(&world.0, 0, 1)
     } else {
         Vec3::from_array(meta.player_pos)
     };
+    let spawn_yaw = if use_debug_spawn {
+        world::DEBUG_SHOWCASE_YAW
+    } else {
+        meta.player_yaw
+    };
+    let spawn_pitch = if use_debug_spawn {
+        world::DEBUG_SHOWCASE_PITCH
+    } else {
+        meta.player_pitch
+    };
 
     if let Ok((mut transform, mut player)) = player_query.single_mut() {
         transform.translation = spawn_pos;
-        player.yaw = meta.player_yaw;
-        player.pitch = meta.player_pitch;
+        player.yaw = spawn_yaw;
+        player.pitch = spawn_pitch;
         transform.rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.0);
         player.velocity = Vec3::ZERO;
         player.health = meta.health;
@@ -1293,6 +1308,8 @@ pub fn enter_world(
 
     let mut saved_meta = meta;
     saved_meta.player_pos = spawn_pos.to_array();
+    saved_meta.player_yaw = spawn_yaw;
+    saved_meta.player_pitch = spawn_pitch;
     saved_meta.last_played_epoch = save_load::current_epoch();
     let _ = save_load::save_world_meta(&saved_meta);
 
