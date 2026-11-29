@@ -2006,7 +2006,7 @@ fn raw_fluid_height(block: Block) -> Option<f32> {
 /// Computes the shared Minecraft-style corner height at grid vertex `(cx, y, cz)`,
 /// blending the 2x2 neighborhood `(cx - 1..=cx, cz - 1..=cz)` while preventing
 /// dry air diagonally behind two solid walls from depressing an interior corner.
-fn fluid_corner_height<S: NeighborLookup>(
+fn fluid_corner_height<S: MeshVoxelSource>(
     chunk: &ChunkData,
     source: &S,
     cx: i32,
@@ -2073,7 +2073,7 @@ fn fluid_corner_height<S: NeighborLookup>(
     }
 }
 
-fn fluid_corner_light<S: NeighborLookup>(
+fn fluid_corner_light<S: MeshVoxelSource>(
     chunk: &ChunkData,
     source: &S,
     cx: i32,
@@ -2093,7 +2093,7 @@ fn fluid_corner_light<S: NeighborLookup>(
     [sky_sum as f32 / 60.0, blk_sum as f32 / 60.0]
 }
 
-fn fluid_effective_decay<S: NeighborLookup>(
+fn fluid_effective_decay<S: MeshVoxelSource>(
     chunk: &ChunkData,
     source: &S,
     x: i32,
@@ -2118,7 +2118,7 @@ fn fluid_effective_decay<S: NeighborLookup>(
     Some(b.fluid_level().unwrap_or(1) as i32)
 }
 
-fn fluid_flow_vector<S: NeighborLookup>(
+fn fluid_flow_vector<S: MeshVoxelSource>(
     chunk: &ChunkData,
     source: &S,
     x: i32,
@@ -2221,7 +2221,7 @@ fn fluid_side_uv_quad(slot: usize, h_left: f32, h_right: f32) -> [[f32; 2]; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_fluid_cell<S: NeighborLookup>(
+fn emit_fluid_cell<S: MeshVoxelSource>(
     target: &mut BuiltMesh,
     block: Block,
     x: i32,
