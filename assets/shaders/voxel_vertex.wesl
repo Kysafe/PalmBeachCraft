@@ -4,6 +4,16 @@ import bevy_pbr::render::mesh_view_bindings::globals;
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
+fn sway_leaves_pos(world_pos: vec4<f32>, t: f32) -> vec4<f32> {
+    var out = world_pos;
+    let px = world_pos.x * 0.72 + world_pos.y * 0.43 + world_pos.z * 0.58;
+    let pz = world_pos.z * 0.69 + world_pos.y * 0.37 - world_pos.x * 0.49;
+    out.x += sin(t * 1.45 + px) * 0.045 + cos(t * 2.55 + world_pos.x * 1.31 - world_pos.z * 0.94) * 0.018;
+    out.y += sin(t * 1.90 + world_pos.x * 0.53 + world_pos.z * 0.67 + world_pos.y * 0.41) * 0.024;
+    out.z += cos(t * 1.35 + pz) * 0.040;
+    return out;
+}
+
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
@@ -23,10 +33,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         var swayed_pos = world_pos;
 
         @if(VERTEX_UVS_B) {
-            // Only sway upper vertices of cross-quad plants (1.5 < uv_b.y < 3.5).
-            // Tree canopy leaves keep exact vertex positions so greedy-merged leaf faces
-            // never split apart or reveal gaps against trunks and neighboring leaves.
-            if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
+            if vertex.uv_b.y > 3.5 {
+                swayed_pos = sway_leaves_pos(world_pos, globals.time);
+            } else if vertex.uv_b.y > 1.5 {
                 let local_h = fract(vertex.position.y);
                 if local_h > 0.1 {
                     let t = globals.time;

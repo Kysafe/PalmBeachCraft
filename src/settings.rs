@@ -331,6 +331,7 @@ pub struct GameSettings {
     pub cas_strength: f32,
     pub bsl_exposure: f32,
     pub gamma: f32,
+    pub ambient_light: f32,
     pub shadows_enabled: bool,
     pub bloom_enabled: bool,
     pub saturation: f32,
@@ -374,6 +375,7 @@ impl Default for GameSettings {
             cas_strength: 0.3,
             bsl_exposure: 0.0,
             gamma: 1.0,
+            ambient_light: 1.0,
             shadows_enabled: true,
             bloom_enabled: true,
             saturation: 1.0,
@@ -404,6 +406,11 @@ impl GameSettings {
         }
         if !settings.gamma.is_finite() || settings.gamma <= 0.0 {
             settings.gamma = 1.0;
+        }
+        if !settings.ambient_light.is_finite() {
+            settings.ambient_light = 1.0;
+        } else {
+            settings.ambient_light = settings.ambient_light.clamp(0.0, 2.0);
         }
         if !settings.saturation.is_finite() {
             settings.saturation = 1.0;
@@ -586,6 +593,28 @@ impl GameSettings {
         self.gamma = PRESETS[next];
     }
 
+    pub fn step_ambient_light(&mut self, forward: bool) {
+        const PRESETS: &[f32] = &[0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+        let idx = PRESETS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - self.ambient_light)
+                    .abs()
+                    .partial_cmp(&(*b - self.ambient_light).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(4);
+        let len = PRESETS.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        self.ambient_light = PRESETS[next];
+    }
+
     pub fn step_music_album(&mut self, albums: &[String], forward: bool) {
         let mut options = Vec::with_capacity(albums.len() + 1);
         options.push("All".to_string());
@@ -670,6 +699,10 @@ mod tests {
         let mut s = GameSettings::default();
         s.step_gamma(true);
         assert!((s.gamma - 1.2).abs() < 1e-5);
+        s.step_ambient_light(true);
+        assert!((s.ambient_light - 1.25).abs() < 1e-5);
+        s.step_ambient_light(false);
+        assert!((s.ambient_light - 1.0).abs() < 1e-5);
         let albums = vec!["VolumeAlpha".to_string(), "Nether".to_string()];
         s.step_music_album(&albums, true);
         assert_eq!(s.music_album, "VolumeAlpha");

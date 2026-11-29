@@ -1,5 +1,5 @@
 use bevy::platform::collections::{HashMap, HashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::super::modding::BlockDef;
 
@@ -7,6 +7,23 @@ pub const W: usize = 16;
 pub const H: usize = 128;
 pub const D: usize = 16;
 pub const SEA_LEVEL: usize = 58;
+
+/// Enter `debug` as a world seed to generate the flat block showcase.
+/// The hexadecimal bytes spell `PBCDEBUG`, making the seed easy to identify in F3.
+pub const DEBUG_SHOWCASE_SEED: u64 = 0x5042_4344_4542_5547;
+pub const DEBUG_SHOWCASE_FLOOR_Y: usize = 63;
+pub const DEBUG_SHOWCASE_COLUMNS: usize = 32;
+pub const DEBUG_SHOWCASE_SPAWN: [f32; 3] = [
+    0.5,
+    DEBUG_SHOWCASE_FLOOR_Y as f32 + 2.8,
+    10.5,
+];
+pub const DEBUG_SHOWCASE_YAW: f32 = std::f32::consts::PI;
+pub const DEBUG_SHOWCASE_PITCH: f32 = -0.12;
+
+const DEBUG_SHOWCASE_START_X: i32 = -31;
+const DEBUG_SHOWCASE_START_Z: i32 = 16;
+const DEBUG_SHOWCASE_SPACING: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Biome {
@@ -45,6 +62,29 @@ impl Biome {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Block(pub u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FluidKind {
+    Water,
+    Lava,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedBlockInfo {
+    pub item_id: &'static str,
+    pub solid: bool,
+    pub opaque: bool,
+    pub leaves: bool,
+    pub decoration: bool,
+}
+
+/// IDs 0..=50 are the original persisted block values. New catalog entries are
+/// append-only so existing world deltas keep their meaning.
+pub const GENERATED_BLOCK_START_ID: u16 = 51;
+
+#[path = "generated_block_catalog.rs"]
+mod generated_block_catalog;
+pub use generated_block_catalog::{GENERATED_BLOCKS, PLACEABLE_BLOCK_ITEMS};
 
 impl Block {
     pub const AIR: Self = Self(0);
@@ -100,30 +140,138 @@ impl Block {
     pub const PINK_TULIP: Self = Self(48);
     pub const BLUE_ORCHID: Self = Self(49);
     pub const DEAD_BUSH: Self = Self(50);
+    /// Still/source lava, appended after the Java 26.3 generated block range (51..=1133).
+    pub const LAVA: Self = Self(1134);
+
+    // Flow levels are persisted as append-only block IDs. Level 1 is nearest to a
+    // source; the falling variants render at full height while descending.
+    const FLOWING_WATER_START: u16 = 1135;
+    const FALLING_WATER_START: u16 = 1142;
+    const FLOWING_LAVA_START: u16 = 1149;
+    const FALLING_LAVA_START: u16 = 1156;
+    const MAX_FLOW_LEVEL: u8 = 7;
+
+    pub fn flowing_water(level: u8, falling: bool) -> Self {
+        let level = level.clamp(1, Self::MAX_FLOW_LEVEL) as u16;
+        Self(if falling {
+            Self::FALLING_WATER_START + level - 1
+        } else {
+            Self::FLOWING_WATER_START + level - 1
+        })
+    }
+
+    pub fn flowing_lava(level: u8, falling: bool) -> Self {
+        let level = level.clamp(1, Self::MAX_FLOW_LEVEL) as u16;
+        Self(if falling {
+            Self::FALLING_LAVA_START + level - 1
+        } else {
+            Self::FLOWING_LAVA_START + level - 1
+        })
+    }
+
+    pub fn flowing(kind: FluidKind, level: u8, falling: bool) -> Self {
+        match kind {
+            FluidKind::Water => Self::flowing_water(level, falling),
+            FluidKind::Lava => Self::flowing_lava(level, falling),
+        }
+    }
+
+    fn generated_info(self) -> Option<&'static GeneratedBlockInfo> {
+        let index = self.0.checked_sub(GENERATED_BLOCK_START_ID)? as usize;
+        GENERATED_BLOCKS.get(index)
+    }
 
     pub fn solid(self) -> bool {
-        !matches!(
-            self.0,
-            0 | 4 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
-        )
+        if self.is_fluid() {
+            return false;
+        }
+        if let Some(info) = self.generated_info() {
+            return info.solid;
+        }
+        !matches!(self.0, 0 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50)
+    }
+
+    pub fn is_leaves(self) -> bool {
+        if self.generated_info().is_some_and(|info| info.leaves) {
+            return true;
+        }
+        matches!(self.0, 6 | 12 | 14 | 34 | 36 | 38 | 40)
     }
 
     pub fn is_opaque(self) -> bool {
+        if self.is_water() {
+            return false;
+        }
+        if let Some(info) = self.generated_info() {
+            return info.opaque;
+        }
         !matches!(
             self.0,
             0 | 4 | 10 | 15 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
         )
     }
 
+    pub fn is_opaque_for_culling(self) -> bool {
+        self.is_opaque() && !self.is_leaves() && !self.is_fluid()
+    }
+
+    pub fn fluid_kind(self) -> Option<FluidKind> {
+        match self.0 {
+            4 | 1135..=1148 => Some(FluidKind::Water),
+            1134 | 1149..=1162 => Some(FluidKind::Lava),
+            _ => None,
+        }
+    }
+
+    /// Source blocks have level zero; flowing levels range from one to seven.
+    pub fn fluid_level(self) -> Option<u8> {
+        match self.0 {
+            4 | 1134 => Some(0),
+            1135..=1141 => Some((self.0 - 1134) as u8),
+            1142..=1148 => Some((self.0 - 1141) as u8),
+            1149..=1155 => Some((self.0 - 1148) as u8),
+            1156..=1162 => Some((self.0 - 1155) as u8),
+            _ => None,
+        }
+    }
+
+    pub fn is_falling_fluid(self) -> bool {
+        matches!(self.0, 1142..=1148 | 1156..=1162)
+    }
+
+    pub fn is_source_fluid(self) -> bool {
+        self.fluid_level() == Some(0)
+    }
+
+    pub fn is_flowing_fluid(self) -> bool {
+        self.fluid_level().is_some_and(|level| level > 0)
+    }
+
+    pub fn is_water(self) -> bool {
+        matches!(self.0, 4 | 1135..=1148)
+    }
+
+    pub fn is_lava(self) -> bool {
+        matches!(self.0, 1134 | 1149..=1162)
+    }
+
+    pub fn is_fluid(self) -> bool {
+        self.fluid_kind().is_some()
+    }
+
     pub fn is_translucent(self) -> bool {
-        matches!(self.0, 4 | 10)
+        // Lava uses the opaque voxel material; water and ice use the blended mesh/material.
+        self.is_water() || self == Self::ICE
     }
 
     pub fn targetable(self) -> bool {
-        !matches!(self.0, 0 | 4)
+        self != Self::AIR && !self.is_fluid()
     }
 
     pub fn is_decoration(self) -> bool {
+        if let Some(info) = self.generated_info() {
+            return info.decoration;
+        }
         matches!(self.0, 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50)
     }
 
@@ -267,62 +415,54 @@ impl Block {
             Self::FLOWER_YELLOW => Some("flower_yellow"),
             Self::PINK_TULIP => Some("pink_tulip"),
             Self::BLUE_ORCHID => Some("blue_orchid"),
+            Self::TALL_GRASS => Some("tall_grass"),
+            Self::BUSH => Some("bush"),
+            Self::PEBBLES => Some("pebbles"),
+            Self::SMALL_ROCK => Some("small_rock"),
+            Self::FERN => Some("fern"),
+            Self::DEAD_BUSH => Some("dead_bush"),
             _ => None,
         }
     }
 
     pub fn from_item_id(id: &str) -> Option<Self> {
-        match id {
-            "grass_block" => Some(Self::GRASS),
-            "dirt" => Some(Self::DIRT),
-            "stone" => Some(Self::STONE),
-            "cobblestone" => Some(Self::COBBLESTONE),
-            "oak_log" => Some(Self::LOG),
-            "spruce_log" => Some(Self::SPRUCE_LOG),
-            "birch_log" => Some(Self::BIRCH_LOG),
-            "acacia_log" => Some(Self::ACACIA_LOG),
-            "jungle_log" => Some(Self::JUNGLE_LOG),
-            "cherry_log" => Some(Self::CHERRY_LOG),
-            "dark_oak_log" => Some(Self::DARK_OAK_LOG),
-            "oak_leaves" => Some(Self::LEAVES),
-            "spruce_leaves" => Some(Self::SPRUCE_LEAVES),
-            "birch_leaves" => Some(Self::BIRCH_LEAVES),
-            "acacia_leaves" => Some(Self::ACACIA_LEAVES),
-            "jungle_leaves" => Some(Self::JUNGLE_LEAVES),
-            "cherry_leaves" => Some(Self::CHERRY_LEAVES),
-            "dark_oak_leaves" => Some(Self::DARK_OAK_LEAVES),
-            "sand" => Some(Self::SAND),
-            "red_sand" => Some(Self::RED_SAND),
-            "sandstone" => Some(Self::SANDSTONE),
-            "terracotta" => Some(Self::TERRACOTTA),
-            "red_terracotta" => Some(Self::RED_TERRACOTTA),
-            "orange_terracotta" => Some(Self::ORANGE_TERRACOTTA),
-            "snow" => Some(Self::SNOW),
-            "ice" => Some(Self::ICE),
-            "packed_ice" => Some(Self::PACKED_ICE),
-            "blue_ice" => Some(Self::BLUE_ICE),
-            "mud" => Some(Self::MUD),
-            "clay" => Some(Self::CLAY),
-            "podzol" => Some(Self::PODZOL),
-            "moss_block" => Some(Self::MOSS_BLOCK),
-            "cactus" => Some(Self::CACTUS),
-            "coal_ore" => Some(Self::COAL_ORE),
-            "iron_ore" => Some(Self::IRON_ORE),
-            "diamond_ore" => Some(Self::DIAMOND_ORE),
-            "oak_planks" => Some(Self::OAK_PLANKS),
-            "crafting_table" => Some(Self::CRAFTING_TABLE),
-            "torch" => Some(Self::TORCH),
-            "tall_grass" => Some(Self::TALL_GRASS),
-            "flower_red" => Some(Self::FLOWER_RED),
-            "flower_yellow" => Some(Self::FLOWER_YELLOW),
-            "bush" => Some(Self::BUSH),
-            "fern" => Some(Self::FERN),
-            "pink_tulip" => Some(Self::PINK_TULIP),
-            "blue_orchid" => Some(Self::BLUE_ORCHID),
-            "dead_bush" => Some(Self::DEAD_BUSH),
+        let id = id.rsplit(':').next().unwrap_or(id);
+        PLACEABLE_BLOCK_ITEMS
+            .iter()
+            .find_map(|&(item_id, block)| (item_id == id).then_some(block))
+    }
+
+    /// Resolve one of the supported filled buckets to its source fluid block.
+    pub fn from_bucket_item(id: &str) -> Option<Self> {
+        match id.rsplit(':').next().unwrap_or(id) {
+            "water_bucket" => Some(Self::WATER),
+            "lava_bucket" => Some(Self::LAVA),
             _ => None,
         }
     }
+
+    pub fn filled_bucket_item(self) -> Option<&'static str> {
+        if !self.is_source_fluid() {
+            return None;
+        }
+        match self.fluid_kind()? {
+            FluidKind::Water => Some("water_bucket"),
+            FluidKind::Lava => Some("lava_bucket"),
+        }
+    }
+}
+
+/// Returns the world-space X/Z cell for an item in the regular debug grid.
+pub fn debug_showcase_block_position(index: usize) -> Option<(i32, i32)> {
+    if index >= PLACEABLE_BLOCK_ITEMS.len() {
+        return None;
+    }
+    let column = index % DEBUG_SHOWCASE_COLUMNS;
+    let row = index / DEBUG_SHOWCASE_COLUMNS;
+    Some((
+        DEBUG_SHOWCASE_START_X + column as i32 * DEBUG_SHOWCASE_SPACING,
+        DEBUG_SHOWCASE_START_Z + row as i32 * DEBUG_SHOWCASE_SPACING,
+    ))
 }
 
 #[derive(Clone)]
@@ -369,12 +509,18 @@ impl ChunkData {
     }
 }
 
+pub fn can_fluid_displace(block: Block) -> bool {
+    block == Block::AIR || (!block.is_fluid() && !block.solid())
+}
+
 #[derive(bevy::prelude::Resource)]
 pub struct VoxelWorld {
     pub seed: u64,
     pub loaded: HashMap<(i32, i32), ChunkData>,
     pub custom_blocks: BTreeMap<String, BlockDef>,
     pub dirty_chunks: HashSet<(i32, i32)>,
+    pending_fluid_updates: VecDeque<(i32, i32, i32)>,
+    queued_fluid_updates: HashSet<(i32, i32, i32)>,
 }
 
 impl VoxelWorld {
@@ -384,7 +530,119 @@ impl VoxelWorld {
             loaded: HashMap::new(),
             custom_blocks,
             dirty_chunks: HashSet::new(),
+            pending_fluid_updates: VecDeque::new(),
+            queued_fluid_updates: HashSet::new(),
         }
+    }
+
+    pub fn clear_fluid_updates(&mut self) {
+        self.pending_fluid_updates.clear();
+        self.queued_fluid_updates.clear();
+    }
+
+    pub fn pending_fluid_update_count(&self) -> usize {
+        self.pending_fluid_updates.len()
+    }
+
+    pub fn deactivate_fluid_updates_in_chunk(&mut self, cx: i32, cz: i32) {
+        self.pending_fluid_updates.retain(|&(x, _, z)| {
+            x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz
+        });
+        self.queued_fluid_updates.retain(|&(x, _, z)| {
+            x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz
+        });
+    }
+
+    pub fn enqueue_fluid_update(&mut self, x: i32, y: i32, z: i32) {
+        if y < 0 || y >= H as i32 || !self.is_chunk_loaded(x, z) {
+            return;
+        }
+        let pos = (x, y, z);
+        if self.queued_fluid_updates.insert(pos) {
+            self.pending_fluid_updates.push_back(pos);
+        }
+    }
+
+    pub fn pop_fluid_update(&mut self) -> Option<(i32, i32, i32)> {
+        let pos = self.pending_fluid_updates.pop_front()?;
+        self.queued_fluid_updates.remove(&pos);
+        Some(pos)
+    }
+
+    /// Activate fluid cells that can currently advance, and wake existing fluid
+    /// at the newly loaded chunk's borders so flows resume after streaming.
+    pub fn activate_fluid_updates_in_chunk(&mut self, cx: i32, cz: i32) {
+        let Some(chunk) = self.loaded.get(&(cx, cz)) else {
+            return;
+        };
+        let fluid_positions: Vec<_> = chunk
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                if !block.is_fluid() {
+                    return None;
+                }
+                let x = index % W;
+                let z = (index / W) % D;
+                let y = index / (W * D);
+                Some((cx * W as i32 + x as i32, y as i32, cz * D as i32 + z as i32, *block))
+            })
+            .collect();
+
+        for (x, y, z, block) in fluid_positions {
+            if self.fluid_needs_update(x, y, z, block) {
+                self.enqueue_fluid_update(x, y, z);
+            }
+        }
+
+        let min_x = cx * W as i32;
+        let min_z = cz * D as i32;
+        let max_x = min_x + W as i32 - 1;
+        let max_z = min_z + D as i32 - 1;
+        for y in 0..H as i32 {
+            for offset in 0..W as i32 {
+                for (nx, nz) in [
+                    (min_x - 1, min_z + offset),
+                    (max_x + 1, min_z + offset),
+                    (min_x + offset, min_z - 1),
+                    (min_x + offset, max_z + 1),
+                ] {
+                    if self.block_at_world(nx, y, nz).is_fluid() {
+                        self.enqueue_fluid_update(nx, y, nz);
+                    }
+                }
+            }
+        }
+    }
+
+    fn fluid_needs_update(&self, x: i32, y: i32, z: i32, block: Block) -> bool {
+        if block.is_flowing_fluid() {
+            return true;
+        }
+        let Some(kind) = block.fluid_kind() else {
+            return false;
+        };
+        let below = (x, y - 1, z);
+        if self.is_chunk_loaded(below.0, below.2) {
+            let b = self.block_at_world(below.0, below.1, below.2);
+            if can_fluid_displace(b) || b.fluid_kind().is_some_and(|other| other != kind) {
+                return true;
+            }
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, nz) = (x + dx, z + dz);
+            if !self.is_chunk_loaded(nx, nz) {
+                continue;
+            }
+            let neighbor = self.block_at_world(nx, y, nz);
+            if can_fluid_displace(neighbor)
+                || neighbor.fluid_kind().is_some_and(|other| other != kind)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn climate_at(&self, world_x: i32, world_z: i32) -> (Biome, f32, f32, f32, f32) {
@@ -432,7 +690,11 @@ impl VoxelWorld {
     }
 
     pub fn biome_at(&self, world_x: i32, world_z: i32) -> Biome {
-        self.climate_at(world_x, world_z).0
+        if self.seed == DEBUG_SHOWCASE_SEED {
+            Biome::Plains
+        } else {
+            self.climate_at(world_x, world_z).0
+        }
     }
 
     pub fn is_chunk_loaded(&self, world_x: i32, world_z: i32) -> bool {
@@ -442,6 +704,9 @@ impl VoxelWorld {
     }
 
     pub fn terrain_height_at(&self, world_x: i32, world_z: i32) -> usize {
+        if self.seed == DEBUG_SHOWCASE_SEED {
+            return DEBUG_SHOWCASE_FLOOR_Y;
+        }
         let (_, temp, moist, ridge, weird) = self.climate_at(world_x, world_z);
         let base_fbm = fbm(world_x, world_z, self.seed);
 
@@ -523,13 +788,62 @@ impl VoxelWorld {
         let Some(chunk) = self.loaded.get_mut(&(cx, cz)) else {
             return false;
         };
+        let old = chunk.get(local_x as i32, y, local_z as i32);
+        if old == block {
+            return true;
+        }
         chunk.set(local_x, y as usize, local_z, block);
 
         self.dirty_chunks.insert((cx, cz));
+        if block.is_fluid() {
+            self.enqueue_fluid_update(x, y, z);
+        }
+        for (dx, dy, dz) in [
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+            if self.block_at_world(nx, ny, nz).is_fluid() {
+                self.enqueue_fluid_update(nx, ny, nz);
+            }
+        }
         true
     }
 
+    fn generate_debug_showcase_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        let mut chunk = ChunkData::new(cx, cz);
+        for x in 0..W {
+            for z in 0..D {
+                chunk.set(x, DEBUG_SHOWCASE_FLOOR_Y, z, Block::STONE);
+            }
+        }
+
+        for (index, &(_, block)) in PLACEABLE_BLOCK_ITEMS.iter().enumerate() {
+            let (world_x, world_z) = debug_showcase_block_position(index)
+                .expect("index came from the placeable block catalog");
+            if world_x.div_euclid(W as i32) == cx && world_z.div_euclid(D as i32) == cz {
+                chunk.set(
+                    world_x.rem_euclid(W as i32) as usize,
+                    DEBUG_SHOWCASE_FLOOR_Y + 1,
+                    world_z.rem_euclid(D as i32) as usize,
+                    block,
+                );
+            }
+        }
+
+        crate::lighting::compute_chunk_light(&mut chunk);
+        chunk
+    }
+
     pub fn generate_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        if self.seed == DEBUG_SHOWCASE_SEED {
+            return self.generate_debug_showcase_chunk(cx, cz);
+        }
+
         let mut chunk = ChunkData::new(cx, cz);
 
         for x in 0..W {
@@ -1243,5 +1557,132 @@ mod tests {
         assert!(world.set_block_world(3, 60, 4, Block::OAK_PLANKS));
         assert_eq!(world.block_at_world(3, 60, 4), Block::OAK_PLANKS);
         assert_eq!(Block::from_item_id("oak_planks"), Some(Block::OAK_PLANKS));
+    }
+
+    #[test]
+    fn lava_bucket_fluid_has_a_non_colliding_id_after_the_generated_catalog() {
+        let last_generated_id = GENERATED_BLOCK_START_ID + GENERATED_BLOCKS.len() as u16 - 1;
+        assert_eq!(last_generated_id, 1133);
+        assert_eq!(Block::LAVA.0, 1134);
+        assert!(Block::LAVA.0 > last_generated_id);
+        assert!(Block::LAVA.is_fluid());
+        assert!(!Block::LAVA.solid());
+        assert!(Block::LAVA.is_opaque());
+        assert!(!Block::LAVA.is_opaque_for_culling());
+        assert!(!Block::WATER.is_opaque_for_culling());
+        assert!(!Block::LAVA.is_translucent());
+        assert!(!Block::LAVA.targetable());
+        assert_eq!(Block::from_bucket_item("minecraft:water_bucket"), Some(Block::WATER));
+        assert_eq!(Block::from_bucket_item("lava_bucket"), Some(Block::LAVA));
+        assert_eq!(Block::WATER.filled_bucket_item(), Some("water_bucket"));
+        assert_eq!(Block::LAVA.filled_bucket_item(), Some("lava_bucket"));
+        assert_eq!(Block::from_item_id("lava_bucket"), None);
+
+        let flowing_water = Block::flowing_water(3, false);
+        let falling_water = Block::flowing_water(3, true);
+        let flowing_lava = Block::flowing_lava(3, false);
+        let falling_lava = Block::flowing_lava(3, true);
+        assert_eq!(flowing_water.0, 1137);
+        assert_eq!(falling_water.0, 1144);
+        assert_eq!(flowing_lava.0, 1151);
+        assert_eq!(falling_lava.0, 1158);
+        for fluid in [flowing_water, falling_water, flowing_lava, falling_lava] {
+            assert!(fluid.is_fluid());
+            assert!(!fluid.solid());
+            assert!(!fluid.is_opaque_for_culling());
+            assert!(!fluid.targetable());
+            assert!(fluid.filled_bucket_item().is_none());
+        }
+        assert!(flowing_water.is_translucent());
+        assert!(falling_water.is_water());
+        assert!(flowing_lava.is_opaque());
+        assert!(falling_lava.is_lava());
+        assert!(falling_lava.is_falling_fluid());
+    }
+
+    #[test]
+    fn placeable_block_catalog_covers_registry_blocks_and_keeps_nonblocks_inventory_only() {
+        let mut item_ids = HashSet::new();
+        let mut block_ids = HashSet::new();
+        let creative_items = crate::inventory_crafting::all_creative_items();
+
+        assert_eq!(GENERATED_BLOCKS.len(), 1083);
+        assert_eq!(PLACEABLE_BLOCK_ITEMS.len(), 1132);
+        for &(item_id, block) in PLACEABLE_BLOCK_ITEMS {
+            assert!(item_ids.insert(item_id), "duplicate item ID {item_id}");
+            assert!(block_ids.insert(block.0), "duplicate block ID {}", block.0);
+            assert_eq!(Block::from_item_id(item_id), Some(block));
+            assert!(creative_items.contains(&item_id), "missing creative item {item_id}");
+        }
+        let last_generated_id = GENERATED_BLOCK_START_ID + GENERATED_BLOCKS.len() as u16 - 1;
+        let expected_block_ids: HashSet<_> = (1..=last_generated_id)
+            .filter(|&block_id| block_id != Block::WATER.0)
+            .collect();
+        assert_eq!(block_ids, expected_block_ids);
+        for (index, info) in GENERATED_BLOCKS.iter().enumerate() {
+            assert_eq!(
+                Block::from_item_id(info.item_id),
+                Some(Block(GENERATED_BLOCK_START_ID + index as u16)),
+                "generated metadata order drifted at {}",
+                info.item_id
+            );
+        }
+        assert_eq!(Block::from_item_id("minecraft:stone"), Some(Block::STONE));
+        assert_eq!(Block::from_item_id("water"), None);
+        assert_eq!(Block::from_item_id("air"), None);
+        for inventory_only in ["stick", "diamond", "oak_boat", "creeper_spawn_egg"] {
+            assert!(creative_items.contains(&inventory_only));
+            assert_eq!(Block::from_item_id(inventory_only), None);
+        }
+
+        let glass = Block::from_item_id("glass").unwrap();
+        assert!(glass.solid());
+        assert!(!glass.is_opaque());
+        let leaves = Block::from_item_id("pale_oak_leaves").unwrap();
+        assert!(leaves.is_leaves());
+        assert!(leaves.is_opaque());
+        assert!(!leaves.is_opaque_for_culling());
+        let flower = Block::from_item_id("dandelion").unwrap();
+        assert!(!flower.solid());
+        assert!(flower.is_decoration());
+    }
+
+    #[test]
+    fn debug_seed_generates_a_flat_floor_and_every_placeable_block() {
+        let world = VoxelWorld::new(DEBUG_SHOWCASE_SEED, BTreeMap::new());
+        let mut chunks = BTreeMap::new();
+
+        for (index, &(_, expected)) in PLACEABLE_BLOCK_ITEMS.iter().enumerate() {
+            let (x, z) = debug_showcase_block_position(index).unwrap();
+            let cx = x.div_euclid(W as i32);
+            let cz = z.div_euclid(D as i32);
+            let chunk = chunks
+                .entry((cx, cz))
+                .or_insert_with(|| world.generate_chunk(cx, cz));
+            assert_eq!(
+                chunk.get(
+                    x.rem_euclid(W as i32),
+                    DEBUG_SHOWCASE_FLOOR_Y as i32 + 1,
+                    z.rem_euclid(D as i32),
+                ),
+                expected,
+                "showcase entry {index} at ({x}, {z})"
+            );
+        }
+
+        for chunk in chunks.values() {
+            for x in 0..W {
+                for z in 0..D {
+                    assert_eq!(
+                        chunk.get(x as i32, DEBUG_SHOWCASE_FLOOR_Y as i32, z as i32),
+                        Block::STONE
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            debug_showcase_block_position(PLACEABLE_BLOCK_ITEMS.len()),
+            None
+        );
     }
 }

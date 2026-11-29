@@ -34,6 +34,65 @@ var normal_height_sampler: sampler;
 var orm_atlas: texture_2d<f32>;
 @group(2) @binding(104)
 var orm_sampler: sampler;
+@group(2) @binding(105)
+var animation_metadata_atlas: texture_2d<f32>;
+
+struct AtlasFrameSelection {
+    current: vec2<f32>,
+    next: vec2<f32>,
+    blend: f32,
+}
+
+fn atlas_animation_frames(base_tile: vec2<f32>, time_seconds: f32) -> AtlasFrameSelection {
+    var selection = AtlasFrameSelection(base_tile, base_tile, 0.0);
+    let descriptor = vec4<u32>(round(
+        textureLoad(animation_metadata_atlas, vec2<i32>(base_tile), 0) * 255.0,
+    ));
+    if (descriptor.b == 0u) {
+        return selection;
+    }
+    let first_frame = descriptor.r + (descriptor.g << 8u);
+    let frame_count = descriptor.b;
+    var total_ticks = 0u;
+    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+        let frame_slot = first_frame + frame_scan;
+        let frame_time = vec4<u32>(round(textureLoad(
+            animation_metadata_atlas,
+            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
+            0,
+        ) * 255.0));
+        total_ticks += max(frame_time.r + (frame_time.g << 8u), 1u);
+    }
+    let cycle_ticks = max(total_ticks, 1u);
+    let elapsed_ticks = max(time_seconds, 0.0) * 20.0;
+    var frame_elapsed = elapsed_ticks
+        - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
+    var frame_index = 0u;
+    var frame_duration = 1u;
+    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+        let frame_slot = first_frame + frame_scan;
+        let frame_time = vec4<u32>(round(textureLoad(
+            animation_metadata_atlas,
+            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
+            0,
+        ) * 255.0));
+        let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
+        if (frame_elapsed < f32(duration)) {
+            frame_index = frame_scan;
+            frame_duration = duration;
+            break;
+        }
+        frame_elapsed -= f32(duration);
+    }
+    let current_frame = first_frame + frame_index;
+    let next_frame = first_frame + ((frame_index + 1u) % frame_count);
+    selection.current = vec2<f32>(f32(current_frame % 44u), f32(current_frame / 44u));
+    selection.next = vec2<f32>(f32(next_frame % 44u), f32(next_frame / 44u));
+    if (descriptor.a > 0u) {
+        selection.blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
+    }
+    return selection;
+}
 
 fn adjust_saturation(color: vec3<f32>, sat: f32) -> vec3<f32> {
     let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
@@ -99,9 +158,9 @@ fn voxel_tbn(n_world: vec3<f32>) -> mat3x3<f32> {
     let n = normalize(n_world);
     var up: vec3<f32>;
     let an = abs(n);
-    if an.x <= an.y && an.x <= an.z {
+    if (an.x <= an.y && an.x <= an.z) {
         up = vec3<f32>(1.0, 0.0, 0.0);
-    } else if an.y <= an.x && an.y <= an.z {
+    } else if (an.y <= an.x && an.y <= an.z) {
         up = vec3<f32>(0.0, 1.0, 0.0);
     } else {
         up = vec3<f32>(0.0, 0.0, 1.0);
@@ -124,34 +183,61 @@ fn fragment(
     var grad_ddx = dpdx(in.uv);
     var grad_ddy = dpdy(in.uv);
 
-    if in.uv.x >= 5.0 {
-        let tile = floor(in.uv - vec2<f32>(10.0));
-        let cols = 8.0;
+    if (in.uv.x >= 5.0) {
+        let source_uv = in.uv;
+        let source_uv_ddx = dpdx(source_uv);
+        let source_uv_ddy = dpdy(source_uv);
+        let uv_is_explicit = dot(source_uv_ddx, source_uv_ddx)
+            + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
+        let base_tile = floor(source_uv - vec2<f32>(10.0));
+        let selection = atlas_animation_frames(base_tile, shader_cfg.time);
+        let cols = 44.0;
         let tile_span = 1.0 / cols;
-        let inset = 0.004;
-        let n = abs(in.world_normal);
-        var deriv_pos: vec2<f32>;
-        if n.y > 0.5 {
-            deriv_pos = wp.xz;
-        } else if n.x > 0.5 {
-            deriv_pos = vec2<f32>(wp.z, -wp.y);
+        let inset = tile_span * 0.02;
+        var local_uv: vec2<f32>;
+        var deriv_ddx: vec2<f32>;
+        var deriv_ddy: vec2<f32>;
+        if (uv_is_explicit) {
+            local_uv = fract(source_uv - vec2<f32>(10.0));
+            deriv_ddx = source_uv_ddx;
+            deriv_ddy = source_uv_ddy;
         } else {
-            deriv_pos = vec2<f32>(wp.x, -wp.y);
+            let n = abs(in.world_normal);
+            var deriv_pos: vec2<f32>;
+            if (n.y > 0.5) {
+                deriv_pos = wp.xz;
+            } else if (n.x > 0.5) {
+                deriv_pos = vec2<f32>(wp.z, -wp.y);
+            } else {
+                deriv_pos = vec2<f32>(wp.x, -wp.y);
+            }
+            local_uv = fract(deriv_pos);
+            deriv_ddx = dpdx(deriv_pos);
+            deriv_ddy = dpdy(deriv_pos);
         }
-        let local_uv = fract(deriv_pos);
-        let uv_min = tile * tile_span + vec2<f32>(inset);
         let uv_size = tile_span - 2.0 * inset;
-        grad_ddx = dpdx(deriv_pos) * uv_size;
-        grad_ddy = dpdy(deriv_pos) * uv_size;
-
+        grad_ddx = deriv_ddx * uv_size;
+        grad_ddy = deriv_ddy * uv_size;
+        let uv_min = selection.current * tile_span + vec2<f32>(inset);
         atlas_uv = uv_min + local_uv * uv_size;
-        let tex_color = textureSampleGrad(
+        var tex_color = textureSampleGrad(
             pbr_bindings::base_color_texture,
             pbr_bindings::base_color_sampler,
             atlas_uv,
             grad_ddx,
             grad_ddy,
         );
+        if (selection.blend > 0.0) {
+            let next_uv = selection.next * tile_span + vec2<f32>(inset) + local_uv * uv_size;
+            let next_color = textureSampleGrad(
+                pbr_bindings::base_color_texture,
+                pbr_bindings::base_color_sampler,
+                next_uv,
+                grad_ddx,
+                grad_ddy,
+            );
+            tex_color = mix(tex_color, next_color, selection.blend);
+        }
         pbr_input.material.base_color = tex_color * in.color;
     }
 
@@ -162,10 +248,10 @@ fn fragment(
     var is_vegetation = false;
 #ifdef VERTEX_UVS_B
     sky_light = clamp(in.uv_b.x, 0.0, 1.0);
-    if in.uv_b.y > 3.5 {
+    if (in.uv_b.y > 3.5) {
         is_vegetation = true;
         block_light = clamp(in.uv_b.y - 4.0, 0.0, 1.0);
-    } else if in.uv_b.y > 1.5 {
+    } else if (in.uv_b.y > 1.5) {
         is_vegetation = true;
         block_light = clamp(in.uv_b.y - 2.0, 0.0, 1.0);
     } else {
@@ -179,10 +265,10 @@ fn fragment(
     let albedo = pbr_input.material.base_color.rgb;
     var contact_ao = 1.0;
 
-    if shader_cfg.enabled != 0u {
+    if (shader_cfg.enabled != 0u) {
         let t = shader_cfg.time;
 
-        if shader_cfg.is_water != 0u {
+        if (shader_cfg.is_water != 0u) {
             let w1 = sin(wp.x * 2.3 + t * 1.9 + wp.z * 0.7);
             let w2 = cos(wp.z * 2.9 - t * 1.5 + wp.x * 0.9);
             let wave = (w1 + w2) * 0.5 * shader_cfg.water_wave_strength;
@@ -217,18 +303,18 @@ fn fragment(
             let orm = textureSampleGrad(orm_atlas, orm_sampler, atlas_uv, grad_ddx, grad_ddy);
             contact_ao = mix(1.0, orm.r, 0.45 * shader_cfg.ao_strength);
             base = base * contact_ao;
-            if !is_vegetation {
+            if (!is_vegetation) {
                 pbr_input.material.perceptual_roughness = mix(orm.g, 0.25, orm.b);
             }
 
-            if shader_cfg.profile_level >= 2u && !is_vegetation && cam_dist < 48.0 {
+            if (shader_cfg.profile_level >= 2u && !is_vegetation && cam_dist < 48.0) {
                 let n_abs = abs(in.world_normal);
                 var tang: vec3<f32>;
                 var bitang: vec3<f32>;
-                if n_abs.y > 0.5 {
+                if (n_abs.y > 0.5) {
                     tang = vec3<f32>(1.0, 0.0, 0.0);
                     bitang = vec3<f32>(0.0, 0.0, 1.0);
-                } else if n_abs.x > 0.5 {
+                } else if (n_abs.x > 0.5) {
                     tang = vec3<f32>(0.0, 0.0, 1.0);
                     bitang = vec3<f32>(0.0, -1.0, 0.0);
                 } else {
@@ -251,7 +337,7 @@ fn fragment(
             }
 
             let wnoise = world_noise_xz(wp);
-            if pbr_input.N.y > 0.7 || is_vegetation {
+            if (pbr_input.N.y > 0.7 || is_vegetation) {
                 base.g = base.g * (1.0 + wnoise * 0.04);
                 base.r = base.r * (1.0 - wnoise * 0.02);
             }
@@ -273,7 +359,7 @@ fn fragment(
     }
 
     var out: FragmentOutput;
-    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+    if ((pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u) {
         out.color = apply_pbr_lighting(pbr_input);
     } else {
         out.color = pbr_input.material.base_color;
@@ -281,7 +367,7 @@ fn fragment(
 
     // Soft, warm voxel torch illumination with contact AO, surface-normal
     // micro-relief, and gentle attenuation in bright outdoor daylight.
-    if torch_glow > 0.0001 {
+    if (torch_glow > 0.0001) {
         let warm_far = vec3<f32>(0.98, 0.83, 0.66);
         let warm_near = vec3<f32>(1.00, 0.72, 0.42);
         let torch_tint = mix(warm_far, warm_near, smoothstep(0.08, 0.85, torch_glow));
@@ -298,7 +384,7 @@ fn fragment(
 
         let surf_albedo = albedo * contact_ao;
         var torch_contrib = surf_albedo * torch_tint * (torch_glow * 0.44 * ambient_mask * relief);
-        if shader_cfg.is_water != 0u {
+        if (shader_cfg.is_water != 0u) {
             torch_contrib *= 0.65;
         }
         out.color = vec4<f32>(out.color.rgb + torch_contrib, out.color.a);
@@ -306,7 +392,7 @@ fn fragment(
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
-    if shader_cfg.enabled != 0u {
+    if (shader_cfg.enabled != 0u) {
         var rgb = adjust_saturation(out.color.rgb, shader_cfg.saturation);
         rgb = color_grade(rgb, shader_cfg.warmth, shader_cfg.sun_factor, shader_cfg.shadow_boost);
         out.color = vec4<f32>(max(rgb, vec3<f32>(0.0)), out.color.a);

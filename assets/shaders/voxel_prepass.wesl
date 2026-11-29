@@ -11,14 +11,74 @@ import bevy_pbr::render::{
 };
 import bevy_render::globals::Globals;
 
-@group(0) @binding(1) var<uniform> prepass_globals: Globals;
-
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
 @if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 @if(DEFERRED_PREPASS)
 import bevy_pbr::render::rgb9e5;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var animation_metadata_atlas: texture_2d<f32>;
+
+struct PrepassFrameSelection {
+    current: vec2<f32>,
+    next: vec2<f32>,
+    blend: f32,
+}
+
+fn animated_frame_tiles(base_tile: vec2<f32>, time_seconds: f32) -> PrepassFrameSelection {
+    var selection = PrepassFrameSelection(base_tile, base_tile, 0.0);
+    let descriptor = vec4<u32>(round(
+        textureLoad(animation_metadata_atlas, vec2<i32>(base_tile), 0) * 255.0,
+    ));
+    if descriptor.b == 0u {
+        return selection;
+    }
+    let first_frame = descriptor.r + (descriptor.g << 8u);
+    let frame_count = descriptor.b;
+    var total_ticks = 0u;
+    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+        let frame_slot = first_frame + frame_scan;
+        let frame_time = vec4<u32>(round(textureLoad(
+            animation_metadata_atlas,
+            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
+            0,
+        ) * 255.0));
+        total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
+    }
+    let cycle_ticks = max(total_ticks, 1u);
+    let elapsed_ticks = max(time_seconds, 0.0) * 20.0;
+    var frame_elapsed = elapsed_ticks
+        - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
+    var frame_index = 0u;
+    var frame_duration = 1u;
+    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+        let frame_slot = first_frame + frame_scan;
+        let frame_time = vec4<u32>(round(textureLoad(
+            animation_metadata_atlas,
+            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
+            0,
+        ) * 255.0));
+        let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
+        if frame_elapsed < f32(duration) {
+            frame_index = frame_scan;
+            frame_duration = duration;
+            break;
+        }
+        frame_elapsed = frame_elapsed - f32(duration);
+    }
+    let current_frame = first_frame + frame_index;
+    let next_frame = first_frame + ((frame_index + 1u) % frame_count);
+    selection.current = vec2<f32>(f32(current_frame % 44u), f32(current_frame / 44u));
+    selection.next = vec2<f32>(f32(next_frame % 44u), f32(next_frame / 44u));
+    if descriptor.a > 0u {
+        selection.blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
+    }
+    return selection;
+}
+
+@group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
     var out = world_pos;
@@ -33,25 +93,43 @@ fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
     return out;
 }
 
+fn sway_leaves_pos(world_pos: vec4<f32>, t: f32) -> vec4<f32> {
+    var out = world_pos;
+    let px = world_pos.x * 0.72 + world_pos.y * 0.43 + world_pos.z * 0.58;
+    let pz = world_pos.z * 0.69 + world_pos.y * 0.37 - world_pos.x * 0.49;
+    out.x += sin(t * 1.45 + px) * 0.045 + cos(t * 2.55 + world_pos.x * 1.31 - world_pos.z * 0.94) * 0.018;
+    out.y += sin(t * 1.90 + world_pos.x * 0.53 + world_pos.z * 0.67 + world_pos.y * 0.41) * 0.024;
+    out.z += cos(t * 1.35 + pz) * 0.040;
+    return out;
+}
+
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
 
-    var world_pos = mesh_functions::mesh_position_local_to_world(
+    let world_pos = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0),
     );
+    var swayed_pos = world_pos;
 
     @if(VERTEX_UVS_B) {
-        if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
-            world_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
+        if vertex.uv_b.y > 3.5 {
+            swayed_pos = sway_leaves_pos(world_pos, prepass_globals.time);
+        } else if vertex.uv_b.y > 1.5 {
+            swayed_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
         }
     }
 
-    out.world_position = world_pos;
-    out.position = position_world_to_clip(world_pos.xyz);
+    @if(MOTION_VECTOR_PREPASS) {
+        out.world_position = swayed_pos;
+    }
+    @else {
+        out.world_position = world_pos;
+    }
+    out.position = position_world_to_clip(swayed_pos.xyz);
 
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;
@@ -90,7 +168,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
             vec4<f32>(vertex.position, 1.0),
         );
         @if(VERTEX_UVS_B) {
-            if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
+            if vertex.uv_b.y > 3.5 {
+                prev_world = sway_leaves_pos(
+                    prev_world,
+                    prepass_globals.time - prepass_globals.delta_time,
+                );
+            } else if vertex.uv_b.y > 1.5 {
                 prev_world = sway_plant_pos(
                     prev_world,
                     vertex.position.y,
@@ -128,14 +211,46 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
             let alpha_cutoff = pbr_bindings::material.alpha_cutoff;
         }
 
+        let wp = in.world_position.xyz;
+        let wp_ddx = dpdx(wp);
+        let wp_ddy = dpdy(wp);
+
         @if(VERTEX_UVS_A) {
-            // Greedy-meshed quads encode tile coordinates as `10.0 + tile_xy` (>= 5.0).
-            // All greedy-meshed blocks and tree leaves are solid-alpha (255), whereas
-            // cross-quad flora and torches use direct atlas UVs (< 5.0) and need alpha cutout.
-            // Sampling mip level 0 stabilizes vegetation shadow cutouts against shimmer.
+            // The atlas is alpha-masked in the main material, so shadow silhouettes must
+            // sample the same tile. This covers foliage, panes, doors, and generated sprites;
+            // frame interpolation blends alpha here and full color in the main pass.
             var sample_uv = in.uv;
+            var next_sample_uv = in.uv;
+            var animation_blend = 0.0;
             if in.uv.x >= 5.0 {
-                sample_uv = vec2<f32>(0.0625, 0.0625);
+                let source_uv_ddx = dpdx(in.uv);
+                let source_uv_ddy = dpdy(in.uv);
+                let uv_is_explicit = dot(source_uv_ddx, source_uv_ddx)
+                    + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
+                let base_tile = floor(in.uv - vec2<f32>(10.0));
+                let selection = animated_frame_tiles(base_tile, prepass_globals.time);
+                animation_blend = selection.blend;
+                let cols = 44.0;
+                let tile_span = 1.0 / cols;
+                let inset = tile_span * 0.02;
+                var local_uv: vec2<f32>;
+                if uv_is_explicit {
+                    local_uv = fract(in.uv - vec2<f32>(10.0));
+                } else {
+                    let face_n = abs(cross(wp_ddx, wp_ddy));
+                    var deriv_pos: vec2<f32>;
+                    if face_n.y >= face_n.x && face_n.y >= face_n.z {
+                        deriv_pos = wp.xz;
+                    } else if face_n.x >= face_n.z {
+                        deriv_pos = vec2<f32>(wp.z, -wp.y);
+                    } else {
+                        deriv_pos = vec2<f32>(wp.x, -wp.y);
+                    }
+                    local_uv = fract(deriv_pos);
+                }
+                let uv_size = tile_span - 2.0 * inset;
+                sample_uv = selection.current * tile_span + vec2<f32>(inset) + local_uv * uv_size;
+                next_sample_uv = selection.next * tile_span + vec2<f32>(inset) + local_uv * uv_size;
             }
             if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
                 @if(BINDLESS)
@@ -146,12 +261,22 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
                 let sampler_ = bindless_samplers_filtering[material_indices[slot].base_color_sampler];
                 @else
                 let sampler_ = pbr_bindings::base_color_sampler;
-                output_color = output_color * textureSampleLevel(
+                var atlas_color = textureSampleLevel(
                     texture,
                     sampler_,
                     sample_uv,
                     0.0,
                 );
+                if animation_blend > 0.0 {
+                    let next_color = textureSampleLevel(
+                        texture,
+                        sampler_,
+                        next_sample_uv,
+                        0.0,
+                    );
+                    atlas_color = mix(atlas_color, next_color, animation_blend);
+                }
+                output_color = output_color * atlas_color;
             }
         }
 

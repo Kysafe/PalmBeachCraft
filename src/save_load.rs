@@ -243,3 +243,39 @@ pub fn deserialize_inventory(saved: &[Option<SavedItemStack>], target_len: usize
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_deltas_roundtrip_legacy_and_new_block_ids() {
+        let original = ChunkData::new(0, 0);
+        let mut edited = original.clone();
+        let new_block = Block::from_item_id("deepslate").expect("deepslate is placeable");
+        let flowing_water = Block::flowing_water(4, false);
+        let falling_lava = Block::flowing_lava(3, true);
+        edited.set(1, 4, 2, Block::OAK_PLANKS);
+        edited.set(3, 4, 2, new_block);
+        edited.set(5, 4, 2, flowing_water);
+        edited.set(7, 4, 2, falling_lava);
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "pbc-block-delta-{}-{unique}.bin",
+            std::process::id()
+        ));
+        save_delta(&path, &original, &edited).unwrap();
+
+        let mut restored = original;
+        assert!(load_delta(&path, &mut restored).unwrap());
+        assert_eq!(restored.get(1, 4, 2), Block::OAK_PLANKS);
+        assert_eq!(restored.get(3, 4, 2), new_block);
+        assert_eq!(restored.get(5, 4, 2), flowing_water);
+        assert_eq!(restored.get(7, 4, 2), falling_lava);
+        let _ = std::fs::remove_file(path);
+    }
+}

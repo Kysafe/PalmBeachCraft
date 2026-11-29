@@ -12,7 +12,21 @@ pub fn voxel_raycast(
     origin: Vec3,
     direction: Vec3,
     max_distance: f32,
+    sample: impl FnMut(IVec3) -> Block,
+) -> Option<RayHit> {
+    voxel_raycast_with_filter(origin, direction, max_distance, sample, |block| {
+        block != Block::AIR && !block.is_fluid()
+    })
+}
+
+/// DDA raycast with a caller-provided block selection rule. Bucket use can include fluids
+/// without making ordinary block targeting stop on water or lava.
+pub fn voxel_raycast_with_filter(
+    origin: Vec3,
+    direction: Vec3,
+    max_distance: f32,
     mut sample: impl FnMut(IVec3) -> Block,
+    mut accepts_block: impl FnMut(Block) -> bool,
 ) -> Option<RayHit> {
     let dir = direction.normalize_or_zero();
     if dir == Vec3::ZERO {
@@ -69,7 +83,7 @@ pub fn voxel_raycast(
     let mut dist = 0.0;
     for _ in 0..1024 {
         let b = sample(cell);
-        if b != Block::AIR && b != Block::WATER {
+        if accepts_block(b) {
             return Some(RayHit {
                 block: cell,
                 previous: prev,
@@ -178,4 +192,29 @@ pub fn resolve_aabb(
     }
 
     (position, resolved_velocity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_rays_skip_fluids_while_bucket_rays_can_select_them() {
+        let origin = Vec3::new(0.2, 0.2, 0.2);
+        let direction = Vec3::X;
+        let sample = |cell: IVec3| match cell.x {
+            1 => Block::WATER,
+            2 => Block::LAVA,
+            3 => Block::STONE,
+            _ => Block::AIR,
+        };
+
+        let ordinary = voxel_raycast(origin, direction, 5.0, sample).unwrap();
+        assert_eq!(ordinary.block, IVec3::new(3, 0, 0));
+        let bucket = voxel_raycast_with_filter(origin, direction, 5.0, sample, |block| {
+            block != Block::AIR
+        })
+        .unwrap();
+        assert_eq!(bucket.block, IVec3::new(1, 0, 0));
+    }
 }

@@ -62,10 +62,10 @@ impl ShaderProfile {
     /// Returns: (ao_strength, hemisphere_intensity, fog_density, profile_level)
     pub fn extended_params(&self) -> (f32, f32, f32, u32) {
         match self {
-            Self::Low => (0.60, 0.05, 0.6, 0),
-            Self::Medium => (0.75, 0.08, 0.8, 1),
-            Self::High => (0.85, 0.12, 1.0, 2),
-            Self::Ultra => (1.00, 0.16, 1.0, 3),
+            Self::Low => (0.60, 0.12, 0.6, 0),
+            Self::Medium => (0.75, 0.18, 0.8, 1),
+            Self::High => (0.85, 0.24, 1.0, 2),
+            Self::Ultra => (1.00, 0.30, 1.0, 3),
         }
     }
 
@@ -216,6 +216,11 @@ pub struct VoxelShaderUniform {
     pub wind_strength: f32,
     // --- quality ---
     pub profile_level: u32,
+    // --- ambient light multiplier (aligned to 64 bytes / 4x vec4) ---
+    pub ambient_light: f32,
+    pub _pad0: f32,
+    pub _pad1: f32,
+    pub _pad2: f32,
 }
 
 impl Default for VoxelShaderUniform {
@@ -230,9 +235,13 @@ impl Default for VoxelShaderUniform {
             saturation: 1.18,
             shadow_boost: 0.12,
             ao_strength: 0.85,
-            hemisphere_intensity: 0.18,
+            hemisphere_intensity: 0.24,
             wind_strength: 0.6,
             profile_level: 2,
+            ambient_light: 1.0,
+            _pad0: 0.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
         }
     }
 }
@@ -247,6 +256,8 @@ pub struct VoxelShaderExtension {
     #[texture(103)]
     #[sampler(104)]
     pub orm_atlas: Option<Handle<Image>>,
+    #[texture(105)]
+    pub animation_metadata_atlas: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for VoxelShaderExtension {

@@ -54,7 +54,7 @@ impl SoundMaterial {
             | Block::TORCH => Self::Wood,
             Block::CACTUS => Self::Cloth,
             Block::ICE | Block::PACKED_ICE | Block::BLUE_ICE => Self::Ice,
-            Block::WATER => Self::Water,
+            b if b.is_water() => Self::Water,
             _ => Self::Stone,
         }
     }
@@ -69,6 +69,7 @@ pub enum Cue {
     Jump,
     Swim,
     Splash,
+    LavaHiss,
     FallSmall,
     FallBig,
     Hurt,
@@ -320,6 +321,7 @@ pub struct AudioBank {
     pub fall_small: Vec<Handle<AudioSource>>,
     pub fall_big: Vec<Handle<AudioSource>>,
     pub splash: Vec<Handle<AudioSource>>,
+    pub lava_hiss: Vec<Handle<AudioSource>>,
     pub swim: Vec<Handle<AudioSource>>,
     pub water_ambient: Vec<Handle<AudioSource>>,
     pub cave_ambient: Vec<Handle<AudioSource>>,
@@ -361,6 +363,7 @@ impl AudioBank {
                     "sounds/random/splash.ogg",
                 ],
             ),
+            lava_hiss: load_list(asset_server, &["sounds/random/fizz.ogg"]),
             swim: load_numbered(asset_server, "sounds/liquid/swim", 1..=4),
             water_ambient: load_list(asset_server, &["sounds/liquid/water.ogg"]),
             cave_ambient: load_numbered(asset_server, "sounds/ambient/cave/cave", 1..=13),
@@ -404,6 +407,7 @@ impl AudioBank {
             Cue::Jump => &self.step_cloth,
             Cue::Swim => &self.swim,
             Cue::Splash => &self.splash,
+            Cue::LavaHiss => &self.lava_hiss,
             Cue::FallSmall => &self.fall_small,
             Cue::FallBig => &self.fall_big,
             Cue::Hurt => &self.damage_hit,
@@ -638,6 +642,7 @@ fn cue_channel_and_params(cue: Cue, rng_f: f32) -> (AudioChannelKind, f32, f32) 
         Cue::Jump => (AudioChannelKind::Sfx, 0.20, 1.05 + rng_f * 0.10),
         Cue::Swim => (AudioChannelKind::Sfx, 0.34, 0.90 + rng_f * 0.20),
         Cue::Splash => (AudioChannelKind::Sfx, 0.62, 0.92 + rng_f * 0.16),
+        Cue::LavaHiss => (AudioChannelKind::Sfx, 0.78, 0.92 + rng_f * 0.16),
         Cue::FallSmall => (AudioChannelKind::Sfx, 0.68, 0.96 + rng_f * 0.08),
         Cue::FallBig => (AudioChannelKind::Sfx, 0.82, 0.96 + rng_f * 0.08),
         Cue::Hurt => (AudioChannelKind::Sfx, 0.74, 0.92 + rng_f * 0.16),
@@ -662,7 +667,6 @@ pub fn update_audio_and_music(
     mut player_state: ResMut<MusicPlayerState>,
     music_entities: Query<Entity, With<MusicTrackEntity>>,
     mut sinks: Query<(&mut AudioSink, &AudioChannel)>,
-    added_sinks: Query<Entity, Added<AudioSink>>,
 ) {
     let cfg = &settings.0;
     if audio.muted != cfg.muted {
@@ -725,8 +729,8 @@ pub fn update_audio_and_music(
         audio.skip_requested = false;
         player_state.silence_remaining = player_state.silence_remaining.min(2.0);
     } else {
-        let album_changed = !player_state.active_album.eq_ignore_ascii_case(&chosen_album);
-        if audio.skip_requested || album_changed {
+        let did_despawn_music = audio.skip_requested || !player_state.active_album.eq_ignore_ascii_case(&chosen_album);
+        if did_despawn_music {
             for entity in &music_entities {
                 commands.entity(entity).despawn();
             }
@@ -739,7 +743,7 @@ pub fn update_audio_and_music(
             audio.skip_requested = false;
         }
 
-        if !music_entities.is_empty() {
+        if !music_entities.is_empty() && !did_despawn_music {
             audio.is_music_playing = true;
         } else {
             if audio.is_music_playing {
@@ -788,9 +792,12 @@ pub fn update_audio_and_music(
         (cfg.sfx_volume * 1000.0).round() as u32,
         (cfg.ambient_volume * 1000.0).round() as u32,
     );
-    if vol_key != player_state.last_volume_key || !added_sinks.is_empty() {
+    let volume_changed = vol_key != player_state.last_volume_key;
+    if volume_changed {
         player_state.last_volume_key = vol_key;
-        for (mut sink, channel) in &mut sinks {
+    }
+    for (mut sink, channel) in &mut sinks {
+        if volume_changed || sink.is_added() {
             let target = compute_channel_volume(cfg, *channel);
             sink.set_volume(Volume::Linear(target));
         }
@@ -833,14 +840,14 @@ pub fn update_ambient_sounds(
     // Subtle water ambience when swimming or standing near open water.
     ambient.water_timer -= dt;
     if ambient.water_timer <= 0.0 {
-        let feet_water = world.0.block_at_world(px, py, pz) == Block::WATER;
-        let head_water = world.0.block_at_world(px, py + 1, pz) == Block::WATER;
+        let feet_water = world.0.block_at_world(px, py, pz).is_water();
+        let head_water = world.0.block_at_world(px, py + 1, pz).is_water();
         let near_water = feet_water
             || head_water
-            || world.0.block_at_world(px + 2, py, pz) == Block::WATER
-            || world.0.block_at_world(px - 2, py, pz) == Block::WATER
-            || world.0.block_at_world(px, py, pz + 2) == Block::WATER
-            || world.0.block_at_world(px, py, pz - 2) == Block::WATER;
+            || world.0.block_at_world(px + 2, py, pz).is_water()
+            || world.0.block_at_world(px - 2, py, pz).is_water()
+            || world.0.block_at_world(px, py, pz + 2).is_water()
+            || world.0.block_at_world(px, py, pz - 2).is_water();
         if near_water {
             audio.play(Cue::AmbientWater);
             ambient.water_timer = 4.2 + ambient.next_f32() * 3.0;

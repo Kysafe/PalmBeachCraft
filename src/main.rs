@@ -13,7 +13,9 @@ mod sky;
 mod ui_hud;
 mod world;
 
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::math::Vec3A;
 use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLightShadowMap, FogVolume, GlobalAmbientLight,
     NotShadowCaster, ShadowFilteringMethod, VolumetricFog, VolumetricLight,
@@ -187,6 +189,8 @@ pub struct ChunkRenderAssets {
     pub material: Handle<shader_pack::VoxelMaterial>,
     pub water_material: Handle<shader_pack::VoxelMaterial>,
     pub tile_size: u32,
+    pub texture_layout: Arc<world::BlockTextureLayout>,
+    pub texture_layout_revision: u64,
     pub crack_materials: Vec<Handle<StandardMaterial>>,
 }
 
@@ -207,6 +211,7 @@ pub struct ChunkEntityMap {
     pub cached_spiral: Vec<(i32, i32)>,
     pub all_loaded_at: Option<(i32, i32, i32)>,
     pub last_world_id: Option<String>,
+    pub last_texture_layout_revision: Option<u64>,
 }
 
 impl ChunkEntityMap {
@@ -227,6 +232,7 @@ impl ChunkEntityMap {
         self.last_evict_radius = 0;
         self.all_loaded_at = None;
         self.last_world_id = None;
+        self.last_texture_layout_revision = None;
     }
 }
 
@@ -236,6 +242,7 @@ enum ChunkJob {
         cz: i32,
         seed: u64,
         tile_size: u32,
+        texture_layout: Arc<world::BlockTextureLayout>,
         world_id: Option<String>,
         generation: u64,
     },
@@ -243,6 +250,7 @@ enum ChunkJob {
         cx: i32,
         cz: i32,
         tile_size: u32,
+        texture_layout: Arc<world::BlockTextureLayout>,
         generation: u64,
         revision: u64,
         center: ChunkData,
@@ -333,6 +341,7 @@ impl ChunkStreamer {
                         cz,
                         seed,
                         tile_size,
+                        texture_layout,
                         world_id,
                         generation,
                     } => {
@@ -343,7 +352,12 @@ impl ChunkStreamer {
                             cx,
                             cz,
                         );
-                        let mesh = world::build_chunk_mesh(&data, &generator, tile_size);
+                        let mesh = world::build_chunk_mesh(
+                            &data,
+                            &generator,
+                            tile_size,
+                            texture_layout.as_ref(),
+                        );
                         ChunkResult::Generated {
                             cx,
                             cz,
@@ -356,13 +370,18 @@ impl ChunkStreamer {
                         cx,
                         cz,
                         tile_size,
+                        texture_layout,
                         generation,
                         revision,
                         center,
                         borders,
                     } => {
-                        let mesh =
-                            world::build_chunk_mesh_with_borders(&center, &borders, tile_size);
+                        let mesh = world::build_chunk_mesh_with_borders(
+                            &center,
+                            &borders,
+                            tile_size,
+                            texture_layout.as_ref(),
+                        );
                         ChunkResult::Rebuilt {
                             cx,
                             cz,
@@ -440,7 +459,7 @@ fn main() {
     let init_w = settings.window_width.clamp(640, 7680);
     let init_h = settings.window_height.clamp(480, 4320);
     let init_mode = if settings.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
     } else {
         WindowMode::Windowed
     };
@@ -457,6 +476,7 @@ fn main() {
             0xC0FFEE,
             mod_registry.blocks.clone(),
         )))
+        .insert_resource(world::FluidSimulationClock::default())
         .insert_resource(GameSession::default())
         .insert_resource(MenuState::default())
         .insert_resource(MenuMicroscene::default())
@@ -515,6 +535,10 @@ fn main() {
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
         ))
         .add_systems(Startup, (render_engine::initialize, setup, ui_hud::setup_ui).chain())
+        // Evaluate chunk visibility using the last completed frame's camera data.
+        // PreUpdate avoids the PostUpdate UI/visibility ordering conflict around
+        // UiSystems::PostLayout caused by the former before/after constraints.
+        .add_systems(PreUpdate, cull_chunks_visibility)
         .add_systems(
             Update,
             (
@@ -525,6 +549,7 @@ fn main() {
                 ui_hud::toggle_pause,
                 ui_hud::handle_hotbar,
                 ui_hud::inventory_interactions,
+                ui_hud::scroll_creative_catalog.after(ui_hud::inventory_interactions),
                 ui_hud::refresh_hud,
                 ui_hud::update_title_effects,
                 ui_hud::update_stone_buttons,
@@ -561,6 +586,9 @@ fn main() {
                     .after(ui_hud::pause_menu_actions)
                     .after(ui_hud::options_actions)
                     .after(ui_hud::inventory_interactions),
+                simulate_fluids
+                    .after(player::block_interaction)
+                    .before(stream_chunks),
                 update_day_night,
                 sky::update_sky_dome,
                 update_shader_uniforms,
@@ -702,16 +730,16 @@ fn setup(
         DirectionalLight {
             illuminance: 6000.0,
             shadow_maps_enabled: settings.0.shadows_enabled,
-            shadow_depth_bias: 0.03,
-            shadow_normal_bias: 1.2,
+            shadow_depth_bias: 0.018,
+            shadow_normal_bias: 0.25,
             ..default()
         },
         CascadeShadowConfigBuilder {
             num_cascades: 3,
             minimum_distance: 0.5,
-            maximum_distance: 100.0,
-            first_cascade_far_bound: 18.0,
-            overlap_proportion: 0.3,
+            maximum_distance: 110.0,
+            first_cascade_far_bound: 24.0,
+            overlap_proportion: 0.25,
             ..default()
         }
         .build(),
@@ -765,16 +793,20 @@ fn setup(
 
     let atlas = pack.build_block_atlas();
     let atlas_cell = atlas.tile_size;
+    let texture_layout = Arc::new(atlas.texture_layout);
     let texture_handle = images.add(atlas.image);
     let normal_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
+    let animation_handle = images.add(atlas.animation_image);
 
+    let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
     let material = materials.add(shader_pack::VoxelMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(texture_handle.clone()),
             alpha_mode: AlphaMode::Mask(0.5),
-            perceptual_roughness: 0.95,
+            perceptual_roughness: 0.96,
+            reflectance: 0.08,
             ..default()
         },
         extension: shader_pack::VoxelShaderExtension {
@@ -791,9 +823,14 @@ fn setup(
                 hemisphere_intensity,
                 wind_strength: 0.6,
                 profile_level,
+                ambient_light,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
+            animation_metadata_atlas: Some(animation_handle.clone()),
         },
     });
 
@@ -820,9 +857,14 @@ fn setup(
                 hemisphere_intensity,
                 wind_strength: 0.0,
                 profile_level,
+                ambient_light,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
+            animation_metadata_atlas: Some(animation_handle),
         },
     });
 
@@ -830,6 +872,8 @@ fn setup(
         material: material.clone(),
         water_material: water_material.clone(),
         tile_size: atlas_cell,
+        texture_layout: Arc::clone(&texture_layout),
+        texture_layout_revision: 0,
         crack_materials: crack_materials.clone(),
     });
 
@@ -866,12 +910,14 @@ fn setup(
         &material,
         &water_material,
         atlas_cell,
+        texture_layout.as_ref(),
     );
 }
 
 fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
     world.loaded.clear();
     world.dirty_chunks.clear();
+    world.clear_fluid_updates();
     world.seed = 0xC0FFEE;
 
     for cz in -1..=3 {
@@ -1051,6 +1097,7 @@ pub fn enter_main_menu_microscene(
         &render_assets.material,
         &render_assets.water_material,
         render_assets.tile_size,
+        render_assets.texture_layout.as_ref(),
     );
 
     day_time.0 = 1080.0;
@@ -1089,15 +1136,19 @@ pub fn reload_resource_pack_assets(
 
     let atlas = pack.build_block_atlas();
     render_assets.tile_size = atlas.tile_size;
+    render_assets.texture_layout = Arc::new(atlas.texture_layout);
+    render_assets.texture_layout_revision = render_assets.texture_layout_revision.wrapping_add(1);
     let tex_handle = images.add(atlas.image);
     let norm_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
+    let animation_handle = images.add(atlas.animation_image);
 
     for handle in [&render_assets.material, &render_assets.water_material] {
         if let Some(mut mat) = materials.get_mut(handle) {
             mat.base.base_color_texture = Some(tex_handle.clone());
             mat.extension.normal_height_atlas = Some(norm_handle.clone());
             mat.extension.orm_atlas = Some(orm_handle.clone());
+            mat.extension.animation_metadata_atlas = Some(animation_handle.clone());
         }
     }
 
@@ -1156,9 +1207,10 @@ fn spawn_loaded_chunk_meshes(
     material: &Handle<shader_pack::VoxelMaterial>,
     water_material: &Handle<shader_pack::VoxelMaterial>,
     tile_size: u32,
+    texture_layout: &world::BlockTextureLayout,
 ) {
     for (&(cx, cz), data) in &world.loaded {
-        let built = world::build_chunk_mesh(data, world, tile_size);
+        let built = world::build_chunk_mesh(data, world, tile_size, texture_layout);
         if !built.opaque.is_empty() {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
             let entity = commands
@@ -1215,6 +1267,7 @@ pub fn enter_world(
     }
     world.0.loaded.clear();
     world.0.dirty_chunks.clear();
+    world.0.clear_fluid_updates();
     streamer.reset();
     entity_map.clear();
     entity_map.last_world_id = Some(meta.id.clone());
@@ -1232,6 +1285,7 @@ pub fn enter_world(
         for cx in (init_cx - 1)..=(init_cx + 1) {
             let data = save_load::generate_or_load_chunk(Some(&meta.id), &world.0, cx, cz);
             world.0.loaded.insert((cx, cz), data);
+            world.0.activate_fluid_updates_in_chunk(cx, cz);
         }
     }
     lighting::propagate_world(&mut world.0.loaded);
@@ -1244,18 +1298,33 @@ pub fn enter_world(
         &render_assets.material,
         &render_assets.water_material,
         render_assets.tile_size,
+        render_assets.texture_layout.as_ref(),
     );
 
-    let spawn_pos = if is_new_world {
+    let is_debug_showcase = meta.seed == world::DEBUG_SHOWCASE_SEED;
+    let use_debug_spawn = is_new_world && is_debug_showcase;
+    let spawn_pos = if use_debug_spawn {
+        Vec3::from_array(world::DEBUG_SHOWCASE_SPAWN)
+    } else if is_new_world {
         find_surface_spawn(&world.0, 0, 1)
     } else {
         Vec3::from_array(meta.player_pos)
     };
+    let spawn_yaw = if use_debug_spawn {
+        world::DEBUG_SHOWCASE_YAW
+    } else {
+        meta.player_yaw
+    };
+    let spawn_pitch = if use_debug_spawn {
+        world::DEBUG_SHOWCASE_PITCH
+    } else {
+        meta.player_pitch
+    };
 
     if let Ok((mut transform, mut player)) = player_query.single_mut() {
         transform.translation = spawn_pos;
-        player.yaw = meta.player_yaw;
-        player.pitch = meta.player_pitch;
+        player.yaw = spawn_yaw;
+        player.pitch = spawn_pitch;
         transform.rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.0);
         player.velocity = Vec3::ZERO;
         player.health = meta.health;
@@ -1277,6 +1346,8 @@ pub fn enter_world(
 
     let mut saved_meta = meta;
     saved_meta.player_pos = spawn_pos.to_array();
+    saved_meta.player_yaw = spawn_yaw;
+    saved_meta.player_pitch = spawn_pitch;
     saved_meta.last_played_epoch = save_load::current_epoch();
     let _ = save_load::save_world_meta(&saved_meta);
 
@@ -1389,13 +1460,18 @@ fn update_shader_uniforms(
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
     let enabled = u32::from(shader_state.enabled);
+    let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
 
-    if shader_state.enabled || shader_state.is_changed() || (sun_factor - *last_sun).abs() >= 0.002 {
-        *last_sun = sun_factor;
-        let elapsed = time.elapsed_secs();
-        for handle in [&render_assets.material, &render_assets.water_material] {
-            if let Some(mut mat) = materials.get_mut(handle) {
-                mat.extension.settings.time = elapsed;
+    let update_settings = shader_state.enabled
+        || shader_state.is_changed()
+        || settings.is_changed()
+        || (sun_factor - *last_sun).abs() >= 0.002;
+    let elapsed = time.elapsed_secs();
+    for handle in [&render_assets.material, &render_assets.water_material] {
+        if let Some(mut mat) = materials.get_mut(handle) {
+            // Texture animation is independent of the optional lighting/color shader effects.
+            mat.extension.settings.time = elapsed;
+            if update_settings {
                 mat.extension.settings.enabled = enabled;
                 mat.extension.settings.sun_factor = sun_factor;
                 mat.extension.settings.water_wave_strength = wave;
@@ -1405,8 +1481,12 @@ fn update_shader_uniforms(
                 mat.extension.settings.ao_strength = ao_strength;
                 mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
                 mat.extension.settings.profile_level = profile_level;
+                mat.extension.settings.ambient_light = ambient_light;
             }
         }
+    }
+    if update_settings {
+        *last_sun = sun_factor;
     }
 
     if shader_state.is_changed() || settings.is_changed() {
@@ -1452,10 +1532,11 @@ fn update_day_night(
         horizon = Color::srgb(0.022, 0.032, 0.072);
     }
     clear_color.0 = horizon;
+    let ambient_mul = settings.0.ambient_light.clamp(0.0, 2.0);
     ambient.brightness = if in_menu_scene {
-        16.0
+        18.0 * ambient_mul
     } else {
-        8.0 + 172.0 * factor
+        (14.0 + 186.0 * factor) * ambient_mul
     };
 
     let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
@@ -1466,18 +1547,42 @@ fn update_day_night(
     );
 
     if let Ok((mut light, mut transform)) = suns.single_mut() {
+        let light_dir = if in_menu_scene {
+            Vec3::new(-0.35, 0.72, -0.59).normalize()
+        } else if sun_dir.y > 0.0 {
+            sun_dir
+        } else {
+            // Overhead moonlight so caves and overhangs never get lit upward through the terrain.
+            Vec3::new(-sun_dir.x, (-sun_dir.y).max(0.28), -sun_dir.z).normalize()
+        };
+        let horizon_fade = if sun_dir.y > 0.0 {
+            (sun_dir.y / 0.16).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let moon_fade = if sun_dir.y <= 0.0 {
+            ((-sun_dir.y) / 0.22).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         light.illuminance = if in_menu_scene {
             45.0
+        } else if sun_dir.y > 0.0 {
+            (2000.0 * factor * factor + 6000.0 * factor) * horizon_fade
         } else {
-            2000.0 * factor * factor + 6000.0 * factor
+            95.0 * moon_fade
         };
-        light.color = sun_col;
-        let up = if sun_dir.y.abs() < 0.9 {
+        light.color = if in_menu_scene || sun_dir.y <= 0.0 {
+            Color::srgb(0.55, 0.68, 0.96)
+        } else {
+            sun_col
+        };
+        let up = if light_dir.y.abs() < 0.9 {
             Vec3::Y
         } else {
             Vec3::X
         };
-        transform.look_to(-sun_dir, up);
+        transform.look_to(-light_dir, up);
     }
     if let Ok(mut fog) = fogs.single_mut() {
         fog.color = horizon;
@@ -1603,13 +1708,12 @@ fn sync_window_settings(
         return;
     };
     let (w, h, fullscreen, limit) = want;
-    let target_mode = if fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
-    if window.mode != target_mode {
-        window.mode = target_mode;
+    if fullscreen {
+        if !matches!(window.mode, WindowMode::BorderlessFullscreen(_)) {
+            window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+        }
+    } else if !matches!(window.mode, WindowMode::Windowed) {
+        window.mode = WindowMode::Windowed;
     }
     if !fullscreen {
         let prev_size_or_mode = last_applied.map(|(pw, ph, pf, _)| (pw, ph, pf));
@@ -1668,6 +1772,72 @@ fn pace_frame_rate(
     });
 }
 
+fn simulate_fluids(
+    time: Res<Time>,
+    mut world: ResMut<WorldState>,
+    mut clock: ResMut<crate::world::FluidSimulationClock>,
+    mut entity_map: ResMut<ChunkEntityMap>,
+    session: Res<GameSession>,
+    menu: Res<MenuState>,
+) {
+    if session.screen != AppScreen::Playing || menu.open || menu.options_open {
+        return;
+    }
+    let Some(advance_lava) = clock.advance(time.delta_secs()) else {
+        return;
+    };
+    let result = crate::world::simulate_fluid_updates(&mut world.0, 64, advance_lava);
+    if !result.needs_light_recompute {
+        return;
+    }
+
+    let mut changed_chunks = HashSet::new();
+    let mut rebuild_chunks = HashSet::new();
+    for &(x, _y, z) in &result.changed_positions {
+        let cx = x.div_euclid(crate::world::W as i32);
+        let cz = z.div_euclid(crate::world::D as i32);
+        let local_x = x.rem_euclid(crate::world::W as i32);
+        let local_z = z.rem_euclid(crate::world::D as i32);
+        changed_chunks.insert((cx, cz));
+        rebuild_chunks.insert((cx, cz));
+        let x_edge = if local_x == 0 {
+            Some(-1)
+        } else if local_x == crate::world::W as i32 - 1 {
+            Some(1)
+        } else {
+            None
+        };
+        let z_edge = if local_z == 0 {
+            Some(-1)
+        } else if local_z == crate::world::D as i32 - 1 {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(dx) = x_edge {
+            rebuild_chunks.insert((cx + dx, cz));
+        }
+        if let Some(dz) = z_edge {
+            rebuild_chunks.insert((cx, cz + dz));
+        }
+        if let (Some(dx), Some(dz)) = (x_edge, z_edge) {
+            rebuild_chunks.insert((cx + dx, cz + dz));
+        }
+    }
+
+    for (cx, cz) in changed_chunks {
+        rebuild_chunks.extend(lighting::propagate_local(&mut world.0.loaded, cx, cz));
+    }
+    for key in rebuild_chunks {
+        if !world.0.loaded.contains_key(&key) {
+            continue;
+        }
+        let revision = entity_map.edit_revisions.entry(key).or_insert(0);
+        *revision = revision.wrapping_add(1);
+        entity_map.queue_rebuild(key);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_chunks(
     mut commands: Commands,
@@ -1688,6 +1858,15 @@ fn stream_chunks(
     let Ok(player_transform) = player.single() else {
         return;
     };
+    let frame_start = Instant::now();
+    const STREAM_TIME_BUDGET: Duration = Duration::from_micros(2_200);
+    let view_fwd = player_transform.forward();
+    let fwd_len = (view_fwd.x * view_fwd.x + view_fwd.z * view_fwd.z).sqrt();
+    let (fx, fz) = if fwd_len > 1e-4 {
+        (view_fwd.x / fwd_len, view_fwd.z / fwd_len)
+    } else {
+        (0.0, 0.0)
+    };
     let player_cx = (player_transform.translation.x / 16.0).floor() as i32;
     let player_cz = (player_transform.translation.z / 16.0).floor() as i32;
     let radius = i32::from(settings.0.render_distance.clamp(2, 32));
@@ -1696,8 +1875,9 @@ fn stream_chunks(
     let retain_sq = retain_radius * retain_radius;
     let shadow_radius_sq = 7 * 7;
     let active_world_id = session.active_world.as_ref().map(|w| w.id.clone());
+    let world_changed = entity_map.last_world_id != active_world_id;
 
-    if entity_map.last_world_id != active_world_id || entity_map.opaque.is_empty() {
+    if world_changed || entity_map.opaque.is_empty() {
         entity_map.opaque.clear();
         entity_map.water.clear();
         entity_map.rebuild_queue.clear();
@@ -1716,6 +1896,20 @@ fn stream_chunks(
             entity_map.water.insert((water.cx, water.cz), entity);
         }
     }
+
+    let texture_layout_changed = !world_changed
+        && entity_map
+            .last_texture_layout_revision
+            .is_some_and(|revision| revision != render_assets.texture_layout_revision);
+    if texture_layout_changed {
+        // In-flight workers captured the old slot layout. Invalidate their results
+        // before queuing chunk remeshes, so no stale-UV mesh can spawn after reload.
+        streamer.reset();
+        for key in world.0.loaded.keys().copied().collect::<Vec<_>>() {
+            entity_map.queue_rebuild(key);
+        }
+    }
+    entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
 
     if entity_map.last_shadow_chunk != Some((player_cx, player_cz)) {
         entity_map.last_shadow_chunk = Some((player_cx, player_cz));
@@ -1759,6 +1953,7 @@ fn stream_chunks(
                         let _ = save_load::save_chunk_delta(world_id, &world.0, data);
                     }
                 }
+                world.0.deactivate_fluid_updates_in_chunk(key.0, key.1);
                 world.0.loaded.remove(&key);
                 removed_chunks.push(key);
             }
@@ -1772,9 +1967,22 @@ fn stream_chunks(
             }
         }
         for (cx, cz) in removed_chunks {
-            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            for (dx, dz) in [
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (-1, 1),
+                (1, -1),
+                (1, 1),
+            ] {
                 let neighbour_key = (cx + dx, cz + dz);
-                if world.0.loaded.contains_key(&neighbour_key) {
+                let ndx = neighbour_key.0 - player_cx;
+                let ndz = neighbour_key.1 - player_cz;
+                if ndx * ndx + ndz * ndz <= 12 * 12
+                    && world.0.loaded.contains_key(&neighbour_key)
+                {
                     entity_map.queue_rebuild(neighbour_key);
                 }
             }
@@ -1841,15 +2049,27 @@ fn stream_chunks(
             }
             keep
         });
-        ready.sort_unstable_by_key(|r| {
-            let dx = r.cx - player_cx;
-            let dz = r.cz - player_cz;
-            std::cmp::Reverse(dx * dx + dz * dz)
+        ready.sort_unstable_by(|a, b| {
+            let score = |r: &GeneratedChunk| {
+                let dx = (r.cx - player_cx) as f32;
+                let dz = (r.cz - player_cz) as f32;
+                let d2 = dx * dx + dz * dz;
+                if d2 <= 16.0 || fwd_len <= 1e-4 {
+                    d2
+                } else {
+                    let dot = (dx * fx + dz * fz) / d2.sqrt();
+                    d2 * (1.25 - 0.50 * dot)
+                }
+            };
+            score(b).total_cmp(&score(a))
         });
     }
 
-    const MAX_SPAWNS_PER_FRAME: usize = 6;
+    const MAX_SPAWNS_PER_FRAME: usize = 2;
     for _ in 0..MAX_SPAWNS_PER_FRAME {
+        if frame_start.elapsed() >= STREAM_TIME_BUDGET {
+            break;
+        }
         let Some(result) = streamer.ready.pop() else {
             break;
         };
@@ -1860,13 +2080,16 @@ fn stream_chunks(
         }
         let dx = result.cx - player_cx;
         let dz = result.cz - player_cz;
+        let dist_sq = dx * dx + dz * dz;
         let GeneratedChunk {
             cx,
             cz,
             data,
             mesh: built,
         } = result;
+        let has_water = !built.water.is_empty();
         world.0.loaded.insert(key, data);
+        world.0.activate_fluid_updates_in_chunk(cx, cz);
 
         let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
         for lkey in lit_dirty {
@@ -1881,12 +2104,12 @@ fn stream_chunks(
                 Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
                 ChunkMesh { cx, cz },
             ));
-            if dx * dx + dz * dz > shadow_radius_sq {
+            if dist_sq > shadow_radius_sq {
                 ec.insert(NotShadowCaster);
             }
             entity_map.opaque.insert(key, ec.id());
         }
-        if !built.water.is_empty() {
+        if has_water {
             let water_handle = meshes.add(built.water.to_bevy_mesh());
             let water_entity = commands
                 .spawn((
@@ -1900,24 +2123,43 @@ fn stream_chunks(
             entity_map.water.insert(key, water_entity);
         }
 
-        let mut any_neighbour = false;
-        for (ndx, ndz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        let near_border = dist_sq <= 12 * 12;
+        let mut any_important_neighbour = false;
+        for (ndx, ndz) in [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 1),
+        ] {
             let neighbour_key = (cx + ndx, cz + ndz);
             if world.0.loaded.contains_key(&neighbour_key) {
-                entity_map.queue_rebuild(neighbour_key);
-                any_neighbour = true;
+                let n_dx = neighbour_key.0 - player_cx;
+                let n_dz = neighbour_key.1 - player_cz;
+                let n_near = n_dx * n_dx + n_dz * n_dz <= 12 * 12;
+                let n_water = entity_map.water.contains_key(&neighbour_key);
+                if near_border || n_near || has_water || n_water {
+                    entity_map.queue_rebuild(neighbour_key);
+                    any_important_neighbour = true;
+                }
             }
         }
-        if any_neighbour {
+        if any_important_neighbour {
             entity_map.queue_rebuild(key);
         }
     }
 
     // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
     let mut dispatched = 0usize;
-    let max_attempts = entity_map.rebuild_queue.len().min(16);
+    let max_attempts = entity_map.rebuild_queue.len().min(6);
     for _ in 0..max_attempts {
-        if dispatched >= 8 || streamer.rebuilding.len() >= 24 {
+        if dispatched >= 3
+            || streamer.rebuilding.len() >= 10
+            || frame_start.elapsed() >= STREAM_TIME_BUDGET
+        {
             break;
         }
         let Some(key) = entity_map.rebuild_queue.pop_front() else {
@@ -1936,6 +2178,7 @@ fn stream_chunks(
             cx: key.0,
             cz: key.1,
             tile_size: render_assets.tile_size,
+            texture_layout: Arc::clone(&render_assets.texture_layout),
             generation: streamer.generation,
             revision,
             center: data.clone(),
@@ -1948,7 +2191,11 @@ fn stream_chunks(
     }
 
     // Apply finished worker-thread mesh rebuilds.
-    for _ in 0..8 {
+    const MAX_REBUILDS_PER_FRAME: usize = 2;
+    for _ in 0..MAX_REBUILDS_PER_FRAME {
+        if frame_start.elapsed() >= STREAM_TIME_BUDGET {
+            break;
+        }
         let Some(res) = streamer.ready_rebuilds.pop() else {
             break;
         };
@@ -2032,10 +2279,11 @@ fn stream_chunks(
     }
 
     if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
-        && streamer.pending.len() < 24
-        && streamer.ready.len() < 32
+        && streamer.pending.len() < 10
+        && streamer.ready.len() < 14
+        && frame_start.elapsed() < STREAM_TIME_BUDGET
     {
-        let mut enqueued = 0usize;
+        let mut best: [(i32, i32, f32); 4] = [(0, 0, f32::INFINITY); 4];
         let mut any_missing = false;
         for &(dx, dz) in &entity_map.cached_spiral {
             let cx = player_cx + dx;
@@ -2046,26 +2294,112 @@ fn stream_chunks(
                 && !streamer.ready_set.contains(&key)
             {
                 any_missing = true;
-                if enqueued < 8 {
-                    let job = ChunkJob::Generate {
-                        cx,
-                        cz,
-                        seed: world.0.seed,
-                        tile_size: render_assets.tile_size,
-                        world_id: active_world_id.clone(),
-                        generation: streamer.generation,
-                    };
-                    if streamer.jobs.send(job).is_ok() {
-                        streamer.pending.insert(key);
-                        enqueued += 1;
-                    }
+                let d2 = (dx * dx + dz * dz) as f32;
+                let score = if d2 <= 16.0 || fwd_len <= 1e-4 {
+                    d2
                 } else {
-                    break;
+                    let dot = (dx as f32 * fx + dz as f32 * fz) / d2.sqrt();
+                    d2 * (1.25 - 0.50 * dot)
+                };
+                if score < best[3].2 {
+                    best[3] = (cx, cz, score);
+                    best.sort_by(|a, b| a.2.total_cmp(&b.2));
                 }
+            }
+        }
+        for (cx, cz, score) in best {
+            if !score.is_finite() {
+                break;
+            }
+            let key = (cx, cz);
+            let job = ChunkJob::Generate {
+                cx,
+                cz,
+                seed: world.0.seed,
+                tile_size: render_assets.tile_size,
+                texture_layout: Arc::clone(&render_assets.texture_layout),
+                world_id: active_world_id.clone(),
+                generation: streamer.generation,
+            };
+            if streamer.jobs.send(job).is_ok() {
+                streamer.pending.insert(key);
             }
         }
         if !any_missing && streamer.pending.is_empty() && streamer.ready.is_empty() {
             entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
+    }
+}
+
+fn cull_chunks_visibility(
+    session: Res<GameSession>,
+    cam_query: Query<(&GlobalTransform, &Frustum), With<Camera3d>>,
+    mut chunk_query: Query<
+        (
+            &mut Visibility,
+            &GlobalTransform,
+            Option<&Aabb>,
+            Has<NotShadowCaster>,
+        ),
+        Or<(With<ChunkMesh>, With<ChunkWaterMesh>)>,
+    >,
+) {
+    if render_engine::rt_active() {
+        return;
+    }
+    if session.screen != AppScreen::Playing {
+        for (mut vis, _, _, _) in &mut chunk_query {
+            vis.set_if_neq(Visibility::Inherited);
+        }
+        return;
+    }
+    let Ok((cam_tf, frustum)) = cam_query.single() else {
+        return;
+    };
+    let cam_forward = cam_tf.forward();
+    let looking_high_up = cam_forward.y > 0.45;
+    let margin = Vec3A::splat(0.75);
+    let fallback_center = Vec3A::new(8.0, 64.0, 8.0);
+    let fallback_half = Vec3A::new(8.0, 64.0, 8.0);
+
+    let mut visible_in_view = false;
+    for (_, global_tf, aabb, _) in &chunk_query {
+        let (center, half) = match aabb {
+            Some(b) => (b.center, b.half_extents),
+            None => (fallback_center, fallback_half),
+        };
+        let world_aabb = Aabb {
+            center: center + global_tf.affine().translation,
+            half_extents: half + margin,
+        };
+        if frustum.intersects_obb_identity(&world_aabb) {
+            visible_in_view = true;
+            break;
+        }
+    }
+
+    if !visible_in_view {
+        for (mut vis, _, _, _) in &mut chunk_query {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+
+    for (mut vis, global_tf, aabb, no_shadow) in &mut chunk_query {
+        let (center, half) = match aabb {
+            Some(b) => (b.center, b.half_extents),
+            None => (fallback_center, fallback_half),
+        };
+        let world_aabb = Aabb {
+            center: center + global_tf.affine().translation,
+            half_extents: half + margin,
+        };
+        let in_frustum = frustum.intersects_obb_identity(&world_aabb);
+        let should_show = in_frustum || (!no_shadow && !looking_high_up);
+        vis.set_if_neq(if should_show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
