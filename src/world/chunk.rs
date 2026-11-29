@@ -8,6 +8,23 @@ pub const H: usize = 128;
 pub const D: usize = 16;
 pub const SEA_LEVEL: usize = 58;
 
+/// Enter `debug` as a world seed to generate the flat block showcase.
+/// The hexadecimal bytes spell `PBCDEBUG`, making the seed easy to identify in F3.
+pub const DEBUG_SHOWCASE_SEED: u64 = 0x5042_4344_4542_5547;
+pub const DEBUG_SHOWCASE_FLOOR_Y: usize = 63;
+pub const DEBUG_SHOWCASE_COLUMNS: usize = 7;
+pub const DEBUG_SHOWCASE_SPAWN: [f32; 3] = [
+    0.5,
+    DEBUG_SHOWCASE_FLOOR_Y as f32 + 2.8,
+    10.5,
+];
+pub const DEBUG_SHOWCASE_YAW: f32 = std::f32::consts::PI;
+pub const DEBUG_SHOWCASE_PITCH: f32 = -0.12;
+
+const DEBUG_SHOWCASE_START_X: i32 = -6;
+const DEBUG_SHOWCASE_START_Z: i32 = 16;
+const DEBUG_SHOWCASE_SPACING: i32 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Biome {
     Plains,
@@ -278,62 +295,91 @@ impl Block {
             Self::FLOWER_YELLOW => Some("flower_yellow"),
             Self::PINK_TULIP => Some("pink_tulip"),
             Self::BLUE_ORCHID => Some("blue_orchid"),
+            Self::TALL_GRASS => Some("tall_grass"),
+            Self::BUSH => Some("bush"),
+            Self::PEBBLES => Some("pebbles"),
+            Self::SMALL_ROCK => Some("small_rock"),
+            Self::FERN => Some("fern"),
+            Self::DEAD_BUSH => Some("dead_bush"),
             _ => None,
         }
     }
 
     pub fn from_item_id(id: &str) -> Option<Self> {
-        match id {
-            "grass_block" => Some(Self::GRASS),
-            "dirt" => Some(Self::DIRT),
-            "stone" => Some(Self::STONE),
-            "cobblestone" => Some(Self::COBBLESTONE),
-            "oak_log" => Some(Self::LOG),
-            "spruce_log" => Some(Self::SPRUCE_LOG),
-            "birch_log" => Some(Self::BIRCH_LOG),
-            "acacia_log" => Some(Self::ACACIA_LOG),
-            "jungle_log" => Some(Self::JUNGLE_LOG),
-            "cherry_log" => Some(Self::CHERRY_LOG),
-            "dark_oak_log" => Some(Self::DARK_OAK_LOG),
-            "oak_leaves" => Some(Self::LEAVES),
-            "spruce_leaves" => Some(Self::SPRUCE_LEAVES),
-            "birch_leaves" => Some(Self::BIRCH_LEAVES),
-            "acacia_leaves" => Some(Self::ACACIA_LEAVES),
-            "jungle_leaves" => Some(Self::JUNGLE_LEAVES),
-            "cherry_leaves" => Some(Self::CHERRY_LEAVES),
-            "dark_oak_leaves" => Some(Self::DARK_OAK_LEAVES),
-            "sand" => Some(Self::SAND),
-            "red_sand" => Some(Self::RED_SAND),
-            "sandstone" => Some(Self::SANDSTONE),
-            "terracotta" => Some(Self::TERRACOTTA),
-            "red_terracotta" => Some(Self::RED_TERRACOTTA),
-            "orange_terracotta" => Some(Self::ORANGE_TERRACOTTA),
-            "snow" => Some(Self::SNOW),
-            "ice" => Some(Self::ICE),
-            "packed_ice" => Some(Self::PACKED_ICE),
-            "blue_ice" => Some(Self::BLUE_ICE),
-            "mud" => Some(Self::MUD),
-            "clay" => Some(Self::CLAY),
-            "podzol" => Some(Self::PODZOL),
-            "moss_block" => Some(Self::MOSS_BLOCK),
-            "cactus" => Some(Self::CACTUS),
-            "coal_ore" => Some(Self::COAL_ORE),
-            "iron_ore" => Some(Self::IRON_ORE),
-            "diamond_ore" => Some(Self::DIAMOND_ORE),
-            "oak_planks" => Some(Self::OAK_PLANKS),
-            "crafting_table" => Some(Self::CRAFTING_TABLE),
-            "torch" => Some(Self::TORCH),
-            "tall_grass" => Some(Self::TALL_GRASS),
-            "flower_red" => Some(Self::FLOWER_RED),
-            "flower_yellow" => Some(Self::FLOWER_YELLOW),
-            "bush" => Some(Self::BUSH),
-            "fern" => Some(Self::FERN),
-            "pink_tulip" => Some(Self::PINK_TULIP),
-            "blue_orchid" => Some(Self::BLUE_ORCHID),
-            "dead_bush" => Some(Self::DEAD_BUSH),
-            _ => None,
+        for &(item_id, block) in PLACEABLE_BLOCK_ITEMS {
+            if item_id == id {
+                return Some(block);
+            }
         }
+        None
     }
+}
+
+/// Every block currently placeable by a player, paired with its inventory ID.
+/// Air and generated water are intentionally not items.
+pub const PLACEABLE_BLOCK_ITEMS: &[(&str, Block)] = &[
+    ("grass_block", Block::GRASS),
+    ("dirt", Block::DIRT),
+    ("stone", Block::STONE),
+    ("oak_log", Block::LOG),
+    ("oak_leaves", Block::LEAVES),
+    ("sand", Block::SAND),
+    ("sandstone", Block::SANDSTONE),
+    ("snow", Block::SNOW),
+    ("ice", Block::ICE),
+    ("spruce_log", Block::SPRUCE_LOG),
+    ("spruce_leaves", Block::SPRUCE_LEAVES),
+    ("birch_log", Block::BIRCH_LOG),
+    ("birch_leaves", Block::BIRCH_LEAVES),
+    ("cactus", Block::CACTUS),
+    ("coal_ore", Block::COAL_ORE),
+    ("iron_ore", Block::IRON_ORE),
+    ("cobblestone", Block::COBBLESTONE),
+    ("oak_planks", Block::OAK_PLANKS),
+    ("crafting_table", Block::CRAFTING_TABLE),
+    ("torch", Block::TORCH),
+    ("diamond_ore", Block::DIAMOND_ORE),
+    ("tall_grass", Block::TALL_GRASS),
+    ("flower_red", Block::FLOWER_RED),
+    ("flower_yellow", Block::FLOWER_YELLOW),
+    ("bush", Block::BUSH),
+    ("pebbles", Block::PEBBLES),
+    ("small_rock", Block::SMALL_ROCK),
+    ("red_sand", Block::RED_SAND),
+    ("terracotta", Block::TERRACOTTA),
+    ("red_terracotta", Block::RED_TERRACOTTA),
+    ("orange_terracotta", Block::ORANGE_TERRACOTTA),
+    ("acacia_log", Block::ACACIA_LOG),
+    ("acacia_leaves", Block::ACACIA_LEAVES),
+    ("jungle_log", Block::JUNGLE_LOG),
+    ("jungle_leaves", Block::JUNGLE_LEAVES),
+    ("cherry_log", Block::CHERRY_LOG),
+    ("cherry_leaves", Block::CHERRY_LEAVES),
+    ("dark_oak_log", Block::DARK_OAK_LOG),
+    ("dark_oak_leaves", Block::DARK_OAK_LEAVES),
+    ("mud", Block::MUD),
+    ("clay", Block::CLAY),
+    ("packed_ice", Block::PACKED_ICE),
+    ("blue_ice", Block::BLUE_ICE),
+    ("podzol", Block::PODZOL),
+    ("moss_block", Block::MOSS_BLOCK),
+    ("fern", Block::FERN),
+    ("pink_tulip", Block::PINK_TULIP),
+    ("blue_orchid", Block::BLUE_ORCHID),
+    ("dead_bush", Block::DEAD_BUSH),
+];
+
+/// Returns the world-space X/Z cell for an item in the regular 7-column debug grid.
+pub fn debug_showcase_block_position(index: usize) -> Option<(i32, i32)> {
+    if index >= PLACEABLE_BLOCK_ITEMS.len() {
+        return None;
+    }
+    let column = index % DEBUG_SHOWCASE_COLUMNS;
+    let row = index / DEBUG_SHOWCASE_COLUMNS;
+    Some((
+        DEBUG_SHOWCASE_START_X + column as i32 * DEBUG_SHOWCASE_SPACING,
+        DEBUG_SHOWCASE_START_Z + row as i32 * DEBUG_SHOWCASE_SPACING,
+    ))
 }
 
 #[derive(Clone)]
@@ -443,7 +489,11 @@ impl VoxelWorld {
     }
 
     pub fn biome_at(&self, world_x: i32, world_z: i32) -> Biome {
-        self.climate_at(world_x, world_z).0
+        if self.seed == DEBUG_SHOWCASE_SEED {
+            Biome::Plains
+        } else {
+            self.climate_at(world_x, world_z).0
+        }
     }
 
     pub fn is_chunk_loaded(&self, world_x: i32, world_z: i32) -> bool {
@@ -453,6 +503,9 @@ impl VoxelWorld {
     }
 
     pub fn terrain_height_at(&self, world_x: i32, world_z: i32) -> usize {
+        if self.seed == DEBUG_SHOWCASE_SEED {
+            return DEBUG_SHOWCASE_FLOOR_Y;
+        }
         let (_, temp, moist, ridge, weird) = self.climate_at(world_x, world_z);
         let base_fbm = fbm(world_x, world_z, self.seed);
 
@@ -540,7 +593,36 @@ impl VoxelWorld {
         true
     }
 
+    fn generate_debug_showcase_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        let mut chunk = ChunkData::new(cx, cz);
+        for x in 0..W {
+            for z in 0..D {
+                chunk.set(x, DEBUG_SHOWCASE_FLOOR_Y, z, Block::STONE);
+            }
+        }
+
+        for (index, &(_, block)) in PLACEABLE_BLOCK_ITEMS.iter().enumerate() {
+            let (world_x, world_z) = debug_showcase_block_position(index)
+                .expect("index came from the placeable block catalog");
+            if world_x.div_euclid(W as i32) == cx && world_z.div_euclid(D as i32) == cz {
+                chunk.set(
+                    world_x.rem_euclid(W as i32) as usize,
+                    DEBUG_SHOWCASE_FLOOR_Y + 1,
+                    world_z.rem_euclid(D as i32) as usize,
+                    block,
+                );
+            }
+        }
+
+        crate::lighting::compute_chunk_light(&mut chunk);
+        chunk
+    }
+
     pub fn generate_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        if self.seed == DEBUG_SHOWCASE_SEED {
+            return self.generate_debug_showcase_chunk(cx, cz);
+        }
+
         let mut chunk = ChunkData::new(cx, cz);
 
         for x in 0..W {
@@ -1254,5 +1336,65 @@ mod tests {
         assert!(world.set_block_world(3, 60, 4, Block::OAK_PLANKS));
         assert_eq!(world.block_at_world(3, 60, 4), Block::OAK_PLANKS);
         assert_eq!(Block::from_item_id("oak_planks"), Some(Block::OAK_PLANKS));
+    }
+
+    #[test]
+    fn placeable_block_catalog_covers_each_non_air_non_water_block_once() {
+        let mut item_ids = HashSet::new();
+        let mut block_ids = HashSet::new();
+        let creative_items = crate::inventory_crafting::all_creative_items();
+
+        assert_eq!(PLACEABLE_BLOCK_ITEMS.len(), 49);
+        for &(item_id, block) in PLACEABLE_BLOCK_ITEMS {
+            assert!(item_ids.insert(item_id), "duplicate item ID {item_id}");
+            assert!(block_ids.insert(block.0), "duplicate block ID {}", block.0);
+            assert_eq!(Block::from_item_id(item_id), Some(block));
+            assert!(creative_items.contains(&item_id), "missing creative item {item_id}");
+        }
+        let expected_block_ids: HashSet<_> = (1..=Block::DEAD_BUSH.0)
+            .filter(|&block_id| block_id != Block::WATER.0)
+            .collect();
+        assert_eq!(block_ids, expected_block_ids);
+        assert_eq!(Block::from_item_id("water"), None);
+    }
+
+    #[test]
+    fn debug_seed_generates_a_flat_floor_and_every_placeable_block() {
+        let world = VoxelWorld::new(DEBUG_SHOWCASE_SEED, BTreeMap::new());
+        let west = world.generate_chunk(-1, 1);
+        let east = world.generate_chunk(0, 1);
+
+        for chunk in [&west, &east] {
+            for x in 0..W {
+                for z in 0..D {
+                    assert_eq!(
+                        chunk.get(x as i32, DEBUG_SHOWCASE_FLOOR_Y as i32, z as i32),
+                        Block::STONE
+                    );
+                }
+            }
+        }
+
+        for (index, &(_, expected)) in PLACEABLE_BLOCK_ITEMS.iter().enumerate() {
+            let (x, z) = debug_showcase_block_position(index).unwrap();
+            let chunk = if x.div_euclid(W as i32) == -1 {
+                &west
+            } else {
+                &east
+            };
+            assert_eq!(
+                chunk.get(
+                    x.rem_euclid(W as i32),
+                    DEBUG_SHOWCASE_FLOOR_Y as i32 + 1,
+                    z.rem_euclid(D as i32),
+                ),
+                expected,
+                "showcase entry {index} at ({x}, {z})"
+            );
+        }
+        assert_eq!(
+            debug_showcase_block_position(PLACEABLE_BLOCK_ITEMS.len()),
+            None
+        );
     }
 }

@@ -7,12 +7,15 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
 };
 use zip::ZipArchive;
 
 pub const ATLAS_COLS: u32 = 8;
+
+// Compiled into the application so every catalog item has an offline icon fallback.
+const BUNDLED_CREATIVE_ICONS: &[u8] = include_bytes!("../assets/creative_item_icons.zip");
 
 #[derive(Deserialize)]
 struct Meta {
@@ -160,20 +163,7 @@ impl ResourcePack {
     }
 
     pub fn texture(&self, logical: &str) -> Result<DynamicImage, String> {
-        let normalized = logical.trim_start_matches('/').replace('\\', "/");
-        let mut candidates = vec![format!("assets/minecraft/textures/{normalized}.png")];
-        if normalized.starts_with("block/") {
-            candidates.push(format!(
-                "assets/minecraft/textures/blocks/{}.png",
-                normalized.trim_start_matches("block/")
-            ));
-        }
-        if normalized.starts_with("item/") {
-            candidates.push(format!(
-                "assets/minecraft/textures/items/{}.png",
-                normalized.trim_start_matches("item/")
-            ));
-        }
+        let candidates = texture_resource_paths(logical);
         let mut failures = Vec::new();
         if let Some(root) = &self.root {
             for rel in candidates {
@@ -234,14 +224,7 @@ impl ResourcePack {
     }
 
     fn load_square_rgba(&self, logical: &str) -> Option<RgbaImage> {
-        let img = self.texture(logical).ok()?;
-        let mut rgba = img.to_rgba8();
-        let w = rgba.width();
-        let h = rgba.height();
-        if w > 0 && h > w && h % w == 0 {
-            rgba = image::imageops::crop_imm(&rgba, 0, 0, w, w).to_image();
-        }
-        Some(rgba)
+        Some(square_rgba(self.texture(logical).ok()?))
     }
 
     pub fn build_block_atlas(&self) -> BlockAtlas {
@@ -546,17 +529,67 @@ impl ResourcePack {
             image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest)
         });
 
-        let mut icons = HashMap::new();
-        for &(id, tex_path, tint) in mappings {
-            let mut rgba = match self.load_square_rgba(tex_path) {
-                Some(img) => {
-                    image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest)
+        let mut icons =
+            HashMap::with_capacity(crate::inventory_crafting::all_creative_items().len());
+        let mut selected_pack_zip = self
+            .root
+            .as_ref()
+            .filter(|root| root.is_file())
+            .and_then(|root| fs::File::open(root).ok())
+            .and_then(|file| ZipArchive::new(file).ok());
+        let selected_pack_is_directory = self.root.as_ref().is_some_and(|root| root.is_dir());
+        let mut bundled_icons = ZipArchive::new(Cursor::new(BUNDLED_CREATIVE_ICONS)).ok();
+        for &id in crate::inventory_crafting::all_creative_items() {
+            let custom_mapping = mappings.iter().find(|mapping| mapping.0 == id);
+            let tint = custom_mapping.and_then(|mapping| mapping.2);
+            let mut texture_candidates = Vec::new();
+            if let Some(mapping) = custom_mapping {
+                texture_candidates.push(mapping.1.to_string());
+            }
+            for path in item_icon_texture_candidates(id) {
+                if !texture_candidates.contains(&path) {
+                    texture_candidates.push(path);
                 }
-                None => fallback_tile(tex_path, 64),
+            }
+            let fallback_path = texture_candidates
+                .first()
+                .map(String::as_str)
+                .unwrap_or("item/unknown");
+            let pack_icon = if let Some(archive) = selected_pack_zip.as_mut() {
+                texture_candidates
+                    .iter()
+                    .find_map(|path| load_square_rgba_from_archive(archive, path))
+            } else if selected_pack_is_directory {
+                texture_candidates
+                    .iter()
+                    .find_map(|path| self.load_square_rgba(path))
+            } else {
+                None
+            };
+            let mut rgba = if let Some(img) = pack_icon {
+                image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest)
+            } else if let Some(img) = bundled_icons
+                .as_mut()
+                .and_then(|archive| load_bundled_item_icon(archive, id))
+            {
+                image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest)
+            } else {
+                fallback_tile(fallback_path, 64)
             };
             if id == "grass_block" {
                 if let Some(ref ov) = overlay {
                     composite_tinted(&mut rgba, ov, [0.58, 0.85, 0.34]);
+                }
+            }
+            if id == "tipped_arrow" {
+                if let Some(head) = self.load_square_rgba("item/tipped_arrow_head") {
+                    let head = image::imageops::resize(
+                        &head,
+                        64,
+                        64,
+                        image::imageops::FilterType::Nearest,
+                    );
+                    image::imageops::overlay(&mut rgba, &head, 0, 0);
                 }
             }
             if let Some(t) = tint {
@@ -659,6 +692,86 @@ impl ResourcePack {
             AlphaClass::Opaque
         }
     }
+}
+
+fn texture_resource_paths(logical: &str) -> Vec<String> {
+    let normalized = logical.trim_start_matches('/').replace('\\', "/");
+    let mut candidates = vec![format!("assets/minecraft/textures/{normalized}.png")];
+    if normalized.starts_with("block/") {
+        candidates.push(format!(
+            "assets/minecraft/textures/blocks/{}.png",
+            normalized.trim_start_matches("block/")
+        ));
+    }
+    if normalized.starts_with("item/") {
+        candidates.push(format!(
+            "assets/minecraft/textures/items/{}.png",
+            normalized.trim_start_matches("item/")
+        ));
+    }
+    candidates
+}
+
+fn square_rgba(image: DynamicImage) -> RgbaImage {
+    let mut rgba = image.to_rgba8();
+    let width = rgba.width();
+    let height = rgba.height();
+    if width > 0 && height > width && height % width == 0 {
+        rgba = image::imageops::crop_imm(&rgba, 0, 0, width, width).to_image();
+    }
+    rgba
+}
+
+fn load_square_rgba_from_archive<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    logical: &str,
+) -> Option<RgbaImage> {
+    for path in texture_resource_paths(logical) {
+        let Ok(mut entry) = archive.by_name(&path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_ok() {
+            if let Ok(image) = image::load_from_memory(&bytes) {
+                return Some(square_rgba(image));
+            }
+        }
+    }
+    None
+}
+
+fn item_icon_texture(item_id: &str) -> String {
+    let path = match item_id {
+        "clock" => "item/clock_00",
+        "compass" => "item/compass_00",
+        "recovery_compass" => "item/recovery_compass_00",
+        "light" => "item/light_00",
+        "crossbow" => "item/crossbow_standby",
+        "redstone_torch" => "item/custom/redstone_torch",
+        "tipped_arrow" => "item/tipped_arrow_base",
+        _ => return format!("item/{item_id}"),
+    };
+    path.to_string()
+}
+
+fn item_icon_texture_candidates(item_id: &str) -> Vec<String> {
+    let mut candidates = vec![item_icon_texture(item_id)];
+    for path in [format!("item/{item_id}"), format!("block/{item_id}")] {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    }
+    candidates
+}
+
+fn load_bundled_item_icon<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    item_id: &str,
+) -> Option<RgbaImage> {
+    let mut entry = archive.by_name(&format!("item_icons/{item_id}.png")).ok()?;
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes).ok()?;
+    image::load_from_memory(&bytes).ok().map(|image| image.to_rgba8())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1167,6 +1280,51 @@ fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
         base
     } else {
         image::imageops::resize(&base, size, size, image::imageops::FilterType::Nearest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        item_icon_texture, load_bundled_item_icon, BUNDLED_CREATIVE_ICONS,
+    };
+    use std::io::Read;
+
+    #[test]
+    fn animated_and_component_textures_resolve_to_one_icon_per_item() {
+        assert_eq!(item_icon_texture("clock"), "item/clock_00");
+        assert_eq!(item_icon_texture("compass"), "item/compass_00");
+        assert_eq!(
+            item_icon_texture("recovery_compass"),
+            "item/recovery_compass_00"
+        );
+        assert_eq!(item_icon_texture("light"), "item/light_00");
+        assert_eq!(item_icon_texture("crossbow"), "item/crossbow_standby");
+        assert_eq!(item_icon_texture("tipped_arrow"), "item/tipped_arrow_base");
+        assert_eq!(
+            item_icon_texture("redstone_torch"),
+            "item/custom/redstone_torch"
+        );
+    }
+
+    #[test]
+    fn bundled_offline_icon_archive_covers_the_complete_creative_catalog() {
+        let mut archive =
+            zip::ZipArchive::new(std::io::Cursor::new(BUNDLED_CREATIVE_ICONS)).unwrap();
+        let items = crate::inventory_crafting::all_creative_items();
+        assert_eq!(items.len(), 1661);
+        for &item_id in items {
+            let icon = load_bundled_item_icon(&mut archive, item_id)
+                .unwrap_or_else(|| panic!("missing bundled Creative icon for {item_id}"));
+            assert_eq!((icon.width(), icon.height()), (64, 64), "wrong icon size for {item_id}");
+        }
+
+        let mut manifest_file = archive.by_name("manifest.json").unwrap();
+        let mut manifest = String::new();
+        manifest_file.read_to_string(&mut manifest).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        assert_eq!(manifest["minecraft_version"].as_str(), Some("Java 26.3"));
+        assert_eq!(manifest["item_count"].as_u64(), Some(items.len() as u64));
     }
 }
 
