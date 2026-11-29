@@ -13,13 +13,9 @@ mod sky;
 mod ui_hud;
 mod world;
 
-use bevy::camera::{
-    primitives::{Aabb, Frustum},
-    visibility::VisibilitySystems,
-};
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::math::Vec3A;
-use bevy::transform::TransformSystems;
 use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLightShadowMap, FogVolume, GlobalAmbientLight,
     NotShadowCaster, ShadowFilteringMethod, VolumetricFog, VolumetricLight,
@@ -521,6 +517,10 @@ fn main() {
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
         ))
         .add_systems(Startup, (render_engine::initialize, setup, ui_hud::setup_ui).chain())
+        // Evaluate chunk visibility using the last completed frame's camera data.
+        // PreUpdate avoids the PostUpdate UI/visibility ordering conflict around
+        // UiSystems::PostLayout caused by the former before/after constraints.
+        .add_systems(PreUpdate, cull_chunks_visibility)
         .add_systems(
             Update,
             (
@@ -575,14 +575,6 @@ fn main() {
                 quick_save_shortcut,
                 stream_chunks,
             ),
-        )
-        .add_systems(
-            PostUpdate,
-            cull_chunks_visibility
-                .after(TransformSystems::Propagate)
-                .after(VisibilitySystems::UpdateFrusta)
-                .after(VisibilitySystems::CalculateBounds)
-                .before(VisibilitySystems::VisibilityPropagate),
         )
         .add_systems(Last, pace_frame_rate)
         .run();
