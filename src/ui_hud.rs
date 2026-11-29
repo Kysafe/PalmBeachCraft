@@ -2691,28 +2691,45 @@ fn set_border_if_changed(border: &mut Mut<BorderColor>, next: Color) {
     }
 }
 
+#[derive(SystemParam)]
+pub struct HudReadContext<'w, 's> {
+    settings: Res<'w, RuntimeSettings>,
+    session: Res<'w, GameSession>,
+    menu: Res<'w, MenuState>,
+    world: Res<'w, WorldState>,
+    day_time: Res<'w, DayTime>,
+    shader_state: Res<'w, ShaderPackState>,
+    pack: Res<'w, ResourcePack>,
+    mods: Res<'w, ModManager>,
+    inv_state: Res<'w, InventoryState>,
+    player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refresh_hud(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut fps_tracker: ResMut<FpsTracker>,
-    settings: Res<RuntimeSettings>,
-    session: Res<GameSession>,
-    menu: Res<MenuState>,
-    world: Res<WorldState>,
-    day_time: Res<DayTime>,
-    shader_state: Res<ShaderPackState>,
-    pack: Res<ResourcePack>,
-    mods: Res<ModManager>,
-    inv_state: Res<InventoryState>,
+    ctx: HudReadContext,
     hover_state: Res<CreativeHoverState>,
     icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
-    player_query: Query<(&Transform, &Player)>,
     mut texts: Query<(&DynamicText, &mut Text)>,
     mut panels: HudPanels,
     mut slots: HudSlots,
 ) {
+    let HudReadContext {
+        settings,
+        session,
+        menu,
+        world,
+        day_time,
+        shader_state,
+        pack,
+        mods,
+        inv_state,
+        player_query,
+    } = ctx;
     fps_tracker.elapsed += time.delta_secs();
     fps_tracker.frames += 1;
     if fps_tracker.elapsed >= 0.4 {
@@ -3402,26 +3419,30 @@ pub fn pause_menu_actions(
                 menu.options_open = true;
             }
             PauseBtn::SaveWorld => {
+                let player_ok = p.player_query.single().ok();
+                let player_state = player_ok.as_ref().map(|(t, pl)| (&**t, &**pl));
                 match crate::save_current_world(
                     &mut p.world,
                     &mut session,
                     &settings,
                     &p.day_time,
                     &p.inventory,
-                    &p.player_query,
+                    player_state,
                 ) {
                     Ok(()) => session.status_message = "World saved!".to_string(),
                     Err(err) => session.status_message = format!("Save error: {err}"),
                 }
             }
             PauseBtn::SaveAndQuitToTitle => {
+                let player_ok = p.player_query.single().ok();
+                let player_state = player_ok.as_ref().map(|(t, pl)| (&**t, &**pl));
                 let _ = crate::save_current_world(
                     &mut p.world,
                     &mut session,
                     &settings,
                     &p.day_time,
                     &p.inventory,
-                    &p.player_query,
+                    player_state,
                 );
                 crate::enter_main_menu_microscene(
                     &mut p.commands,
@@ -3914,6 +3935,7 @@ fn handle_text_input(keys: &ButtonInput<KeyCode>, session: &mut GameSession) {
     }
 }
 
+#[allow(deprecated)]
 fn interactive_button() -> impl Bundle {
     (Button, Interaction::None)
 }

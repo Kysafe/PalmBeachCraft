@@ -885,7 +885,7 @@ fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
                 world.set_block_world(tx, gy + h, tz, world::Block::SPRUCE_LOG);
             }
             for ly in (gy + 3)..=(gy + height + 1) {
-                let rad = if ly >= gy + height { 1 } else { 2 };
+                let rad: i32 = if ly >= gy + height { 1 } else { 2 };
                 for dz in -rad..=rad {
                     for dx in -rad..=rad {
                         if dx == 0 && dz == 0 && ly <= gy + height {
@@ -1010,7 +1010,7 @@ pub fn reload_resource_pack_assets(
     let orm_handle = images.add(atlas.orm_image);
 
     for handle in [&render_assets.material, &render_assets.water_material] {
-        if let Some(mat) = materials.get_mut(handle) {
+        if let Some(mut mat) = materials.get_mut(handle) {
             mat.base.base_color_texture = Some(tex_handle.clone());
             mat.extension.normal_height_atlas = Some(norm_handle.clone());
             mat.extension.orm_atlas = Some(orm_handle.clone());
@@ -1204,12 +1204,12 @@ pub fn save_current_world(
     settings: &RuntimeSettings,
     day_time: &DayTime,
     inventory: &InventoryState,
-    player_query: &Query<(&Transform, &Player)>,
+    player_state: Option<(&Transform, &Player)>,
 ) -> Result<(), String> {
     let Some(mut meta) = session.active_world.clone() else {
         return Err("No active world to save".to_string());
     };
-    if let Ok((transform, player)) = player_query.single() {
+    if let Some((transform, player)) = player_state {
         meta.player_pos = transform.translation.to_array();
         meta.player_yaw = player.yaw;
         meta.player_pitch = player.pitch;
@@ -1270,7 +1270,7 @@ fn quick_save_shortcut(
             &settings,
             &day_time,
             &inventory,
-            &player_query,
+            player_query.single().ok(),
         ) {
             Ok(()) => session.status_message = "World saved!".to_string(),
             Err(err) => session.status_message = format!("Save error: {err}"),
