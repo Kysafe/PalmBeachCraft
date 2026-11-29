@@ -199,7 +199,7 @@ fn inspect_shader_pack(path: &Path) -> (String, Vec<String>) {
 /// Shader uniform – must stay 16-byte aligned and match voxel_shader.wesl.
 #[derive(Clone, Copy, Debug, ShaderType, Reflect)]
 pub struct VoxelShaderUniform {
-    pub time: f32,
+    pub caustics_threshold: f32,
     pub enabled: u32,
     pub is_water: u32,
     pub sun_factor: f32,
@@ -212,21 +212,21 @@ pub struct VoxelShaderUniform {
     // --- AO & GI ---
     pub ao_strength: f32,
     pub hemisphere_intensity: f32,
-    // --- wind ---
-    pub wind_strength: f32,
+    // --- caustics ---
+    pub caustics_speed: f32,
     // --- quality ---
     pub profile_level: u32,
     // --- ambient light multiplier (aligned to 64 bytes / 4x vec4) ---
     pub ambient_light: f32,
-    pub _pad0: f32,
-    pub _pad1: f32,
-    pub _pad2: f32,
+    pub freeze_geometry: f32,
+    pub effects: u32,
+    pub caustics_brightness: f32,
 }
 
 impl Default for VoxelShaderUniform {
     fn default() -> Self {
         Self {
-            time: 0.0,
+            caustics_threshold: 0.40,
             enabled: 1,
             is_water: 0,
             sun_factor: 1.0,
@@ -236,12 +236,12 @@ impl Default for VoxelShaderUniform {
             shadow_boost: 0.12,
             ao_strength: 0.85,
             hemisphere_intensity: 0.24,
-            wind_strength: 0.6,
+            caustics_speed: 2.0,
             profile_level: 2,
             ambient_light: 1.0,
-            _pad0: 0.0,
-            _pad1: 0.0,
-            _pad2: 0.0,
+            freeze_geometry: 0.0,
+            effects: u32::MAX,
+            caustics_brightness: 0.48,
         }
     }
 }
@@ -258,6 +258,12 @@ pub struct VoxelShaderExtension {
     pub orm_atlas: Option<Handle<Image>>,
     #[texture(105)]
     pub animation_metadata_atlas: Option<Handle<Image>>,
+    #[texture(106)]
+    #[sampler(107)]
+    pub specular_atlas: Option<Handle<Image>>,
+    #[texture(108)]
+    #[sampler(109)]
+    pub water_normal: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for VoxelShaderExtension {
@@ -275,6 +281,16 @@ impl MaterialExtension for VoxelShaderExtension {
 
     fn prepass_fragment_shader() -> ShaderRef {
         "shaders/voxel_prepass.wesl".into()
+    }
+
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = Some(bevy::render::render_resource::Face::Back);
+        Ok(())
     }
 }
 

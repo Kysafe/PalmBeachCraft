@@ -80,6 +80,28 @@ fn animated_frame_tiles(base_tile: vec2<f32>, time_seconds: f32) -> PrepassFrame
 
 @group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
+struct VoxelShaderUniform {
+    caustics_threshold: f32,
+    enabled: u32,
+    is_water: u32,
+    sun_factor: f32,
+    water_wave_strength: f32,
+    warmth: f32,
+    saturation: f32,
+    shadow_boost: f32,
+    ao_strength: f32,
+    hemisphere_intensity: f32,
+    caustics_speed: f32,
+    profile_level: u32,
+    ambient_light: f32,
+    freeze_geometry: f32,
+    effects: u32,
+    caustics_brightness: f32,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> shader_cfg: VoxelShaderUniform;
+
 fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
     var out = world_pos;
     let local_h = fract(local_y);
@@ -114,11 +136,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         vec4<f32>(vertex.position, 1.0),
     );
     var swayed_pos = world_pos;
+    let sway = shader_cfg.freeze_geometry < 0.5 && (shader_cfg.effects & (1u << 12u)) != 0u;
 
     @if(VERTEX_UVS_B) {
-        if vertex.uv_b.y > 3.5 {
+        if sway && vertex.uv_b.y > 3.5 {
             swayed_pos = sway_leaves_pos(world_pos, prepass_globals.time);
-        } else if vertex.uv_b.y > 1.5 {
+        } else if sway && vertex.uv_b.y > 1.5 {
             swayed_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
         }
     }
@@ -168,12 +191,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
             vec4<f32>(vertex.position, 1.0),
         );
         @if(VERTEX_UVS_B) {
-            if vertex.uv_b.y > 3.5 {
+            if sway && vertex.uv_b.y > 3.5 {
                 prev_world = sway_leaves_pos(
                     prev_world,
                     prepass_globals.time - prepass_globals.delta_time,
                 );
-            } else if vertex.uv_b.y > 1.5 {
+            } else if sway && vertex.uv_b.y > 1.5 {
                 prev_world = sway_plant_pos(
                     prev_world,
                     vertex.position.y,

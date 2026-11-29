@@ -336,6 +336,97 @@ impl UiLanguage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ShaderEffect {
+    Clouds = 0,
+    Stars = 1,
+    SkyLights = 2,
+    CloudHaze = 3,
+    Pbr = 4,
+    NormalMaps = 5,
+    AmbientOcclusion = 6,
+    Environment = 7,
+    WaterWaves = 8,
+    WaterDisplacement = 9,
+    WaterSsr = 10,
+    Caustics = 11,
+    Wind = 12,
+    ColorGrade = 13,
+    TorchGlow = 14,
+    DistanceFog = 15,
+    VolumetricFog = 16,
+    SunShafts = 17,
+    DepthOfField = 18,
+    Underwater = 19,
+    LensFlare = 20,
+    Vignette = 21,
+    WaterDepth = 22,
+    TerrainVariation = 23,
+}
+
+impl ShaderEffect {
+    pub const ALL: [Self; 24] = [
+        Self::Clouds,
+        Self::Stars,
+        Self::SkyLights,
+        Self::CloudHaze,
+        Self::Pbr,
+        Self::NormalMaps,
+        Self::AmbientOcclusion,
+        Self::Environment,
+        Self::WaterWaves,
+        Self::WaterDisplacement,
+        Self::WaterSsr,
+        Self::Caustics,
+        Self::Wind,
+        Self::ColorGrade,
+        Self::TorchGlow,
+        Self::DistanceFog,
+        Self::VolumetricFog,
+        Self::SunShafts,
+        Self::DepthOfField,
+        Self::Underwater,
+        Self::LensFlare,
+        Self::Vignette,
+        Self::WaterDepth,
+        Self::TerrainVariation,
+    ];
+
+    pub fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Clouds => ("Volumetric clouds", "Chmury wolumetryczne"),
+            Self::Stars => ("Star map", "Mapa gwiazd"),
+            Self::SkyLights => ("Sun and moon", "Slonce i ksiezyc"),
+            Self::CloudHaze => ("Cloud haze", "Mgla chmur"),
+            Self::Pbr => ("PBR materials", "Materialy PBR"),
+            Self::NormalMaps => ("Terrain normals", "Normalmapy terenu"),
+            Self::AmbientOcclusion => ("Material AO", "AO materialow"),
+            Self::Environment => ("Sky reflections", "Odbicia nieba"),
+            Self::WaterWaves => ("Water normals", "Normalmapy wody"),
+            Self::WaterDisplacement => ("Water displacement", "Geometria fal"),
+            Self::WaterSsr => ("Water SSR", "Odbicia SSR wody"),
+            Self::Caustics => ("Caustics", "Kaustyka"),
+            Self::Wind => ("Vegetation wind", "Wiatr roslinnosci"),
+            Self::ColorGrade => ("Color grading", "Korekcja kolorow"),
+            Self::TorchGlow => ("Voxel torch glow", "Poswiata pochodni"),
+            Self::DistanceFog => ("Distance fog", "Mgla dystansowa"),
+            Self::VolumetricFog => ("Volumetric fog", "Mgla wolumetryczna"),
+            Self::SunShafts => ("Sun / moon shafts", "Promienie slonca i ksiezyca"),
+            Self::DepthOfField => ("Depth of field", "Glebia ostrosci"),
+            Self::Underwater => ("Underwater tint and fog", "Mgla i kolor pod woda"),
+            Self::LensFlare => ("Lens flare", "Flara obiektywu"),
+            Self::Vignette => ("Vignette", "Winieta"),
+            Self::WaterDepth => ("Water depth tint / opacity", "Kolor i krycie glebin"),
+            Self::TerrainVariation => ("Terrain color variation", "Zroznicowanie terenu"),
+        }
+    }
+
+    pub const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
@@ -354,7 +445,19 @@ pub struct GameSettings {
     pub resource_pack: Option<String>,
     pub selected_pack: Option<String>,
     pub shaders_enabled: bool,
+    pub shader_effects: u32,
+    pub sunshafts_power: u8,
+    pub sunshafts_samples: u8,
+    pub sunshafts_blur: u8,
+    pub cloud_voronoi: u8,
+    pub cloud_perlin: u8,
+    pub cloud_density: u8,
+    pub cloud_density_threshold: u8,
+    pub caustics_threshold: u8,
+    pub caustics_brightness: u8,
+    pub caustics_speed: u16,
     pub shader_profile: String,
+    pub pbr_format: String,
     /// "smaa", "taa" (Solari only), or "off"; applied at startup.
     pub anti_aliasing: String,
     pub cas_strength: f32,
@@ -401,7 +504,19 @@ impl Default for GameSettings {
             resource_pack: Some("resourcepacks".into()),
             selected_pack: Some("Faithful 64x - Release 15.zip".into()),
             shaders_enabled: true,
+            shader_effects: u32::MAX,
+            sunshafts_power: 1,
+            sunshafts_samples: 8,
+            sunshafts_blur: 2,
+            cloud_voronoi: 28,
+            cloud_perlin: 28,
+            cloud_density: 100,
+            cloud_density_threshold: 48,
+            caustics_threshold: 40,
+            caustics_brightness: 48,
+            caustics_speed: 200,
             shader_profile: "High".into(),
+            pbr_format: "Auto".into(),
             anti_aliasing: "smaa".into(),
             cas_strength: 0.3,
             bsl_exposure: 0.0,
@@ -425,6 +540,42 @@ impl Default for GameSettings {
 }
 
 impl GameSettings {
+    /// Ignore reserved bits written by older settings files.
+    pub fn active_shader_effects(&self) -> u32 {
+        if self.shaders_enabled {
+            let mask = self.shader_effects & ((1 << ShaderEffect::ALL.len()) - 1);
+            if self.sunshafts_multiplier() > 0.0 {
+                mask
+            } else {
+                mask & !ShaderEffect::SunShafts.bit()
+            }
+        } else {
+            0
+        }
+    }
+
+    pub const SHAFT_SAMPLE_OPTIONS: [u8; 6] = [4, 8, 12, 16, 24, 32];
+
+    pub fn sunshafts_level(&self) -> u8 {
+        if self.shader_effects & ShaderEffect::SunShafts.bit() == 0 {
+            0
+        } else {
+            self.sunshafts_power.min(6)
+        }
+    }
+
+    pub fn sunshafts_multiplier(&self) -> f32 {
+        f32::from(self.sunshafts_level())
+    }
+
+    pub fn shader_effect(&self, effect: ShaderEffect) -> bool {
+        if effect == ShaderEffect::SunShafts {
+            self.sunshafts_level() != 0
+        } else {
+            self.shader_effects & effect.bit() != 0
+        }
+    }
+
     pub fn load_or_default(p: impl AsRef<Path>) -> Self {
         let mut settings = fs::read_to_string(p)
             .ok()

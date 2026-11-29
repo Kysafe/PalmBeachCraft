@@ -7,6 +7,8 @@
 //! - AMD FidelityFX SDK v2.4.0 (`FSR 4.1.2` / `3.1.6`) + Spatial EASU/RCAS upscaling
 
 pub mod bsl_post;
+pub mod cloud_post;
+pub mod environment_textures;
 pub mod ffx_vk;
 pub mod fsr;
 #[cfg(feature = "solari")]
@@ -27,7 +29,7 @@ use bevy::{
     },
 };
 use crate::{
-    settings::{FsrMode, GameSettings, RenderEngineMode},
+    settings::{FsrMode, GameSettings, RenderEngineMode, ShaderEffect},
     shader_pack::ShaderPackState,
     RayTracingConfig,
 };
@@ -104,8 +106,12 @@ pub fn fsr_active_for(settings: &GameSettings) -> bool {
 pub struct RenderEnginePlugin;
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((bsl_post::BslPostPlugin, fsr::FsrUpscalePlugin))
-            .add_systems(
+        app.add_plugins((
+            bsl_post::BslPostPlugin,
+            cloud_post::CloudPostPlugin,
+            fsr::FsrUpscalePlugin,
+        ))
+        .add_systems(
                 Update,
                 (
                     sync_post_settings.after(crate::ui_hud::options_actions),
@@ -179,9 +185,12 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     let use_fsr = fsr_active_for(settings);
     let aa = settings.anti_aliasing.to_ascii_lowercase();
 
-    // Always allow UAV storage access on main HDR targets so AMD FSR SDK AND hardware
-    // RT Shadows / RT Reflections compute passes can toggle live at runtime.
-    camera.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
+    // Always allow UAV storage access on main HDR targets and keep `DepthPrepass`
+    // active for Volumetric Clouds, Water SSR, AMD FSR SDK, and Hardware RT passes.
+    camera.insert((
+        DepthPrepass,
+        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
+    ));
 
     #[cfg(feature = "solari")]
     {
@@ -295,14 +304,23 @@ fn sync_post_settings(
     let want_taa = eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
     let want_smaa = aa != "off" && !want_taa && !ffx_temporal;
     let need_hybrid_pass = eff_mode == RenderEngineMode::RtShadows || eff_refl;
-    let need_depth_prepass = ffx_temporal || eff_mode.uses_solari_gi() || need_hybrid_pass;
     let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
+    let shaders_on = settings.0.active_shader_effects() != 0;
 
     for (entity, mut post, cas, mut fsr, has_jitter, has_smaa, rt_cam_data) in &mut cameras {
         post.exposure = exposure;
         post.gamma = gamma;
         post.saturation = saturation;
-        post.vignette = if state.enabled { 1.06 } else { 0.0 };
+        post.vignette = if shaders_on && settings.0.shader_effect(ShaderEffect::Vignette) {
+            1.06
+        } else {
+            0.0
+        };
+        post.lens_flare = if shaders_on && settings.0.shader_effect(ShaderEffect::LensFlare) {
+            1.0
+        } else {
+            0.0
+        };
         if let Some(mut cas) = cas {
             cas.sharpening_strength = if ffx_temporal {
                 0.0
@@ -381,11 +399,7 @@ fn sync_post_settings(
             ec.remove::<(fsr::FsrUpscale, MipBias)>();
         }
 
-        if need_depth_prepass {
-            ec.insert(DepthPrepass);
-        } else {
-            ec.remove::<DepthPrepass>();
-        }
+        ec.insert(DepthPrepass);
 
         if need_mv_prepass {
             ec.insert(MotionVectorPrepass);
