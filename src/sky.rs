@@ -44,6 +44,14 @@ impl Material for SkyMaterial {
         "shaders/sky_shader.wesl".into()
     }
 
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
     fn specialize(
         _pipeline: &bevy::pbr::MaterialPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
