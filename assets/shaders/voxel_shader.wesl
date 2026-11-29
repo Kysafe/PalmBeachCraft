@@ -133,9 +133,9 @@ fn fragment(
 
     if in.uv.x >= 5.0 {
         let tile = floor(in.uv - vec2<f32>(10.0));
-        let cols = 8.0;
+        let cols = 34.0;
         let tile_span = 1.0 / cols;
-        let inset = 0.004;
+        let inset = tile_span * 0.02;
         let n = abs(in.world_normal);
         var deriv_pos: vec2<f32>;
         var deriv_ddx: vec2<f32>;
