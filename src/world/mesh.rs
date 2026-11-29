@@ -401,7 +401,7 @@ fn solid_for_ao<S: MeshVoxelSource>(
         return false;
     }
     match source.block_at(chunk, x, y, z) {
-        Some(b) => b.is_opaque(),
+        Some(b) => b.is_opaque_for_culling(),
         None => true,
     }
 }
@@ -460,7 +460,7 @@ fn compute_face_ao<S: MeshVoxelSource>(
     if bx > 0 && bx < W as i32 - 1 && by > 0 && by < H as i32 - 1 && bz > 0 && bz < D as i32 - 1 {
         let s = |dx: i32, dy: i32, dz: i32| -> bool {
             let idx = ChunkData::idx((bx + dx) as usize, (by + dy) as usize, (bz + dz) as usize);
-            chunk.blocks[idx].is_opaque()
+            chunk.blocks[idx].is_opaque_for_culling()
         };
         return match face {
             0 => [
@@ -613,7 +613,7 @@ fn compute_face_smooth_light<S: MeshVoxelSource>(
         let tap = |dx: i32, dy: i32, dz: i32| -> (bool, (u8, u8)) {
             let idx = ChunkData::idx((fx + dx) as usize, (fy + dy) as usize, (fz + dz) as usize);
             (
-                chunk.blocks[idx].is_opaque(),
+                chunk.blocks[idx].is_opaque_for_culling(),
                 (chunk.sky[idx], chunk.block_light[idx]),
             )
         };
@@ -728,7 +728,7 @@ fn compute_face_smooth_light<S: MeshVoxelSource>(
 
 #[inline]
 fn ao_factor(ao: u8) -> f32 {
-    0.42 + ao as f32 * (0.58 / 3.0)
+    0.74 + ao as f32 * (0.26 / 3.0)
 }
 
 #[inline]
@@ -903,7 +903,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let inset = 1.0 / 16.0;
                     for (face, (dx, dy, dz)) in dirs.iter().enumerate() {
                         let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
-                        if neighbour.is_some_and(|other| other.is_opaque() || other == Block::CACTUS)
+                        if neighbour
+                            .is_some_and(|other| other.is_opaque_for_culling() || other == Block::CACTUS)
                         {
                             continue;
                         }
@@ -980,11 +981,13 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         continue;
                     }
                     let is_trans = block.is_translucent();
+                    let is_leaves = block.is_leaves();
                     let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
                     let should_cull = if is_trans {
-                        neighbour.is_some_and(|other| other.is_opaque() || other == block)
+                        neighbour
+                            .is_some_and(|other| other.is_opaque_for_culling() || other == block)
                     } else {
-                        neighbour.is_some_and(|other| other.is_opaque())
+                        neighbour.is_some_and(|other| other.is_opaque_for_culling())
                     };
                     if should_cull {
                         continue;
@@ -1000,16 +1003,6 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     };
                     let (sky_corners, block_corners) =
                         compute_face_smooth_light(chunk, source, x, y, z, face);
-                    let is_leaves = matches!(
-                        block,
-                        Block::LEAVES
-                            | Block::SPRUCE_LEAVES
-                            | Block::BIRCH_LEAVES
-                            | Block::ACACIA_LEAVES
-                            | Block::JUNGLE_LEAVES
-                            | Block::CHERRY_LEAVES
-                            | Block::DARK_OAK_LEAVES
-                    );
 
                     mask[v * u_len + u] = Some(MaskCell {
                         slot: texture_slot(block, face) as u16,
@@ -1314,9 +1307,9 @@ fn emit_flat_deco(
 fn face_shade_value(face: usize) -> f32 {
     match face {
         2 => 1.0,
-        4 | 5 => 0.86,
-        0 | 1 => 0.76,
-        _ => 0.6,
+        4 | 5 => 0.94,
+        0 | 1 => 0.90,
+        _ => 0.85,
     }
 }
 

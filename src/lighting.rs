@@ -22,10 +22,7 @@ const DIRS: [(i32, i32, i32); 6] = [
 
 #[inline]
 fn is_foliage(b: Block) -> bool {
-    matches!(
-        b,
-        Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
-    )
+    b.is_leaves()
 }
 
 #[inline]

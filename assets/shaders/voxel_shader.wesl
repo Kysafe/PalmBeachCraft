@@ -20,6 +20,10 @@ struct VoxelShaderUniform {
     hemisphere_intensity: f32,
     wind_strength: f32,
     profile_level: u32,
+    ambient_light: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -57,7 +61,7 @@ fn color_grade(rgb: vec3<f32>, warmth: f32, sun_factor: f32, shadow_boost: f32) 
     let shadow_mask = 1.0 - smoothstep(0.0, 0.35, luma);
     c += vec3<f32>(-0.004, 0.000, 0.008) * shadow_mask * warmth;
 
-    c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.03));
+    c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.015));
     let hdr_excess = max(c - vec3<f32>(1.0), vec3<f32>(0.0));
     let curved = contrast_curve(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), shadow_boost);
     return curved + hdr_excess;
@@ -70,19 +74,22 @@ fn world_noise_xz(wp: vec3<f32>) -> f32 {
 }
 
 fn hemisphere_gi(normal: vec3<f32>, sun_factor: f32, intensity: f32) -> vec3<f32> {
-    let sky_day = vec3<f32>(0.48, 0.68, 0.96);
-    let sky_night = vec3<f32>(0.05, 0.07, 0.14);
+    let sky_day = vec3<f32>(0.62, 0.78, 1.00);
+    let sky_night = vec3<f32>(0.08, 0.12, 0.22);
     let sky_col = mix(sky_night, sky_day, sun_factor);
-    let ground_col = vec3<f32>(0.20, 0.18, 0.13);
-    let sky_weight = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+    let ground_day = vec3<f32>(0.36, 0.34, 0.26);
+    let ground_night = vec3<f32>(0.04, 0.05, 0.09);
+    let ground_col = mix(ground_night, ground_day, sun_factor);
+    let sky_weight = clamp(normal.y * 0.42 + 0.58, 0.0, 1.0);
     return mix(ground_col, sky_col, sky_weight) * intensity;
 }
 
-// Smooth sky-light attenuation curve: keeps deep caves genuinely dim (5%
-// ambient floor) while preserving clear gradients at cave entrances.
-fn smooth_sky_curve(level: f32) -> f32 {
+// Smooth sky-light attenuation curve: keeps deep caves genuinely dim while
+// scaling ambient visibility with the user's ambient light setting.
+fn smooth_sky_curve(level: f32, ambient_mul: f32) -> f32 {
     let l = clamp(level, 0.0, 1.0);
-    return mix(0.05, 1.0, pow(l, 1.15));
+    let floor_val = clamp(0.05 * ambient_mul, 0.004, 0.25);
+    return mix(floor_val, 1.0, pow(l, 1.08));
 }
 
 // Smooth inverse-square/cubic falloff for voxel torch light without a hard step.
@@ -116,6 +123,8 @@ fn fragment(
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let wp = in.world_position.xyz;
+    let wp_ddx = dpdx(wp);
+    let wp_ddy = dpdy(wp);
     let cam_dist = distance(wp, view.world_position);
 
     var atlas_uv = in.uv;
@@ -129,18 +138,26 @@ fn fragment(
         let inset = 0.004;
         let n = abs(in.world_normal);
         var deriv_pos: vec2<f32>;
+        var deriv_ddx: vec2<f32>;
+        var deriv_ddy: vec2<f32>;
         if n.y > 0.5 {
             deriv_pos = wp.xz;
+            deriv_ddx = wp_ddx.xz;
+            deriv_ddy = wp_ddy.xz;
         } else if n.x > 0.5 {
             deriv_pos = vec2<f32>(wp.z, -wp.y);
+            deriv_ddx = vec2<f32>(wp_ddx.z, -wp_ddx.y);
+            deriv_ddy = vec2<f32>(wp_ddy.z, -wp_ddy.y);
         } else {
             deriv_pos = vec2<f32>(wp.x, -wp.y);
+            deriv_ddx = vec2<f32>(wp_ddx.x, -wp_ddx.y);
+            deriv_ddy = vec2<f32>(wp_ddy.x, -wp_ddy.y);
         }
         let local_uv = fract(deriv_pos);
         let uv_min = tile * tile_span + vec2<f32>(inset);
         let uv_size = tile_span - 2.0 * inset;
-        grad_ddx = dpdx(deriv_pos) * uv_size;
-        grad_ddy = dpdy(deriv_pos) * uv_size;
+        grad_ddx = deriv_ddx * uv_size;
+        grad_ddy = deriv_ddy * uv_size;
 
         atlas_uv = uv_min + local_uv * uv_size;
         let tex_color = textureSampleGrad(
@@ -175,7 +192,8 @@ fn fragment(
         }
     }
 
-    let sky_curve = smooth_sky_curve(sky_light);
+    let ambient_mul = clamp(shader_cfg.ambient_light, 0.0, 2.0);
+    let sky_curve = smooth_sky_curve(sky_light, ambient_mul);
     let torch_glow = smooth_torch_falloff(block_light);
     // Albedo (texture colour + vertex AO) saved before base_color is adjusted below.
     let albedo = pbr_input.material.base_color.rgb;
@@ -217,10 +235,15 @@ fn fragment(
             var base = albedo;
 
             let orm = textureSampleGrad(orm_atlas, orm_sampler, atlas_uv, grad_ddx, grad_ddy);
-            contact_ao = mix(1.0, orm.r, 0.45 * shader_cfg.ao_strength);
+            contact_ao = mix(1.0, orm.r, 0.28 * shader_cfg.ao_strength);
             base = base * contact_ao;
             if !is_vegetation {
                 pbr_input.material.perceptual_roughness = mix(orm.g, 0.25, orm.b);
+                let matte_reflect = mix(0.03, 0.42, smoothstep(0.55, 0.12, orm.g));
+                pbr_input.material.reflectance = mix(matte_reflect, 0.55, orm.b);
+            } else {
+                pbr_input.material.perceptual_roughness = 0.98;
+                pbr_input.material.reflectance = 0.02;
             }
 
             if shader_cfg.profile_level >= 2u && !is_vegetation && cam_dist < 48.0 {
@@ -246,7 +269,7 @@ fn fragment(
                 ).xyz * 2.0 - vec3<f32>(1.0);
                 let fade = 1.0 - smoothstep(16.0, 48.0, cam_dist);
                 let bumped = normalize(
-                    normalize(pbr_input.N) + (tang * n_tex.x + bitang * n_tex.y) * (0.45 * fade)
+                    normalize(pbr_input.N) + (tang * n_tex.x + bitang * n_tex.y) * (0.32 * fade)
                 );
                 pbr_input.N = bumped;
                 pbr_input.world_normal = bumped;
@@ -267,16 +290,28 @@ fn fragment(
             // Attenuate ambient sky/IBL and sun shadowing inside caves without
             // dimming material albedo so dynamic PointLights (held torch) illuminate
             // underground stone at full fidelity.
-            let gi = hemisphere_gi(pbr_input.N, shader_cfg.sun_factor, shader_cfg.hemisphere_intensity);
-            pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve) * (vec3<f32>(1.0) + gi * 0.85);
-            pbr_input.specular_occlusion *= sky_curve;
+            let gi = hemisphere_gi(
+                pbr_input.N,
+                shader_cfg.sun_factor,
+                shader_cfg.hemisphere_intensity * ambient_mul,
+            );
+            pbr_input.diffuse_occlusion *=
+                vec3<f32>(sky_curve) * (vec3<f32>(0.78 + 0.22 * ambient_mul) + gi);
+            var spec_gate = sky_curve;
+            if !is_vegetation && orm.g > 0.65 && orm.b < 0.05 {
+                spec_gate *= mix(0.18, 0.65, shader_cfg.sun_factor);
+            } else if is_vegetation {
+                spec_gate *= mix(0.12, 0.45, shader_cfg.sun_factor);
+            }
+            pbr_input.specular_occlusion *= spec_gate;
             pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
 
             pbr_input.material.base_color = vec4<f32>(base, pbr_input.material.base_color.a);
         }
     } else {
-        pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve);
-        pbr_input.specular_occlusion *= sky_curve;
+        pbr_input.material.reflectance = 0.06;
+        pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve * (0.78 + 0.22 * ambient_mul));
+        pbr_input.specular_occlusion *= sky_curve * mix(0.25, 0.70, shader_cfg.sun_factor);
         pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
     }
 

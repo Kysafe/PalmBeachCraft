@@ -349,17 +349,17 @@ impl ResourcePack {
                     }
                 }
                 5 => {
+                    // oak leaves — preserve transparent cutouts
                     tint_rgb(&mut tile, [0.42, 0.78, 0.25]);
-                    fill_leaf_alpha(&mut tile, [22, 48, 16, 255]);
                 }
                 6 => tint_rgb(&mut tile, [0.36, 0.68, 1.31]),
                 13 => {
+                    // spruce leaves — preserve transparent cutouts
                     tint_rgb(&mut tile, [0.32, 0.56, 0.36]);
-                    fill_leaf_alpha(&mut tile, [18, 36, 22, 255]);
                 }
                 15 => {
+                    // birch leaves — preserve transparent cutouts
                     tint_rgb(&mut tile, [0.52, 0.82, 0.34]);
-                    fill_leaf_alpha(&mut tile, [28, 52, 20, 255]);
                 }
                 26 => {
                     // tall grass — green tint, KEEP alpha cutout intact (do NOT fill alpha!)
@@ -370,23 +370,19 @@ impl ResourcePack {
                     tint_rgb(&mut tile, [0.38, 0.72, 0.22]);
                 }
                 38 => {
-                    // acacia leaves — warm savanna olive-green tint
+                    // acacia leaves — warm savanna olive-green tint, keep cutouts
                     tint_rgb(&mut tile, [0.56, 0.74, 0.24]);
-                    fill_leaf_alpha(&mut tile, [30, 44, 16, 255]);
                 }
                 41 => {
-                    // jungle leaves — vibrant tropical green tint
+                    // jungle leaves — vibrant tropical green tint, keep cutouts
                     tint_rgb(&mut tile, [0.32, 0.82, 0.20]);
-                    fill_leaf_alpha(&mut tile, [16, 48, 12, 255]);
                 }
                 44 => {
-                    // cherry leaves — already pink in resource packs, just fill transparent gaps
-                    fill_leaf_alpha(&mut tile, [172, 108, 134, 255]);
+                    // cherry leaves — already pink in resource packs, keep cutouts intact
                 }
                 47 => {
-                    // dark oak leaves — deep forest green tint
+                    // dark oak leaves — deep forest green tint, keep cutouts
                     tint_rgb(&mut tile, [0.34, 0.62, 0.22]);
-                    fill_leaf_alpha(&mut tile, [18, 34, 14, 255]);
                 }
                 55 => {
                     // fern — green tint, keep alpha cutout
@@ -694,16 +690,6 @@ fn tint_rgb(image: &mut RgbaImage, tint: [f32; 3]) {
     }
 }
 
-fn fill_leaf_alpha(image: &mut RgbaImage, bg: [u8; 4]) {
-    for pixel in image.pixels_mut() {
-        if pixel[3] < 128 {
-            *pixel = image::Rgba(bg);
-        } else {
-            pixel[3] = 255;
-        }
-    }
-}
-
 fn composite_tinted(base: &mut RgbaImage, overlay: &RgbaImage, tint: [f32; 3]) {
     let width = base.width().min(overlay.width());
     let height = base.height().min(overlay.height());
@@ -735,17 +721,51 @@ fn fallback_tile(path: &str, size: u32) -> RgbaImage {
         p if p.contains("packed_ice") => [140, 186, 244, 255],
         p if p.contains("ice") => [155, 205, 250, 235],
         p if p.contains("spruce_log") => [58, 40, 25, 255],
-        p if p.contains("spruce_leaves") => [42, 82, 52, 255],
         p if p.contains("birch_log") => [215, 212, 204, 255],
-        p if p.contains("birch_leaves") => [102, 162, 72, 255],
         p if p.contains("acacia_log") => [104, 96, 86, 255],
-        p if p.contains("acacia_leaves") => [110, 134, 54, 255],
         p if p.contains("jungle_log") => [84, 68, 36, 255],
-        p if p.contains("jungle_leaves") => [52, 132, 38, 255],
         p if p.contains("cherry_log") => [54, 34, 42, 255],
-        p if p.contains("cherry_leaves") => [236, 164, 196, 255],
         p if p.contains("dark_oak_log") => [60, 44, 28, 255],
-        p if p.contains("dark_oak_leaves") => [52, 88, 36, 255],
+        p if p.contains("leaves") => {
+            let base = if path.contains("spruce_leaves") {
+                [48, 92, 58]
+            } else if path.contains("birch_leaves") {
+                [112, 174, 80]
+            } else if path.contains("acacia_leaves") {
+                [118, 144, 62]
+            } else if path.contains("jungle_leaves") {
+                [58, 142, 44]
+            } else if path.contains("cherry_leaves") {
+                [236, 164, 196]
+            } else if path.contains("dark_oak_leaves") {
+                [58, 96, 42]
+            } else {
+                [76, 144, 52]
+            };
+            let mut img = RgbaImage::new(size, size);
+            let step = (size / 8).max(1);
+            for y in 0..size {
+                for x in 0..size {
+                    let gx = x / step;
+                    let gy = y / step;
+                    let cutout = ((gx * 7 + gy * 13) % 5 == 0) && ((gx + gy) % 2 == 1);
+                    if !cutout {
+                        let shade = if (gx + gy) % 2 == 0 { 0i16 } else { -12i16 };
+                        img.put_pixel(
+                            x,
+                            y,
+                            image::Rgba([
+                                (base[0] as i16 + shade).clamp(0, 255) as u8,
+                                (base[1] as i16 + shade).clamp(0, 255) as u8,
+                                (base[2] as i16 + shade).clamp(0, 255) as u8,
+                                255,
+                            ]),
+                        );
+                    }
+                }
+            }
+            return img;
+        }
         p if p.contains("mud") => [62, 56, 54, 255],
         p if p.contains("clay") => [158, 164, 178, 255],
         p if p.contains("podzol") => [102, 72, 38, 255],
@@ -842,18 +862,28 @@ fn generate_normal_height_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
     let mut out = RgbaImage::new(w, h);
 
     // Gentle relief so 64x64 pixel-art textures don't look overly sharpened
+    // or catch harsh specular highlights on matte grass/dirt at night.
     let strength = if path.contains("cobble")
         || path.contains("log")
         || path.contains("ore")
         || path.contains("planks")
     {
-        1.15
-    } else if path.contains("stone") || path.contains("dirt") || path.contains("grass") {
-        0.75
+        1.05
+    } else if path.contains("stone") || path.contains("terracotta") {
+        0.60
+    } else if path.contains("grass")
+        || path.contains("dirt")
+        || path.contains("sand")
+        || path.contains("podzol")
+        || path.contains("moss")
+        || path.contains("mud")
+        || path.contains("leaves")
+    {
+        0.34
     } else if path.contains("water") || path.contains("ice") || path.contains("snow") {
-        0.25
+        0.22
     } else {
-        0.55
+        0.42
     };
 
     for y in 0..h as i32 {
@@ -908,14 +938,14 @@ fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
     } else if path.contains("diamond_ore") || path.contains("iron_ore") {
         (0.62, 0.15)
     } else if path.contains("stone") || path.contains("cobble") || path.contains("coal") {
-        (0.72, 0.0)
+        (0.80, 0.0)
     } else if path.contains("log") || path.contains("planks") || path.contains("crafting_table") {
-        (0.76, 0.0)
-    } else if path.contains("snow") {
         (0.82, 0.0)
+    } else if path.contains("snow") {
+        (0.88, 0.0)
     } else {
-        // Grass, dirt, sand, leaves, foliage
-        (0.92, 0.0)
+        // Grass, dirt, sand, leaves, foliage — keep matte so night lighting does not look glossy
+        (0.96, 0.0)
     };
 
     for y in 0..h {
@@ -923,8 +953,9 @@ fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
             let px = tile.get_pixel(x, y);
             let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32) / 255.0;
             // Crevices (darker pixels) get slightly higher roughness & subtle micro-AO
-            let ao = (0.75 + 0.25 * lum).clamp(0.5, 1.0);
-            let rough = (base_rough + (0.5 - lum) * 0.12).clamp(0.04, 0.98);
+            let ao = (0.80 + 0.20 * lum).clamp(0.60, 1.0);
+            let min_rough = if base_rough >= 0.90 { 0.88 } else { 0.04 };
+            let rough = (base_rough + (0.5 - lum) * 0.10).clamp(min_rough, 0.99);
             // Only shiny ore flecks get metallic boost
             let metal = if base_metal > 0.0 && lum > 0.62 {
                 0.65

@@ -108,11 +108,22 @@ impl Block {
         )
     }
 
+    pub fn is_leaves(self) -> bool {
+        matches!(
+            self.0,
+            6 | 12 | 14 | 34 | 36 | 38 | 40
+        )
+    }
+
     pub fn is_opaque(self) -> bool {
         !matches!(
             self.0,
             0 | 4 | 10 | 15 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
         )
+    }
+
+    pub fn is_opaque_for_culling(self) -> bool {
+        self.is_opaque() && !self.is_leaves()
     }
 
     pub fn is_translucent(self) -> bool {

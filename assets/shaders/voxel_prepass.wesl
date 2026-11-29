@@ -33,25 +33,43 @@ fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
     return out;
 }
 
+fn sway_leaves_pos(world_pos: vec4<f32>, t: f32) -> vec4<f32> {
+    var out = world_pos;
+    let px = world_pos.x * 0.72 + world_pos.y * 0.43 + world_pos.z * 0.58;
+    let pz = world_pos.z * 0.69 + world_pos.y * 0.37 - world_pos.x * 0.49;
+    out.x += sin(t * 1.45 + px) * 0.045 + cos(t * 2.55 + world_pos.x * 1.31 - world_pos.z * 0.94) * 0.018;
+    out.y += sin(t * 1.90 + world_pos.x * 0.53 + world_pos.z * 0.67 + world_pos.y * 0.41) * 0.024;
+    out.z += cos(t * 1.35 + pz) * 0.040;
+    return out;
+}
+
 @vertex
 fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_no_morph, vertex_no_morph.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
 
-    var world_pos = mesh_functions::mesh_position_local_to_world(
+    let world_pos = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0),
     );
+    var swayed_pos = world_pos;
 
     @if(VERTEX_UVS_B) {
-        if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
-            world_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
+        if vertex.uv_b.y > 3.5 {
+            swayed_pos = sway_leaves_pos(world_pos, prepass_globals.time);
+        } else if vertex.uv_b.y > 1.5 {
+            swayed_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
         }
     }
 
-    out.world_position = world_pos;
-    out.position = position_world_to_clip(world_pos.xyz);
+    @if(MOTION_VECTOR_PREPASS) {
+        out.world_position = swayed_pos;
+    }
+    @else {
+        out.world_position = world_pos;
+    }
+    out.position = position_world_to_clip(swayed_pos.xyz);
 
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;
@@ -90,7 +108,12 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
             vec4<f32>(vertex.position, 1.0),
         );
         @if(VERTEX_UVS_B) {
-            if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
+            if vertex.uv_b.y > 3.5 {
+                prev_world = sway_leaves_pos(
+                    prev_world,
+                    prepass_globals.time - prepass_globals.delta_time,
+                );
+            } else if vertex.uv_b.y > 1.5 {
                 prev_world = sway_plant_pos(
                     prev_world,
                     vertex.position.y,
@@ -128,14 +151,42 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
             let alpha_cutoff = pbr_bindings::material.alpha_cutoff;
         }
 
+        let wp = in.world_position.xyz;
+        let wp_ddx = dpdx(wp);
+        let wp_ddy = dpdy(wp);
+
         @if(VERTEX_UVS_A) {
             // Greedy-meshed quads encode tile coordinates as `10.0 + tile_xy` (>= 5.0).
-            // All greedy-meshed blocks and tree leaves are solid-alpha (255), whereas
-            // cross-quad flora and torches use direct atlas UVs (< 5.0) and need alpha cutout.
-            // Sampling mip level 0 stabilizes vegetation shadow cutouts against shimmer.
+            // Tree canopy leaves (uv_b.y > 3.5) have alpha cutouts and need exact atlas
+            // sampling so sunlight casts dappled foliage shadows, while solid opaque blocks
+            // fast-path to a solid pixel.
             var sample_uv = in.uv;
             if in.uv.x >= 5.0 {
-                sample_uv = vec2<f32>(0.0625, 0.0625);
+                var is_leaves = false;
+                @if(VERTEX_UVS_B) {
+                    is_leaves = in.uv_b.y > 3.5;
+                }
+                if is_leaves {
+                    let tile = floor(in.uv - vec2<f32>(10.0));
+                    let cols = 8.0;
+                    let tile_span = 1.0 / cols;
+                    let inset = 0.004;
+                    let face_n = abs(cross(wp_ddx, wp_ddy));
+                    var deriv_pos: vec2<f32>;
+                    if face_n.y >= face_n.x && face_n.y >= face_n.z {
+                        deriv_pos = wp.xz;
+                    } else if face_n.x >= face_n.z {
+                        deriv_pos = vec2<f32>(wp.z, -wp.y);
+                    } else {
+                        deriv_pos = vec2<f32>(wp.x, -wp.y);
+                    }
+                    let local_uv = fract(deriv_pos);
+                    let uv_min = tile * tile_span + vec2<f32>(inset);
+                    let uv_size = tile_span - 2.0 * inset;
+                    sample_uv = uv_min + local_uv * uv_size;
+                } else {
+                    sample_uv = vec2<f32>(0.0625, 0.0625);
+                }
             }
             if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
                 @if(BINDLESS)

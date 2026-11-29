@@ -367,6 +367,7 @@ pub enum OptionId {
     FrameLimit,
     Shadows,
     Bloom,
+    AmbientLight,
     ShaderProfile,
     ResourcePack,
     ShaderPack,
@@ -1154,7 +1155,7 @@ pub fn setup_ui(
                 band.spawn(Node {
                     width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -1177,6 +1178,15 @@ pub fn setup_ui(
                             spawn_stone_option_btn(row, right);
                         });
                     }
+                    grid.spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        spawn_stone_option_btn(row, OptionId::AmbientLight);
+                    });
                 });
 
                 spawn_underlined_header(
@@ -1188,7 +1198,7 @@ pub fn setup_ui(
                 band.spawn(Node {
                     width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -1221,7 +1231,7 @@ pub fn setup_ui(
                 band.spawn(Node {
                     width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: Val::Px(3.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -2150,7 +2160,7 @@ fn spawn_stone_option_btn(parent: &mut ChildSpawnerCommands, id: OptionId) {
         OptionAction::Cycle(id),
         Node {
             width: Val::Percent(50.0),
-            height: Val::Px(28.0),
+            height: Val::Px(26.0),
             border: UiRect::all(Val::Px(2.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -3670,6 +3680,9 @@ fn format_option_label(
             let st = if s.bloom_enabled { "ON" } else { "OFF" };
             format!("Bloom: {st}")
         }
+        OptionId::AmbientLight => {
+            format!("Ambient Light: {:.0}%", s.ambient_light * 100.0)
+        }
         OptionId::ResourcePack => {
             let cur = s
                 .selected_pack
@@ -4021,6 +4034,7 @@ pub fn options_actions(
                     OptionId::FrameLimit => draft.step_frame_limit(forward),
                     OptionId::Shadows => draft.shadows_enabled = !draft.shadows_enabled,
                     OptionId::Bloom => draft.bloom_enabled = !draft.bloom_enabled,
+                    OptionId::AmbientLight => draft.step_ambient_light(forward),
                     OptionId::ShaderProfile => {
                         let next_prof = if forward {
                             crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile).next()

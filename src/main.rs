@@ -13,7 +13,13 @@ mod sky;
 mod ui_hud;
 mod world;
 
+use bevy::camera::{
+    primitives::{Aabb, Frustum},
+    visibility::VisibilitySystems,
+};
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::math::Vec3A;
+use bevy::transform::TransformSystems;
 use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLightShadowMap, FogVolume, GlobalAmbientLight,
     NotShadowCaster, ShadowFilteringMethod, VolumetricFog, VolumetricLight,
@@ -570,6 +576,14 @@ fn main() {
                 stream_chunks,
             ),
         )
+        .add_systems(
+            PostUpdate,
+            cull_chunks_visibility
+                .after(TransformSystems::Propagate)
+                .after(VisibilitySystems::UpdateFrusta)
+                .after(VisibilitySystems::CalculateBounds)
+                .before(VisibilitySystems::VisibilityPropagate),
+        )
         .add_systems(Last, pace_frame_rate)
         .run();
 }
@@ -702,16 +716,16 @@ fn setup(
         DirectionalLight {
             illuminance: 6000.0,
             shadow_maps_enabled: settings.0.shadows_enabled,
-            shadow_depth_bias: 0.03,
-            shadow_normal_bias: 1.2,
+            shadow_depth_bias: 0.018,
+            shadow_normal_bias: 0.25,
             ..default()
         },
         CascadeShadowConfigBuilder {
             num_cascades: 3,
             minimum_distance: 0.5,
-            maximum_distance: 100.0,
-            first_cascade_far_bound: 18.0,
-            overlap_proportion: 0.3,
+            maximum_distance: 110.0,
+            first_cascade_far_bound: 24.0,
+            overlap_proportion: 0.25,
             ..default()
         }
         .build(),
@@ -769,12 +783,14 @@ fn setup(
     let normal_handle = images.add(atlas.normal_height_image);
     let orm_handle = images.add(atlas.orm_image);
 
+    let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
     let material = materials.add(shader_pack::VoxelMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
             base_color_texture: Some(texture_handle.clone()),
             alpha_mode: AlphaMode::Mask(0.5),
-            perceptual_roughness: 0.95,
+            perceptual_roughness: 0.96,
+            reflectance: 0.08,
             ..default()
         },
         extension: shader_pack::VoxelShaderExtension {
@@ -791,6 +807,10 @@ fn setup(
                 hemisphere_intensity,
                 wind_strength: 0.6,
                 profile_level,
+                ambient_light,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
@@ -820,6 +840,10 @@ fn setup(
                 hemisphere_intensity,
                 wind_strength: 0.0,
                 profile_level,
+                ambient_light,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
@@ -1389,8 +1413,13 @@ fn update_shader_uniforms(
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
     let enabled = u32::from(shader_state.enabled);
+    let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
 
-    if shader_state.enabled || shader_state.is_changed() || (sun_factor - *last_sun).abs() >= 0.002 {
+    if shader_state.enabled
+        || shader_state.is_changed()
+        || settings.is_changed()
+        || (sun_factor - *last_sun).abs() >= 0.002
+    {
         *last_sun = sun_factor;
         let elapsed = time.elapsed_secs();
         for handle in [&render_assets.material, &render_assets.water_material] {
@@ -1405,6 +1434,7 @@ fn update_shader_uniforms(
                 mat.extension.settings.ao_strength = ao_strength;
                 mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
                 mat.extension.settings.profile_level = profile_level;
+                mat.extension.settings.ambient_light = ambient_light;
             }
         }
     }
@@ -1452,10 +1482,11 @@ fn update_day_night(
         horizon = Color::srgb(0.022, 0.032, 0.072);
     }
     clear_color.0 = horizon;
+    let ambient_mul = settings.0.ambient_light.clamp(0.0, 2.0);
     ambient.brightness = if in_menu_scene {
-        16.0
+        18.0 * ambient_mul
     } else {
-        8.0 + 172.0 * factor
+        (14.0 + 186.0 * factor) * ambient_mul
     };
 
     let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
@@ -1466,18 +1497,42 @@ fn update_day_night(
     );
 
     if let Ok((mut light, mut transform)) = suns.single_mut() {
+        let light_dir = if in_menu_scene {
+            Vec3::new(-0.35, 0.72, -0.59).normalize()
+        } else if sun_dir.y > 0.0 {
+            sun_dir
+        } else {
+            // Overhead moonlight so caves and overhangs never get lit upward through the terrain.
+            Vec3::new(-sun_dir.x, (-sun_dir.y).max(0.28), -sun_dir.z).normalize()
+        };
+        let horizon_fade = if sun_dir.y > 0.0 {
+            (sun_dir.y / 0.16).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let moon_fade = if sun_dir.y <= 0.0 {
+            ((-sun_dir.y) / 0.22).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         light.illuminance = if in_menu_scene {
             45.0
+        } else if sun_dir.y > 0.0 {
+            (2000.0 * factor * factor + 6000.0 * factor) * horizon_fade
         } else {
-            2000.0 * factor * factor + 6000.0 * factor
+            95.0 * moon_fade
         };
-        light.color = sun_col;
-        let up = if sun_dir.y.abs() < 0.9 {
+        light.color = if in_menu_scene || sun_dir.y <= 0.0 {
+            Color::srgb(0.55, 0.68, 0.96)
+        } else {
+            sun_col
+        };
+        let up = if light_dir.y.abs() < 0.9 {
             Vec3::Y
         } else {
             Vec3::X
         };
-        transform.look_to(-sun_dir, up);
+        transform.look_to(-light_dir, up);
     }
     if let Ok(mut fog) = fogs.single_mut() {
         fog.color = horizon;
@@ -1687,6 +1742,15 @@ fn stream_chunks(
     let Ok(player_transform) = player.single() else {
         return;
     };
+    let frame_start = Instant::now();
+    const STREAM_TIME_BUDGET: Duration = Duration::from_micros(2_200);
+    let view_fwd = player_transform.forward();
+    let fwd_len = (view_fwd.x * view_fwd.x + view_fwd.z * view_fwd.z).sqrt();
+    let (fx, fz) = if fwd_len > 1e-4 {
+        (view_fwd.x / fwd_len, view_fwd.z / fwd_len)
+    } else {
+        (0.0, 0.0)
+    };
     let player_cx = (player_transform.translation.x / 16.0).floor() as i32;
     let player_cz = (player_transform.translation.z / 16.0).floor() as i32;
     let radius = i32::from(settings.0.render_distance.clamp(2, 32));
@@ -1773,7 +1837,11 @@ fn stream_chunks(
         for (cx, cz) in removed_chunks {
             for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 let neighbour_key = (cx + dx, cz + dz);
-                if world.0.loaded.contains_key(&neighbour_key) {
+                let ndx = neighbour_key.0 - player_cx;
+                let ndz = neighbour_key.1 - player_cz;
+                if ndx * ndx + ndz * ndz <= 12 * 12
+                    && world.0.loaded.contains_key(&neighbour_key)
+                {
                     entity_map.queue_rebuild(neighbour_key);
                 }
             }
@@ -1840,15 +1908,27 @@ fn stream_chunks(
             }
             keep
         });
-        ready.sort_unstable_by_key(|r| {
-            let dx = r.cx - player_cx;
-            let dz = r.cz - player_cz;
-            std::cmp::Reverse(dx * dx + dz * dz)
+        ready.sort_unstable_by(|a, b| {
+            let score = |r: &GeneratedChunk| {
+                let dx = (r.cx - player_cx) as f32;
+                let dz = (r.cz - player_cz) as f32;
+                let d2 = dx * dx + dz * dz;
+                if d2 <= 16.0 || fwd_len <= 1e-4 {
+                    d2
+                } else {
+                    let dot = (dx * fx + dz * fz) / d2.sqrt();
+                    d2 * (1.25 - 0.50 * dot)
+                }
+            };
+            score(b).total_cmp(&score(a))
         });
     }
 
-    const MAX_SPAWNS_PER_FRAME: usize = 6;
+    const MAX_SPAWNS_PER_FRAME: usize = 2;
     for _ in 0..MAX_SPAWNS_PER_FRAME {
+        if frame_start.elapsed() >= STREAM_TIME_BUDGET {
+            break;
+        }
         let Some(result) = streamer.ready.pop() else {
             break;
         };
@@ -1859,12 +1939,14 @@ fn stream_chunks(
         }
         let dx = result.cx - player_cx;
         let dz = result.cz - player_cz;
+        let dist_sq = dx * dx + dz * dz;
         let GeneratedChunk {
             cx,
             cz,
             data,
             mesh: built,
         } = result;
+        let has_water = !built.water.is_empty();
         world.0.loaded.insert(key, data);
 
         let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
@@ -1880,12 +1962,12 @@ fn stream_chunks(
                 Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
                 ChunkMesh { cx, cz },
             ));
-            if dx * dx + dz * dz > shadow_radius_sq {
+            if dist_sq > shadow_radius_sq {
                 ec.insert(NotShadowCaster);
             }
             entity_map.opaque.insert(key, ec.id());
         }
-        if !built.water.is_empty() {
+        if has_water {
             let water_handle = meshes.add(built.water.to_bevy_mesh());
             let water_entity = commands
                 .spawn((
@@ -1899,24 +1981,34 @@ fn stream_chunks(
             entity_map.water.insert(key, water_entity);
         }
 
-        let mut any_neighbour = false;
+        let near_border = dist_sq <= 12 * 12;
+        let mut any_important_neighbour = false;
         for (ndx, ndz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
             let neighbour_key = (cx + ndx, cz + ndz);
             if world.0.loaded.contains_key(&neighbour_key) {
-                entity_map.queue_rebuild(neighbour_key);
-                any_neighbour = true;
+                let n_dx = neighbour_key.0 - player_cx;
+                let n_dz = neighbour_key.1 - player_cz;
+                let n_near = n_dx * n_dx + n_dz * n_dz <= 12 * 12;
+                let n_water = entity_map.water.contains_key(&neighbour_key);
+                if near_border || n_near || has_water || n_water {
+                    entity_map.queue_rebuild(neighbour_key);
+                    any_important_neighbour = true;
+                }
             }
         }
-        if any_neighbour {
+        if any_important_neighbour {
             entity_map.queue_rebuild(key);
         }
     }
 
     // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
     let mut dispatched = 0usize;
-    let max_attempts = entity_map.rebuild_queue.len().min(16);
+    let max_attempts = entity_map.rebuild_queue.len().min(6);
     for _ in 0..max_attempts {
-        if dispatched >= 8 || streamer.rebuilding.len() >= 24 {
+        if dispatched >= 3
+            || streamer.rebuilding.len() >= 10
+            || frame_start.elapsed() >= STREAM_TIME_BUDGET
+        {
             break;
         }
         let Some(key) = entity_map.rebuild_queue.pop_front() else {
@@ -1947,7 +2039,11 @@ fn stream_chunks(
     }
 
     // Apply finished worker-thread mesh rebuilds.
-    for _ in 0..8 {
+    const MAX_REBUILDS_PER_FRAME: usize = 2;
+    for _ in 0..MAX_REBUILDS_PER_FRAME {
+        if frame_start.elapsed() >= STREAM_TIME_BUDGET {
+            break;
+        }
         let Some(res) = streamer.ready_rebuilds.pop() else {
             break;
         };
@@ -2031,10 +2127,11 @@ fn stream_chunks(
     }
 
     if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
-        && streamer.pending.len() < 24
-        && streamer.ready.len() < 32
+        && streamer.pending.len() < 10
+        && streamer.ready.len() < 14
+        && frame_start.elapsed() < STREAM_TIME_BUDGET
     {
-        let mut enqueued = 0usize;
+        let mut best: [(i32, i32, f32); 4] = [(0, 0, f32::INFINITY); 4];
         let mut any_missing = false;
         for &(dx, dz) in &entity_map.cached_spiral {
             let cx = player_cx + dx;
@@ -2045,26 +2142,111 @@ fn stream_chunks(
                 && !streamer.ready_set.contains(&key)
             {
                 any_missing = true;
-                if enqueued < 8 {
-                    let job = ChunkJob::Generate {
-                        cx,
-                        cz,
-                        seed: world.0.seed,
-                        tile_size: render_assets.tile_size,
-                        world_id: active_world_id.clone(),
-                        generation: streamer.generation,
-                    };
-                    if streamer.jobs.send(job).is_ok() {
-                        streamer.pending.insert(key);
-                        enqueued += 1;
-                    }
+                let d2 = (dx * dx + dz * dz) as f32;
+                let score = if d2 <= 16.0 || fwd_len <= 1e-4 {
+                    d2
                 } else {
-                    break;
+                    let dot = (dx as f32 * fx + dz as f32 * fz) / d2.sqrt();
+                    d2 * (1.25 - 0.50 * dot)
+                };
+                if score < best[3].2 {
+                    best[3] = (cx, cz, score);
+                    best.sort_by(|a, b| a.2.total_cmp(&b.2));
                 }
+            }
+        }
+        for (cx, cz, score) in best {
+            if !score.is_finite() {
+                break;
+            }
+            let key = (cx, cz);
+            let job = ChunkJob::Generate {
+                cx,
+                cz,
+                seed: world.0.seed,
+                tile_size: render_assets.tile_size,
+                world_id: active_world_id.clone(),
+                generation: streamer.generation,
+            };
+            if streamer.jobs.send(job).is_ok() {
+                streamer.pending.insert(key);
             }
         }
         if !any_missing && streamer.pending.is_empty() && streamer.ready.is_empty() {
             entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
+    }
+}
+
+fn cull_chunks_visibility(
+    session: Res<GameSession>,
+    cam_query: Query<(&GlobalTransform, &Frustum), With<Camera3d>>,
+    mut chunk_query: Query<
+        (
+            &mut Visibility,
+            &GlobalTransform,
+            Option<&Aabb>,
+            Has<NotShadowCaster>,
+        ),
+        Or<(With<ChunkMesh>, With<ChunkWaterMesh>)>,
+    >,
+) {
+    if render_engine::rt_active() {
+        return;
+    }
+    if session.screen != AppScreen::Playing {
+        for (mut vis, _, _, _) in &mut chunk_query {
+            vis.set_if_neq(Visibility::Inherited);
+        }
+        return;
+    }
+    let Ok((cam_tf, frustum)) = cam_query.single() else {
+        return;
+    };
+    let cam_forward = cam_tf.forward();
+    let looking_high_up = cam_forward.y > 0.45;
+    let margin = Vec3A::splat(0.75);
+    let fallback_center = Vec3A::new(8.0, 64.0, 8.0);
+    let fallback_half = Vec3A::new(8.0, 64.0, 8.0);
+
+    let mut visible_in_view = false;
+    for (_, global_tf, aabb, _) in &chunk_query {
+        let (center, half) = match aabb {
+            Some(b) => (b.center, b.half_extents),
+            None => (fallback_center, fallback_half),
+        };
+        let world_aabb = Aabb {
+            center: center + global_tf.affine().translation,
+            half_extents: half + margin,
+        };
+        if frustum.intersects_obb_identity(&world_aabb) {
+            visible_in_view = true;
+            break;
+        }
+    }
+
+    if !visible_in_view {
+        for (mut vis, _, _, _) in &mut chunk_query {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+
+    for (mut vis, global_tf, aabb, no_shadow) in &mut chunk_query {
+        let (center, half) = match aabb {
+            Some(b) => (b.center, b.half_extents),
+            None => (fallback_center, fallback_half),
+        };
+        let world_aabb = Aabb {
+            center: center + global_tf.affine().translation,
+            half_extents: half + margin,
+        };
+        let in_frustum = frustum.intersects_obb_identity(&world_aabb);
+        let should_show = in_frustum || (!no_shadow && !looking_high_up);
+        vis.set_if_neq(if should_show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
