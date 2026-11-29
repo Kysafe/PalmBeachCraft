@@ -1,0 +1,108 @@
+//! BSL display transform, after bloom and before Bevy's display pass / SMAA / CAS.
+use bevy::{
+    core_pipeline::{schedule::{Core3d, Core3dSystems}, FullscreenShader},
+    prelude::*,
+    render::{
+        extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent,
+            ExtractComponentPlugin, UniformComponentPlugin},
+        render_resource::{binding_types::{sampler, texture_2d, uniform_buffer}, *},
+        renderer::{RenderContext, RenderDevice, ViewQuery},
+        view::{ExtractedView, ViewTarget},
+        Render, RenderApp, RenderStartup, RenderSystems,
+    },
+};
+
+#[derive(Component, Clone, Copy, ExtractComponent, ShaderType)]
+#[extract_app(RenderApp)]
+pub struct BslPostSettings {
+    pub exposure: f32,
+    pub vignette: f32,
+    pub saturation: f32,
+    pub vibrance: f32,
+}
+impl Default for BslPostSettings {
+    fn default() -> Self {
+        Self { exposure: 0.0, vignette: 1.06, saturation: 1.0, vibrance: 1.0 }
+    }
+}
+pub struct BslPostPlugin;
+impl Plugin for BslPostPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins((ExtractComponentPlugin::<BslPostSettings>::default(),
+            UniformComponentPlugin::<BslPostSettings>::default()));
+        let Some(render) = app.get_sub_app_mut(RenderApp) else { return; };
+        render.add_systems(RenderStartup, init)
+            .add_systems(Render, prepare.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, draw
+                .after(Core3dSystems::EarlyPostProcess)
+                .after(bevy::post_process::bloom::bloom)
+                .before(bevy::core_pipeline::tonemapping::tonemapping)
+                .before(bevy::anti_alias::smaa::smaa)
+                .before(bevy::anti_alias::contrast_adaptive_sharpening::cas)
+                .in_set(Core3dSystems::PostProcess));
+    }
+}
+#[derive(Resource)]
+struct BslPipeline {
+    layout: BindGroupLayoutDescriptor,
+    sampler: Sampler,
+    vertex: VertexState,
+    shader: Handle<bevy::shader::Shader>,
+    formats: std::collections::HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+#[derive(Component)]
+struct BslViewPipeline(CachedRenderPipelineId);
+fn init(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>,
+    fullscreen: Res<FullscreenShader>) {
+    commands.insert_resource(BslPipeline {
+        layout: BindGroupLayoutDescriptor::new("bsl post", &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT, (texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering), uniform_buffer::<BslPostSettings>(true)))),
+        sampler: device.create_sampler(&SamplerDescriptor::default()),
+        vertex: fullscreen.to_vertex_state(),
+        shader: assets.load("shaders/bsl_post.wesl"),
+        formats: default(),
+    });
+}
+fn prepare(mut commands: Commands, mut pipeline: ResMut<BslPipeline>, cache: Res<PipelineCache>,
+    views: Query<(Entity, &ExtractedView), With<BslPostSettings>>) {
+    for (entity, view) in &views {
+        let format = view.target_format;
+        let id = if let Some(id) = pipeline.formats.get(&format) { *id } else {
+            let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("BSL display transform".into()),
+                layout: vec![pipeline.layout.clone()], vertex: pipeline.vertex.clone(),
+                fragment: Some(FragmentState {
+                    shader: pipeline.shader.clone(),
+                    targets: vec![Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL })],
+                    ..default()
+                }), ..default()
+            });
+            pipeline.formats.insert(format, id);
+            id
+        };
+        commands.entity(entity).insert(BslViewPipeline(id));
+    }
+}
+fn draw(view: ViewQuery<(&ViewTarget, &DynamicUniformIndex<BslPostSettings>, &BslViewPipeline)>,
+    pipeline: Res<BslPipeline>, cache: Res<PipelineCache>,
+    uniforms: Res<ComponentUniforms<BslPostSettings>>, mut ctx: RenderContext) {
+    let (target, index, id) = view.into_inner();
+    let Some(compiled) = cache.get_render_pipeline(id.0) else { return; };
+    let Some(settings) = uniforms.uniforms().binding() else { return; };
+    let output = target.post_process_write();
+    let bindings = ctx.render_device().create_bind_group("bsl post",
+        &cache.get_bind_group_layout(&pipeline.layout),
+        &BindGroupEntries::sequential((output.source, &pipeline.sampler, settings)));
+    let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
+        label: Some("BSL display transform"),
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: output.destination, depth_slice: None, resolve_target: None, ops: Operations::default(),
+        })],
+        depth_stencil_attachment: None, timestamp_writes: None,
+        occlusion_query_set: None, multiview_mask: None,
+    });
+    pass.set_pipeline(compiled);
+    pass.set_bind_group(0, &bindings, &[index.index()]);
+    pass.draw(0..3, 0..1);
+}

@@ -1,0 +1,132 @@
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
+use bevy::shader::ShaderRef;
+
+use crate::{lighting, player::Player, shader_pack::ShaderPackState, DayTime};
+
+#[derive(Component)]
+pub struct SkyDome;
+
+#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
+pub struct SkyUniform {
+    pub sun_dir: Vec4,
+    pub horizon_color: Vec4,
+    pub zenith_color: Vec4,
+    pub time: f32,
+    pub sun_factor: f32,
+    pub enabled: u32,
+    pub profile_level: u32,
+}
+
+impl Default for SkyUniform {
+    fn default() -> Self {
+        Self {
+            sun_dir: Vec4::new(0.4, 0.8, 0.3, 0.0),
+            horizon_color: Vec4::new(0.62, 0.78, 0.94, 1.0),
+            zenith_color: Vec4::new(0.24, 0.48, 0.86, 1.0),
+            time: 0.0,
+            sun_factor: 1.0,
+            enabled: 1,
+            profile_level: 2,
+        }
+    }
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct SkyMaterial {
+    #[uniform(0)]
+    pub uniform: SkyUniform,
+}
+
+impl Material for SkyMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/sky_shader.wesl".into()
+    }
+
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::render::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = Some(Face::Front);
+        Ok(())
+    }
+}
+
+pub fn sky_colors(sun_factor: f32) -> (Color, Color) {
+    let golden = (1.0 - (sun_factor - 0.25).abs() * 4.0).clamp(0.0, 1.0);
+
+    let day_horizon = Vec3::new(0.62, 0.79, 0.95);
+    let night_horizon = Vec3::new(0.04, 0.06, 0.13);
+    let golden_horizon = Vec3::new(0.92, 0.56, 0.32);
+    let h = night_horizon
+        .lerp(day_horizon, sun_factor)
+        .lerp(golden_horizon, golden * 0.45);
+
+    let day_zenith = Vec3::new(0.22, 0.46, 0.86);
+    let night_zenith = Vec3::new(0.015, 0.025, 0.07);
+    let z = night_zenith.lerp(day_zenith, sun_factor);
+
+    (Color::srgb(h.x, h.y, h.z), Color::srgb(z.x, z.y, z.z))
+}
+
+pub fn spawn_sky_dome(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    sky_materials: &mut Assets<SkyMaterial>,
+    shader_state: &ShaderPackState,
+) {
+    let (_, _, _, profile_level) = shader_state.profile.extended_params();
+    let mesh = meshes.add(Sphere::new(850.0).mesh().uv(32, 16));
+    let mat = sky_materials.add(SkyMaterial {
+        uniform: SkyUniform {
+            enabled: u32::from(shader_state.enabled),
+            profile_level,
+            ..default()
+        },
+    });
+    commands.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(mat),
+        Transform::default(),
+        SkyDome,
+        NotShadowCaster,
+    ));
+}
+
+pub fn update_sky_dome(
+    time: Res<Time>,
+    day_time: Res<DayTime>,
+    shader_state: Res<ShaderPackState>,
+    player_query: Query<&Transform, (With<Player>, Without<SkyDome>)>,
+    mut sky_query: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>,
+    mut sky_materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let Ok((mut sky_tf, mat_handle)) = sky_query.single_mut() else {
+        return;
+    };
+    if let Ok(player_tf) = player_query.single() {
+        sky_tf.translation = player_tf.translation;
+    }
+
+    let sun_factor = lighting::day_factor(day_time.0, 240.0);
+    let angle = (day_time.0 / 240.0) * std::f32::consts::TAU;
+    let sun_dir = Vec3::new(angle.cos() * 0.45, angle.sin(), 0.35).normalize();
+
+    let (horizon, zenith) = sky_colors(sun_factor);
+    let h_lin = horizon.to_linear();
+    let z_lin = zenith.to_linear();
+    let (_, _, _, profile_level) = shader_state.profile.extended_params();
+
+    if let Some(mut mat) = sky_materials.get_mut(&mat_handle.0) {
+        mat.uniform.sun_dir = sun_dir.extend(0.0);
+        mat.uniform.horizon_color = Vec4::new(h_lin.red, h_lin.green, h_lin.blue, 1.0);
+        mat.uniform.zenith_color = Vec4::new(z_lin.red, z_lin.green, z_lin.blue, 1.0);
+        mat.uniform.time = time.elapsed_secs();
+        mat.uniform.sun_factor = sun_factor;
+        mat.uniform.enabled = u32::from(shader_state.enabled);
+        mat.uniform.profile_level = profile_level;
+    }
+}

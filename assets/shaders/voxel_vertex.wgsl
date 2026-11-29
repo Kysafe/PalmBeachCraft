@@ -1,0 +1,74 @@
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    mesh_functions,
+    mesh_view_bindings::globals,
+    forward_io::{Vertex, VertexOutput},
+    view_transformations::position_world_to_clip,
+}
+
+@vertex
+fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    var vertex = vertex_no_morph;
+
+    var world_from_local = mesh_functions::get_world_from_local(vertex_no_morph.instance_index);
+
+#ifdef VERTEX_NORMALS
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(
+        vertex.normal,
+        vertex_no_morph.instance_index
+    );
+#endif
+
+#ifdef VERTEX_POSITIONS
+    var world_pos = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+
+#ifdef VERTEX_UVS_B
+    // Cross-quad vegetation encodes (uv_b.y > 1.5). Only sway upper vertices (fract(y) > 0.1).
+    if vertex.uv_b.y > 1.5 {
+        let local_h = fract(vertex.position.y);
+        if local_h > 0.1 {
+            let t = globals.time;
+            let phase = world_pos.x * 0.65 + world_pos.z * 0.55;
+            let sway_x = sin(t * 1.7 + phase) * 0.065 + cos(t * 2.9 + phase * 1.3) * 0.025;
+            let sway_z = cos(t * 1.4 + phase * 0.9) * 0.055;
+            world_pos.x += sway_x * local_h;
+            world_pos.z += sway_z * local_h;
+        }
+    }
+#endif
+
+    out.world_position = world_pos;
+    out.position = position_world_to_clip(out.world_position.xyz);
+#endif
+
+#ifdef VERTEX_UVS_A
+    out.uv = vertex.uv;
+#endif
+#ifdef VERTEX_UVS_B
+    out.uv_b = vertex.uv_b;
+#endif
+
+#ifdef VERTEX_TANGENTS
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex.tangent,
+        vertex_no_morph.instance_index
+    );
+#endif
+
+#ifdef VERTEX_COLORS
+    out.color = vertex.color;
+#endif
+
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index = vertex_no_morph.instance_index;
+#endif
+
+#ifdef VISIBILITY_RANGE_DITHER
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex_no_morph.instance_index, world_from_local[3]);
+#endif
+
+    return out;
+}

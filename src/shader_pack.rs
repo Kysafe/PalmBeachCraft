@@ -1,0 +1,266 @@
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::prelude::*;
+use bevy::shader::ShaderRef;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+use zip::ZipArchive;
+
+pub type VoxelMaterial = ExtendedMaterial<StandardMaterial, VoxelShaderExtension>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaderProfile {
+    Low,
+    Medium,
+    High,
+    Ultra,
+}
+
+impl ShaderProfile {
+    pub fn from_str(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" | "potato" | "verylow" => Self::Low,
+            "medium" => Self::Medium,
+            "ultra" | "veryhigh" | "complementary" => Self::Ultra,
+            _ => Self::High,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Ultra => "Ultra",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::Ultra,
+            Self::Ultra => Self::Low,
+        }
+    }
+
+    /// Returns:
+    /// (water_wave_strength, warmth, saturation, shadow_boost, bloom_intensity)
+    pub fn params(&self) -> (f32, f32, f32, f32, f32) {
+        match self {
+            Self::Low => (0.12, 0.20, 1.02, 0.02, 0.04),
+            Self::Medium => (0.22, 0.30, 1.05, 0.04, 0.07),
+            Self::High => (0.30, 0.42, 1.08, 0.06, 0.09),
+            Self::Ultra => (0.38, 0.52, 1.10, 0.08, 0.11),
+        }
+    }
+
+    /// Extended parameters for the VoxelShaderUniform fields.
+    /// Returns: (ao_strength, hemisphere_intensity, fog_density, profile_level)
+    pub fn extended_params(&self) -> (f32, f32, f32, u32) {
+        match self {
+            Self::Low => (0.60, 0.05, 0.6, 0),
+            Self::Medium => (0.75, 0.08, 0.8, 1),
+            Self::High => (0.85, 0.12, 1.0, 2),
+            Self::Ultra => (1.00, 0.16, 1.0, 3),
+        }
+    }
+
+    pub fn use_ssao(&self) -> bool {
+        matches!(self, Self::High | Self::Ultra)
+    }
+
+    pub fn use_volumetric_fog(&self) -> bool {
+        matches!(self, Self::High | Self::Ultra)
+    }
+
+    pub fn use_dof(&self) -> bool {
+        matches!(self, Self::Ultra)
+    }
+
+    pub fn shadow_map_size(&self) -> usize {
+        match self {
+            Self::Low => 1024,
+            Self::Medium => 2048,
+            Self::High => 2048,
+            Self::Ultra => 4096,
+        }
+    }
+}
+
+#[derive(Resource, Debug, Clone)]
+pub struct ShaderPackState {
+    pub available_packs: Vec<String>,
+    pub selected_pack: Option<String>,
+    pub pack_title: String,
+    pub detected_profiles: Vec<String>,
+    pub enabled: bool,
+    pub profile: ShaderProfile,
+}
+
+impl ShaderPackState {
+    pub fn discover(base: &Path, enabled: bool, profile_str: &str) -> Self {
+        let mut available_packs = Vec::new();
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if is_shader_pack(&path) {
+                    available_packs.push(name);
+                }
+            }
+        }
+        available_packs.sort();
+
+        let selected_pack = available_packs
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case("Shader.zip"))
+            .cloned()
+            .or_else(|| available_packs.first().cloned());
+
+        let (pack_title, detected_profiles) = selected_pack
+            .as_ref()
+            .map(|name| inspect_shader_pack(&base.join(name)))
+            .unwrap_or_else(|| ("Built-in WGSL Shader".to_string(), Vec::new()));
+
+        Self {
+            available_packs,
+            selected_pack,
+            pack_title,
+            detected_profiles,
+            enabled,
+            profile: ShaderProfile::from_str(profile_str),
+        }
+    }
+}
+
+fn is_shader_pack(path: &Path) -> bool {
+    if path.is_dir() {
+        return path.join("shaders").is_dir();
+    }
+    if path.extension().and_then(|e| e.to_str()) == Some("zip") {
+        if let Ok(file) = fs::File::open(path) {
+            if let Ok(mut zip) = ZipArchive::new(file) {
+                for i in 0..zip.len() {
+                    if let Ok(entry) = zip.by_index(i) {
+                        if entry.name().starts_with("shaders/") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn inspect_shader_pack(path: &Path) -> (String, Vec<String>) {
+    let mut title = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "ShaderPack".to_string());
+    let mut profiles = Vec::new();
+
+    let read_entry = |rel: &str| -> Option<String> {
+        if path.is_dir() {
+            fs::read_to_string(path.join(rel)).ok()
+        } else {
+            let file = fs::File::open(path).ok()?;
+            let mut zip = ZipArchive::new(file).ok()?;
+            let mut entry = zip.by_name(rel).ok()?;
+            let mut s = String::new();
+            entry.read_to_string(&mut s).ok()?;
+            Some(s)
+        }
+    };
+
+    if let Some(install) = read_entry("HOW TO INSTALL.txt") {
+        if install.contains("complementary-reimagined") {
+            title = "Complementary Reimagined (Shader.zip)".to_string();
+        }
+    }
+    if let Some(lang) = read_entry("shaders/lang/en_US.lang") {
+        for line in lang.lines() {
+            if let Some(rest) = line.strip_prefix("profile.") {
+                if let Some((key, _)) = rest.split_once('=') {
+                    if !key.contains('.') && !profiles.contains(&key.to_string()) {
+                        profiles.push(key.to_string());
+                    }
+                }
+            }
+        }
+    }
+    (title, profiles)
+}
+
+/// Shader uniform – must stay 16-byte aligned and match voxel_shader.wesl.
+#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
+pub struct VoxelShaderUniform {
+    pub time: f32,
+    pub enabled: u32,
+    pub is_water: u32,
+    pub sun_factor: f32,
+    // --- water ---
+    pub water_wave_strength: f32,
+    // --- color grading ---
+    pub warmth: f32,
+    pub saturation: f32,
+    pub shadow_boost: f32,
+    // --- AO & GI ---
+    pub ao_strength: f32,
+    pub hemisphere_intensity: f32,
+    // --- wind ---
+    pub wind_strength: f32,
+    // --- quality ---
+    pub profile_level: u32,
+}
+
+impl Default for VoxelShaderUniform {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            enabled: 1,
+            is_water: 0,
+            sun_factor: 1.0,
+            water_wave_strength: 0.32,
+            warmth: 1.15,
+            saturation: 1.18,
+            shadow_boost: 0.12,
+            ao_strength: 0.85,
+            hemisphere_intensity: 0.18,
+            wind_strength: 0.6,
+            profile_level: 2,
+        }
+    }
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct VoxelShaderExtension {
+    #[uniform(100)]
+    pub settings: VoxelShaderUniform,
+    #[texture(101)]
+    #[sampler(102)]
+    pub normal_height_atlas: Option<Handle<Image>>,
+    #[texture(103)]
+    #[sampler(104)]
+    pub orm_atlas: Option<Handle<Image>>,
+}
+
+impl MaterialExtension for VoxelShaderExtension {
+    fn vertex_shader() -> ShaderRef {
+        "shaders/voxel_vertex.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "shaders/voxel_shader.wesl".into()
+    }
+}
+
+pub fn shader_pack_dir(settings_pack: Option<&str>) -> PathBuf {
+    settings_pack
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("resourcepacks"))
+}
