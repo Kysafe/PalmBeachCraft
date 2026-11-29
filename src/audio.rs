@@ -662,7 +662,6 @@ pub fn update_audio_and_music(
     mut player_state: ResMut<MusicPlayerState>,
     music_entities: Query<Entity, With<MusicTrackEntity>>,
     mut sinks: Query<(&mut AudioSink, &AudioChannel)>,
-    added_sinks: Query<Entity, Added<AudioSink>>,
 ) {
     let cfg = &settings.0;
     if audio.muted != cfg.muted {
@@ -725,8 +724,8 @@ pub fn update_audio_and_music(
         audio.skip_requested = false;
         player_state.silence_remaining = player_state.silence_remaining.min(2.0);
     } else {
-        let album_changed = !player_state.active_album.eq_ignore_ascii_case(&chosen_album);
-        if audio.skip_requested || album_changed {
+        let did_despawn_music = audio.skip_requested || !player_state.active_album.eq_ignore_ascii_case(&chosen_album);
+        if did_despawn_music {
             for entity in &music_entities {
                 commands.entity(entity).despawn();
             }
@@ -739,7 +738,7 @@ pub fn update_audio_and_music(
             audio.skip_requested = false;
         }
 
-        if !music_entities.is_empty() {
+        if !music_entities.is_empty() && !did_despawn_music {
             audio.is_music_playing = true;
         } else {
             if audio.is_music_playing {
@@ -788,9 +787,12 @@ pub fn update_audio_and_music(
         (cfg.sfx_volume * 1000.0).round() as u32,
         (cfg.ambient_volume * 1000.0).round() as u32,
     );
-    if vol_key != player_state.last_volume_key || !added_sinks.is_empty() {
+    let volume_changed = vol_key != player_state.last_volume_key;
+    if volume_changed {
         player_state.last_volume_key = vol_key;
-        for (mut sink, channel) in &mut sinks {
+    }
+    for (mut sink, channel) in &mut sinks {
+        if volume_changed || sink.is_added() {
             let target = compute_channel_volume(cfg, *channel);
             sink.set_volume(Volume::Linear(target));
         }

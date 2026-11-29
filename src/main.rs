@@ -440,7 +440,7 @@ fn main() {
     let init_w = settings.window_width.clamp(640, 7680);
     let init_h = settings.window_height.clamp(480, 4320);
     let init_mode = if settings.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
     } else {
         WindowMode::Windowed
     };
@@ -1603,13 +1603,12 @@ fn sync_window_settings(
         return;
     };
     let (w, h, fullscreen, limit) = want;
-    let target_mode = if fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
-    } else {
-        WindowMode::Windowed
-    };
-    if window.mode != target_mode {
-        window.mode = target_mode;
+    if fullscreen {
+        if !matches!(window.mode, WindowMode::BorderlessFullscreen(_)) {
+            window.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Primary);
+        }
+    } else if !matches!(window.mode, WindowMode::Windowed) {
+        window.mode = WindowMode::Windowed;
     }
     if !fullscreen {
         let prev_size_or_mode = last_applied.map(|(pw, ph, pf, _)| (pw, ph, pf));
