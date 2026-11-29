@@ -11,14 +11,14 @@ import bevy_pbr::render::{
 };
 import bevy_render::globals::Globals;
 
-@group(0) @binding(1) var<uniform> prepass_globals: Globals;
-
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
 @if(BINDLESS)
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 @if(DEFERRED_PREPASS)
 import bevy_pbr::render::rgb9e5;
+
+@group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
     var out = world_pos;
