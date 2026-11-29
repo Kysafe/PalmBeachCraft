@@ -1,0 +1,51 @@
+// Adapted from BSL v10.1.8 shaders/program/composite5.glsl by Capt Tatsu.
+// https://capttatsu.com — see BSL_PORT.md for provenance and port limitations.
+// White path=1, white curve=2, upper/lower curves=1 (original defaults).
+struct FullscreenInput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+struct Settings { exposure: f32, vignette: f32, saturation: f32, vibrance: f32 }
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var scene_sampler: sampler;
+@group(0) @binding(2) var<uniform> cfg: Settings;
+
+fn bsl_tonemap(hdr: vec3<f32>) -> vec3<f32> {
+    // Symmetric matrix: multiplying a column vector matches the original row form.
+    let desat = mat3x3<f32>(vec3<f32>(0.96, 0.03, 0.01),
+        vec3<f32>(0.03, 0.94, 0.03), vec3<f32>(0.01, 0.03, 0.96));
+    // Analytical inverse of the default BSL desaturation matrix.
+    let resat = mat3x3<f32>(
+        vec3<f32>(1.04279931, -0.03296703, -0.00983227),
+        vec3<f32>(-0.03296703, 1.06593407, -0.03296703),
+        vec3<f32>(-0.00983227, -0.03296703, 1.04279931));
+    // Limit before squaring to avoid Inf/Inf for extreme emissive values.
+    let c = min(desat * max(hdr, vec3<f32>(0.0)) * exp2(2.0 + cfg.exposure), vec3<f32>(1e15));
+    return clamp(resat * (c / sqrt(c * c + vec3<f32>(1.0))), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn bsl_saturation(c: vec3<f32>) -> vec3<f32> {
+    let gray_v = (c.r + c.g + c.b) / 3.0;
+    let gray_s = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let mn = min(c.r, min(c.g, c.b));
+    let mx = max(c.r, max(c.g, c.b));
+    let sat = (1.0 - (mx - mn)) * (1.0 - mx) * gray_v * 5.0;
+    let lightness = vec3<f32>((mn + mx) * 0.5);
+    var result = mix(c, mix(c, lightness, 1.0 - cfg.vibrance), sat);
+    result = mix(result, lightness, (vec3<f32>(1.0) - lightness) * (2.0 - cfg.vibrance) * 0.5 * abs(cfg.vibrance - 1.0));
+    return result * cfg.saturation - vec3<f32>(gray_s * (cfg.saturation - 1.0));
+}
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92,
+        c <= vec3<f32>(0.04045));
+}
+@fragment
+fn fragment(in: FullscreenInput) -> @location(0) vec4<f32> {
+    let source = textureSample(scene, scene_sampler, in.uv);
+    let radius = length(in.uv - vec2<f32>(0.5));
+    let vignette = max(0.0, 1.0 - radius * (radius * 0.3535 + 0.75) * cfg.vignette);
+    let mapped = bsl_tonemap(source.rgb * vignette);
+    // BSL grades after gamma 2.2. Return linear light so Bevy/sRGB output does
+    // not apply a second gamma transform to an already encoded result.
+    let display = clamp(bsl_saturation(pow(mapped, vec3<f32>(1.0 / 2.2))), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(srgb_to_linear(display), source.a);
+}

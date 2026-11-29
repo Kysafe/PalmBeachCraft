@@ -1,0 +1,15 @@
+{
+  "render_distance": 32,
+  "fov": 80.0,
+  "day_speed": 1.0,
+  "creative": false,
+  "drop_rate": 1.0,
+  "muted": false,
+  "resource_pack": "resourcepacks",
+  "selected_pack": "Faithful 64x - Release 15.zip",
+  "shaders_enabled": false,
+  "shader_profile": "Ultra",
+  "anti_aliasing": "smaa",
+  "cas_strength": 0.3,
+  "bsl_exposure": 0.0
+}
