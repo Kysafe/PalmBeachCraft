@@ -2134,6 +2134,7 @@ pub fn handle_hotbar(
     }
 }
 
+#[allow(deprecated)]
 pub fn inventory_interactions(
     mouse: Res<ButtonInput<MouseButton>>,
     mut inv_state: ResMut<InventoryState>,
@@ -2309,8 +2310,8 @@ fn set_bg_if_changed(bg: &mut Mut<BackgroundColor>, next: Color) {
 
 fn set_border_if_changed(border: &mut Mut<BorderColor>, next: Color) {
     let target = BorderColor::all(next);
-    if *border != target {
-        *border = target;
+    if **border != target {
+        **border = target;
     }
 }
 
@@ -2862,6 +2863,7 @@ pub struct PauseSaveParams<'w, 's> {
     windows: Query<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
 }
 
+#[allow(deprecated)]
 pub fn pause_menu_actions(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -3144,6 +3146,7 @@ fn open_folder(path: &str) {
     }
 }
 
+#[allow(deprecated)]
 pub fn main_menu_actions(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -3443,6 +3446,7 @@ fn handle_text_input(keys: &ButtonInput<KeyCode>, session: &mut GameSession) {
 
 // Bevy 0.20's headless Button does not require the legacy Interaction
 // component. Existing mouse handlers below intentionally still use it.
+#[allow(deprecated)]
 fn interactive_button() -> impl Bundle {
     (Button, Interaction::None, bevy::ui::FocusPolicy::Block)
 }
@@ -3564,6 +3568,7 @@ pub fn update_title_effects(
 }
 
 /// Updates Minecraft-style beveled stone button hover colors and text tinting.
+#[allow(deprecated)]
 pub fn update_stone_buttons(
     session: Res<GameSession>,
     buttons: Query<&Interaction, With<StoneButton>>,

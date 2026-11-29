@@ -68,6 +68,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
         settings.cas_strength.clamp(0.0, 1.0)
     } else { 0.3 };
     let fsr_mode = settings.fsr_mode_enum();
+    #[allow(unused_mut)]
     let mut use_fsr = fsr_mode != FsrMode::Off;
     let aa = settings.anti_aliasing.to_ascii_lowercase();
 
