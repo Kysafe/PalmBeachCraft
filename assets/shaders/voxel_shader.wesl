@@ -240,10 +240,10 @@ fn fragment(
             if !is_vegetation {
                 pbr_input.material.perceptual_roughness = mix(orm.g, 0.25, orm.b);
                 let matte_reflect = mix(0.03, 0.42, smoothstep(0.55, 0.12, orm.g));
-                pbr_input.material.reflectance = mix(matte_reflect, 0.55, orm.b);
+                pbr_input.material.reflectance = vec3<f32>(mix(matte_reflect, 0.55, orm.b));
             } else {
                 pbr_input.material.perceptual_roughness = 0.98;
-                pbr_input.material.reflectance = 0.02;
+                pbr_input.material.reflectance = vec3<f32>(0.02);
             }
 
             if shader_cfg.profile_level >= 2u && !is_vegetation && cam_dist < 48.0 {
@@ -309,7 +309,7 @@ fn fragment(
             pbr_input.material.base_color = vec4<f32>(base, pbr_input.material.base_color.a);
         }
     } else {
-        pbr_input.material.reflectance = 0.06;
+        pbr_input.material.reflectance = vec3<f32>(0.06);
         pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve * (0.78 + 0.22 * ambient_mul));
         pbr_input.specular_occlusion *= sky_curve * mix(0.25, 0.70, shader_cfg.sun_factor);
         pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
