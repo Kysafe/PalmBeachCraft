@@ -169,7 +169,7 @@ impl Block {
     pub fn from_item_id(id: &str) -> Option<Self> {
         match id {
             "grass_block" => Some(Self::GRASS),
-            "dirt" => Some("dirt").map(|_| Self::DIRT),
+            "dirt" => Some(Self::DIRT),
             "stone" => Some(Self::STONE),
             "cobblestone" => Some(Self::COBBLESTONE),
             "oak_log" => Some(Self::LOG),
@@ -253,12 +253,12 @@ impl VoxelWorld {
         }
     }
 
-    pub fn biome_at(&self, world_x: i32, world_z: i32) -> Biome {
+    fn climate_at(&self, world_x: i32, world_z: i32) -> (Biome, f32, f32, f32) {
         let temp = value_noise(world_x, world_z, 210.0, self.seed ^ 0x1111_2222);
         let moist = value_noise(world_x, world_z, 190.0, self.seed ^ 0x3333_4444);
         let ridge = value_noise(world_x, world_z, 145.0, self.seed ^ 0x5555_6666);
 
-        if ridge > 0.72 {
+        let biome = if ridge > 0.72 {
             Biome::Mountains
         } else if temp > 0.62 && moist < 0.46 {
             Biome::Desert
@@ -270,7 +270,44 @@ impl VoxelWorld {
             Biome::BirchForest
         } else {
             Biome::Plains
-        }
+        };
+        (biome, temp, moist, ridge)
+    }
+
+    pub fn biome_at(&self, world_x: i32, world_z: i32) -> Biome {
+        self.climate_at(world_x, world_z).0
+    }
+
+    pub fn is_chunk_loaded(&self, world_x: i32, world_z: i32) -> bool {
+        let cx = world_x.div_euclid(W as i32);
+        let cz = world_z.div_euclid(D as i32);
+        self.loaded.contains_key(&(cx, cz))
+    }
+
+    pub fn terrain_height_at(&self, world_x: i32, world_z: i32) -> usize {
+        let (_, temp, moist, ridge) = self.climate_at(world_x, world_z);
+        let base_fbm = fbm(world_x, world_z, self.seed);
+
+        let t_birch = smooth_range(0.42, 0.54, moist);
+        let t_forest = smooth_range(0.58, 0.68, moist);
+        let base_moist = lerp(lerp(62.0, 63.5, t_birch), 64.0, t_forest);
+        let amp_moist = lerp(lerp(7.0, 10.5, t_birch), 13.0, t_forest);
+
+        let w_desert = smooth_range(0.55, 0.67, temp) * (1.0 - smooth_range(0.40, 0.52, moist));
+        let base_warm = lerp(base_moist, 63.0, w_desert);
+        let amp_warm = lerp(amp_moist, 8.0, w_desert);
+
+        let w_snow = 1.0 - smooth_range(0.28, 0.40, temp);
+        let base_land = lerp(base_warm, 65.0, w_snow);
+        let amp_land = lerp(amp_warm, 12.0, w_snow);
+
+        let w_mtn = smooth_range(0.60, 0.76, ridge);
+        let base_h = lerp(base_land, 66.0, w_mtn);
+        let amp = lerp(amp_land, 14.0, w_mtn);
+        let peak = smooth_range(0.64, 0.98, ridge);
+
+        let height_f = base_h + base_fbm * amp + peak * 26.0;
+        (height_f as usize).clamp(4, H - 10)
     }
 
     pub fn block_at_world(&self, x: i32, y: i32, z: i32) -> Block {
@@ -287,7 +324,7 @@ impl VoxelWorld {
         self.loaded
             .get(&(cx, cz))
             .map(|chunk| chunk.get(local_x, y, local_z))
-            .unwrap_or(Block::STONE)
+            .unwrap_or(Block::AIR)
     }
 
     pub fn set_block_world(&mut self, x: i32, y: i32, z: i32, block: Block) -> bool {
@@ -315,20 +352,7 @@ impl VoxelWorld {
                 let world_x = cx * W as i32 + x as i32;
                 let world_z = cz * D as i32 + z as i32;
                 let biome = self.biome_at(world_x, world_z);
-
-                let base_fbm = fbm(world_x, world_z, self.seed);
-                let ridge = value_noise(world_x, world_z, 145.0, self.seed ^ 0x5555_6666);
-                let height_f = match biome {
-                    Biome::Plains => 62.0 + base_fbm * 7.0,
-                    Biome::Forest | Biome::BirchForest => 64.0 + base_fbm * 13.0,
-                    Biome::Desert => 63.0 + base_fbm * 8.0,
-                    Biome::SnowyTaiga => 65.0 + base_fbm * 12.0,
-                    Biome::Mountains => {
-                        let peak = ((ridge - 0.72) / 0.28).clamp(0.0, 1.0);
-                        66.0 + base_fbm * 14.0 + peak * 24.0
-                    }
-                };
-                let height = (height_f as usize).clamp(4, H - 10);
+                let height = self.terrain_height_at(world_x, world_z);
                 let surface_y = height.min(H - 1);
 
                 for y in 0..=surface_y {
@@ -336,8 +360,8 @@ impl VoxelWorld {
                         match biome {
                             Biome::Desert => Block::SAND,
                             Biome::SnowyTaiga => Block::SNOW,
-                            Biome::Mountains if surface_y >= 82 => Block::SNOW,
-                            Biome::Mountains if surface_y >= 73 => Block::STONE,
+                            Biome::Mountains if surface_y >= 84 => Block::SNOW,
+                            Biome::Mountains if surface_y >= 76 => Block::STONE,
                             _ if surface_y <= SEA_LEVEL + 1 => Block::SAND,
                             _ => Block::GRASS,
                         }
@@ -350,7 +374,7 @@ impl VoxelWorld {
                                     Block::SANDSTONE
                                 }
                             }
-                            Biome::Mountains if surface_y >= 73 => Block::STONE,
+                            Biome::Mountains if surface_y >= 76 => Block::STONE,
                             _ if surface_y <= SEA_LEVEL + 1 => Block::SAND,
                             _ => Block::DIRT,
                         }
@@ -396,6 +420,7 @@ impl VoxelWorld {
                     && x < W - 3
                     && z >= 3
                     && z < D - 3
+                    && chunk.get(x as i32, height as i32 + 1, z as i32) == Block::AIR
                 {
                     match biome {
                         Biome::Desert => {
@@ -419,12 +444,12 @@ impl VoxelWorld {
                             }
                         }
                         Biome::SnowyTaiga => {
-                            if feat_hash % 53 == 0 {
+                            if feat_hash % 53 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_spruce_tree(&mut chunk, x, height, z);
                             }
                         }
                         Biome::Forest => {
-                            if feat_hash % 47 == 0 {
+                            if feat_hash % 47 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_leaf_tree(
                                     &mut chunk,
                                     x,
@@ -436,7 +461,7 @@ impl VoxelWorld {
                             }
                         }
                         Biome::BirchForest => {
-                            if feat_hash % 53 == 0 {
+                            if feat_hash % 53 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_leaf_tree(
                                     &mut chunk,
                                     x,
@@ -448,7 +473,7 @@ impl VoxelWorld {
                             }
                         }
                         Biome::Plains => {
-                            if feat_hash % 193 == 0 {
+                            if feat_hash % 193 == 0 && !has_nearby_tree(&chunk, x, height, z) {
                                 place_leaf_tree(
                                     &mut chunk,
                                     x,
@@ -460,7 +485,10 @@ impl VoxelWorld {
                             }
                         }
                         Biome::Mountains => {
-                            if height < 74 && feat_hash % 127 == 0 {
+                            if height < 76
+                                && feat_hash % 127 == 0
+                                && !has_nearby_tree(&chunk, x, height, z)
+                            {
                                 place_spruce_tree(&mut chunk, x, height, z);
                             }
                         }
@@ -478,10 +506,25 @@ impl VoxelWorld {
             }
         }
 
-        chunk.sky.fill(0);
-        chunk.block_light.fill(0);
+        crate::lighting::compute_chunk_light(&mut chunk);
         chunk
     }
+}
+
+fn has_nearby_tree(chunk: &ChunkData, x: usize, height: usize, z: usize) -> bool {
+    let y0 = height.saturating_sub(2) as i32;
+    let y1 = (height + 4).min(H - 1) as i32;
+    for dx in -2i32..=2 {
+        for dz in -2i32..=2 {
+            for y in y0..=y1 {
+                let b = chunk.get(x as i32 + dx, y, z as i32 + dz);
+                if matches!(b, Block::LOG | Block::SPRUCE_LOG | Block::BIRCH_LOG) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn place_leaf_tree(
@@ -496,9 +539,17 @@ fn place_leaf_tree(
         chunk.set(x, y, z, log);
     }
     for dy in 3usize..=6 {
-        for dx in -2i32..=2 {
-            for dz in -2i32..=2 {
-                if dx.abs() + dz.abs() + dy as i32 >= 9 {
+        let radius: i32 = if dy <= 4 { 2 } else { 1 };
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let corner = dx.abs() == radius && dz.abs() == radius;
+                if dy == 3 && corner {
+                    continue;
+                }
+                if dy == 4 && corner && (dx + dz + x as i32 + z as i32) % 2 == 0 {
+                    continue;
+                }
+                if dy == 6 && dx.abs() + dz.abs() > 1 {
                     continue;
                 }
                 let leaf_x = x as i32 + dx;
@@ -683,6 +734,10 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn smooth_range(edge0: f32, edge1: f32, x: f32) -> f32 {
+    smooth(((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0))
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -706,6 +761,29 @@ mod tests {
             "Expected at least 4 biomes, got {:?}",
             seen
         );
+    }
+
+    #[test]
+    fn test_terrain_smooth_across_biomes() {
+        let world = VoxelWorld::new(0xC0FFEE, BTreeMap::new());
+        for z in (-512..=512).step_by(7) {
+            for x in -512..=512 {
+                let h0 = world.terrain_height_at(x, z) as i32;
+                let hx = world.terrain_height_at(x + 1, z) as i32;
+                let hz = world.terrain_height_at(x, z + 1) as i32;
+                assert!(
+                    (h0 - hx).abs() <= 2 && (h0 - hz).abs() <= 2,
+                    "Steep terrain discontinuity near ({x}, {z}): h0={h0}, hx={hx}, hz={hz}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_chunk_sky_light_initialized() {
+        let world = VoxelWorld::new(0xC0FFEE, BTreeMap::new());
+        let chunk = world.generate_chunk(0, 0);
+        assert_eq!(chunk.sky[ChunkData::idx(0, H - 1, 0)], 15);
     }
 
     #[test]

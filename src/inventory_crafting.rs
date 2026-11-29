@@ -260,6 +260,145 @@ pub fn basic_recipes() -> Vec<Recipe> {
                 count: 1,
             },
         },
+        Recipe {
+            pattern: vec![vec![s("raw_iron")], vec![s("coal")]],
+            output: ItemStack {
+                id: "iron_ingot".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot"), s("iron_ingot"), s("iron_ingot")],
+                vec![None, s("stick"), None],
+                vec![None, s("stick"), None],
+            ],
+            output: ItemStack {
+                id: "iron_pickaxe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond"), s("diamond"), s("diamond")],
+                vec![None, s("stick"), None],
+                vec![None, s("stick"), None],
+            ],
+            output: ItemStack {
+                id: "diamond_pickaxe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("cobblestone"), s("cobblestone")],
+                vec![s("cobblestone"), s("stick")],
+                vec![None, s("stick")],
+            ],
+            output: ItemStack {
+                id: "stone_axe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot"), s("iron_ingot")],
+                vec![s("iron_ingot"), s("stick")],
+                vec![None, s("stick")],
+            ],
+            output: ItemStack {
+                id: "iron_axe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond"), s("diamond")],
+                vec![s("diamond"), s("stick")],
+                vec![None, s("stick")],
+            ],
+            output: ItemStack {
+                id: "diamond_axe".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("cobblestone")],
+                vec![s("stick")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "stone_shovel".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot")],
+                vec![s("stick")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "iron_shovel".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond")],
+                vec![s("stick")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "diamond_shovel".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("oak_planks")],
+                vec![s("oak_planks")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "wooden_sword".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("cobblestone")],
+                vec![s("cobblestone")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "stone_sword".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("iron_ingot")],
+                vec![s("iron_ingot")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "iron_sword".into(),
+                count: 1,
+            },
+        },
+        Recipe {
+            pattern: vec![
+                vec![s("diamond")],
+                vec![s("diamond")],
+                vec![s("stick")],
+            ],
+            output: ItemStack {
+                id: "diamond_sword".into(),
+                count: 1,
+            },
+        },
     ]
 }
 
@@ -347,16 +486,35 @@ pub fn display_name(id: &str) -> &str {
         "cactus" => "Cactus",
         "coal_ore" => "Coal Ore",
         "iron_ore" => "Iron Ore",
+        "diamond_ore" => "Diamond Ore",
         "oak_planks" => "Oak Planks",
         "crafting_table" => "Crafting Table",
         "torch" => "Torch",
         "stick" => "Stick",
         "coal" => "Coal",
         "raw_iron" => "Raw Iron",
+        "iron_ingot" => "Iron Ingot",
+        "diamond" => "Diamond",
+        "wooden_sword" => "Wooden Sword",
+        "stone_sword" => "Stone Sword",
+        "iron_sword" => "Iron Sword",
+        "diamond_sword" => "Diamond Sword",
         "wooden_pickaxe" => "Wooden Pickaxe",
         "stone_pickaxe" => "Stone Pickaxe",
+        "iron_pickaxe" => "Iron Pickaxe",
+        "diamond_pickaxe" => "Diamond Pickaxe",
         "wooden_axe" => "Wooden Axe",
+        "stone_axe" => "Stone Axe",
+        "iron_axe" => "Iron Axe",
+        "diamond_axe" => "Diamond Axe",
         "wooden_shovel" => "Wooden Shovel",
+        "stone_shovel" => "Stone Shovel",
+        "iron_shovel" => "Iron Shovel",
+        "diamond_shovel" => "Diamond Shovel",
+        "tall_grass" => "Tall Grass",
+        "flower_red" => "Poppy",
+        "flower_yellow" => "Dandelion",
+        "bush" => "Bush",
         other => other.rsplit(':').next().unwrap_or(other),
     }
 }

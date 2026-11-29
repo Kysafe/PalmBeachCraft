@@ -165,6 +165,15 @@ impl ChunkEntityMap {
             self.rebuild_queue.push_back(key);
         }
     }
+
+    pub fn clear(&mut self) {
+        self.opaque.clear();
+        self.water.clear();
+        self.rebuild_queue.clear();
+        self.rebuild_set.clear();
+        self.last_shadow_chunk = None;
+        self.last_world_id = None;
+    }
 }
 
 struct ChunkJob {
@@ -173,11 +182,13 @@ struct ChunkJob {
     seed: u64,
     tile_size: u32,
     world_id: Option<String>,
+    generation: u64,
 }
 
 struct ChunkBuildResult {
     cx: i32,
     cz: i32,
+    generation: u64,
     data: ChunkData,
     mesh: ChunkMeshes,
 }
@@ -188,9 +199,19 @@ pub struct ChunkStreamer {
     results: Mutex<mpsc::Receiver<ChunkBuildResult>>,
     ready: Vec<ChunkBuildResult>,
     pub pending: HashSet<(i32, i32)>,
+    pub generation: u64,
 }
 
 impl ChunkStreamer {
+    pub fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.clear();
+        self.ready.clear();
+        if let Ok(receiver) = self.results.lock() {
+            while receiver.try_recv().is_ok() {}
+        }
+    }
+
     fn new(worker_count: usize) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<ChunkJob>();
         let (result_tx, result_rx) = mpsc::channel::<ChunkBuildResult>();
@@ -216,6 +237,7 @@ impl ChunkStreamer {
                     .send(ChunkBuildResult {
                         cx: job.cx,
                         cz: job.cz,
+                        generation: job.generation,
                         data,
                         mesh,
                     })
@@ -230,6 +252,7 @@ impl ChunkStreamer {
             results: Mutex::new(result_rx),
             ready: Vec::new(),
             pending: HashSet::new(),
+            generation: 0,
         }
     }
 }
@@ -376,6 +399,7 @@ fn setup(
     mut sky_materials: ResMut<Assets<sky::SkyMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut world: ResMut<WorldState>,
+    mut entity_map: ResMut<ChunkEntityMap>,
     settings: Res<RuntimeSettings>,
     pack: Res<resource_pack::ResourcePack>,
     shader_state: Res<shader_pack::ShaderPackState>,
@@ -392,6 +416,7 @@ fn setup(
             world.0.loaded.insert((cx, cz), data);
         }
     }
+    lighting::propagate_world(&mut world.0.loaded);
     let spawn = find_surface_spawn(&world.0, 0, 1);
 
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
@@ -571,6 +596,7 @@ fn setup(
         &mut commands,
         &mut meshes,
         &world.0,
+        &mut entity_map,
         &material,
         &water_material,
         atlas_cell,
@@ -609,6 +635,7 @@ fn spawn_loaded_chunk_meshes(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     world: &VoxelWorld,
+    entity_map: &mut ChunkEntityMap,
     material: &Handle<shader_pack::VoxelMaterial>,
     water_material: &Handle<shader_pack::VoxelMaterial>,
     tile_size: u32,
@@ -617,22 +644,28 @@ fn spawn_loaded_chunk_meshes(
         let built = world::build_chunk_mesh(data, world, tile_size);
         if !built.opaque.is_empty() {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
-            commands.spawn((
-                Mesh3d(mesh_handle),
-                MeshMaterial3d(material.clone()),
-                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                ChunkMesh { cx, cz },
-            ));
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                    ChunkMesh { cx, cz },
+                ))
+                .id();
+            entity_map.opaque.insert((cx, cz), entity);
         }
         if !built.water.is_empty() {
             let water_handle = meshes.add(built.water.to_bevy_mesh());
-            commands.spawn((
-                Mesh3d(water_handle),
-                MeshMaterial3d(water_material.clone()),
-                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                ChunkWaterMesh { cx, cz },
-                NotShadowCaster,
-            ));
+            let water_entity = commands
+                .spawn((
+                    Mesh3d(water_handle),
+                    MeshMaterial3d(water_material.clone()),
+                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                    ChunkWaterMesh { cx, cz },
+                    NotShadowCaster,
+                ))
+                .id();
+            entity_map.water.insert((cx, cz), water_entity);
         }
     }
 }
@@ -645,6 +678,7 @@ pub fn enter_world(
     meshes: &mut Assets<Mesh>,
     world: &mut WorldState,
     streamer: &mut ChunkStreamer,
+    entity_map: &mut ChunkEntityMap,
     render_assets: &ChunkRenderAssets,
     settings: &mut RuntimeSettings,
     day_time: &mut DayTime,
@@ -664,7 +698,9 @@ pub fn enter_world(
     }
     world.0.loaded.clear();
     world.0.dirty_chunks.clear();
-    streamer.pending.clear();
+    streamer.reset();
+    entity_map.clear();
+    entity_map.last_world_id = Some(meta.id.clone());
 
     world.0.seed = meta.seed;
     settings.0.creative = meta.creative;
@@ -681,11 +717,13 @@ pub fn enter_world(
             world.0.loaded.insert((cx, cz), data);
         }
     }
+    lighting::propagate_world(&mut world.0.loaded);
 
     spawn_loaded_chunk_meshes(
         commands,
         meshes,
         &world.0,
+        entity_map,
         &render_assets.material,
         &render_assets.water_material,
         render_assets.tile_size,
@@ -872,14 +910,13 @@ fn update_day_night(
         day_time.0 += time.delta_secs() * settings.0.day_speed;
     }
     let factor = lighting::day_factor(day_time.0, 240.0);
-    let angle = (day_time.0 / 240.0) * std::f32::consts::TAU;
-    let sun_dir = Vec3::new(angle.cos(), angle.sin(), 0.2).normalize();
+    let sun_dir = sky::sun_direction(day_time.0);
 
     let (horizon, _zenith) = sky::sky_colors(factor);
     clear_color.0 = horizon;
     ambient.brightness = 8.0 + 172.0 * factor;
 
-    let golden = (1.0 - (factor - 0.25).abs() * 4.0).clamp(0.0, 1.0);
+    let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
     let sun_col = Color::srgb(
         1.0,
         (0.86 + 0.14 * factor) - golden * 0.14,
@@ -921,12 +958,14 @@ fn update_day_night(
 fn sync_quality_profile(
     mut commands: Commands,
     shader_state: Res<shader_pack::ShaderPackState>,
+    mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cameras: Query<Entity, With<Camera3d>>,
     suns: Query<Entity, With<DirectionalLight>>,
 ) {
     if !shader_state.is_changed() {
         return;
     }
+    shadow_map.size = shader_state.profile.shadow_map_size();
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
 
     for cam_entity in &cameras {
@@ -1078,6 +1117,9 @@ fn stream_chunks(
     let streamer_mut = &mut *streamer;
     if let Ok(receiver) = streamer_mut.results.lock() {
         while let Ok(result) = receiver.try_recv() {
+            if result.generation != streamer_mut.generation {
+                continue;
+            }
             let key = (result.cx, result.cz);
             streamer_mut.pending.remove(&key);
             let dx = result.cx - player_cx;
@@ -1100,7 +1142,7 @@ fn stream_chunks(
         });
     }
 
-    const MAX_SPAWNS_PER_FRAME: usize = 3;
+    const MAX_SPAWNS_PER_FRAME: usize = 4;
     for _ in 0..MAX_SPAWNS_PER_FRAME {
         let Some(result) = streamer.ready.pop() else {
             break;
@@ -1114,10 +1156,16 @@ fn stream_chunks(
         let ChunkBuildResult {
             cx,
             cz,
+            generation: _,
             data,
             mesh: built,
         } = result;
         world.0.loaded.insert(key, data);
+
+        let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
+        for lkey in lit_dirty {
+            entity_map.queue_rebuild(lkey);
+        }
 
         if !built.opaque.is_empty() {
             let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
@@ -1159,7 +1207,7 @@ fn stream_chunks(
         }
     }
 
-    for _ in 0..2 {
+    for _ in 0..6 {
         let Some(key) = entity_map.rebuild_queue.pop_front() else {
             break;
         };
@@ -1172,13 +1220,11 @@ fn stream_chunks(
             if rebuilt.opaque.is_empty() {
                 commands.entity(entity).despawn();
                 entity_map.opaque.remove(&key);
+            } else if let Ok(mut ec) = commands.get_entity(entity) {
+                let replacement = meshes.add(rebuilt.opaque.to_opaque_mesh());
+                ec.insert(Mesh3d(replacement));
             } else {
-                if let Ok(mut ec) = commands.get_entity(entity) {
-                    let replacement = meshes.add(rebuilt.opaque.to_opaque_mesh());
-                    ec.insert(Mesh3d(replacement));
-                } else {
-                    entity_map.opaque.remove(&key);
-                }
+                entity_map.opaque.remove(&key);
             }
         } else if !rebuilt.opaque.is_empty() {
             let mesh_handle = meshes.add(rebuilt.opaque.to_opaque_mesh());
@@ -1203,14 +1249,27 @@ fn stream_chunks(
             if rebuilt.water.is_empty() {
                 commands.entity(water_entity).despawn();
                 entity_map.water.remove(&key);
+            } else if let Ok(mut ec) = commands.get_entity(water_entity) {
+                let water_rep = meshes.add(rebuilt.water.to_bevy_mesh());
+                ec.insert(Mesh3d(water_rep));
             } else {
-                if let Ok(mut ec) = commands.get_entity(water_entity) {
-                    let water_rep = meshes.add(rebuilt.water.to_bevy_mesh());
-                    ec.insert(Mesh3d(water_rep));
-                } else {
-                    entity_map.water.remove(&key);
-                }
+                entity_map.water.remove(&key);
             }
+        } else if !rebuilt.water.is_empty() {
+            let water_handle = meshes.add(rebuilt.water.to_bevy_mesh());
+            let water_entity = commands
+                .spawn((
+                    Mesh3d(water_handle),
+                    MeshMaterial3d(render_assets.water_material.clone()),
+                    Transform::from_xyz(key.0 as f32 * 16.0, 0.0, key.1 as f32 * 16.0),
+                    ChunkWaterMesh {
+                        cx: key.0,
+                        cz: key.1,
+                    },
+                    NotShadowCaster,
+                ))
+                .id();
+            entity_map.water.insert(key, water_entity);
         }
     }
 
@@ -1241,6 +1300,7 @@ fn stream_chunks(
                 seed: world.0.seed,
                 tile_size: render_assets.tile_size,
                 world_id: active_world_id.clone(),
+                generation: streamer.generation,
             };
             if streamer.jobs.send(job).is_ok() {
                 streamer.pending.insert((cx, cz));

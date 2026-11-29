@@ -1,8 +1,8 @@
 # Voxel Foundry (Rust / Bevy)
 
-An executable, modular voxel-sandbox engineering slice built with Bevy 0.15. It includes smoothly interpolated seeded terrain with a drier spawn region, correctly positioned chunk meshes with cross-boundary face culling, background chunk generation/meshing around the player, chunk-radius eviction, axis-separated AABB collision and simple swim buoyancy, ambient/directional lighting, biome-tinted Faithful grass/leaves/water textures, keyboard-driven inventory/settings/mod panels, mod manifest discovery, inventory/recipe primitives, two-channel lighting helpers, chunk-delta persistence helpers, DDA raycasting helpers, and synthesized PCM cue data.
+An executable, modular voxel-sandbox prototype built with **Bevy 0.20.1**. It includes smoothly blended seeded biomes and terrain, greedy-meshed chunk geometry with cross-boundary culling and vertex AO, background multi-threaded chunk streaming around the player, axis-separated AABB collision with water swimming and shore-exit jumping, DDA block mining/placement with tool-tier progression, a 3x3 crafting grid and quick-craft recipes, two-channel sky + torch flood-fill lighting with cross-chunk border propagation, chunk-delta world saving under `saves/`, custom PBR + BSL post-processing shaders, mod manifest discovery, and synthesized PCM cue buffers.
 
-> Scope note: this is a playable prototype and systems foundation, **not a faithful 1:1 Minecraft clone**. Networking, full vanilla block/item catalog, block mining/placement and item pickup, a fully interactive crafting UI, actual audio-device playback, edited-chunk persistence hookup, and polished menu interactions are not implemented. Chunk generation and meshing are streamed on worker threads around the player; collision works within loaded chunks. The renderer packs selected resource-pack textures into a nearest-filtered atlas and assigns mesh UVs; transparency currently uses an alpha mask rather than separate opaque/cutout/translucent render pipelines.
+> Scope note: this is a playable prototype and systems foundation, **not a 1:1 Minecraft clone**. Networking, entities/mobs, full vanilla block/item parity, native execution of OptiFine/Iris GLSL packs (`resourcepacks/Shader.zip`), and OS audio-device playback (currently `AudioState` holds synthesized PCM buffers without a playback backend dependency) are not implemented.
 
 ## Build and run
 
@@ -10,13 +10,27 @@ An executable, modular voxel-sandbox engineering slice built with Bevy 0.15. It 
 cargo run
 ```
 
-The renderer defaults to the Vulkan backend to avoid a reported D3D12 swapchain/resource-state validation issue on some Windows drivers. Override the backend if Vulkan is unavailable: `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session. Update the GPU driver if D3D12 continues to report `INVALID_SUBRESOURCE_STATE`.
+To run the unit tests:
 
-Directories `mods/`, `resourcepacks/`, and `saves/` are created/used relative to the working directory. Settings are persisted to `settings.json`. The bundled `resourcepacks/Faithful 64x - Release 15.zip` is selected by default as the resource-pack base; override it in settings with `selected_pack`. Faithful's unmodified license is included as `FAITHFUL-LICENSE.txt` and inside the pack. **Asset credit:** Faithful 64x — Faithful Resource Pack contributors, [faithfulpack.net](https://faithfulpack.net), Java release listed for 26.3. The Faithful license permits use and distribution with visible credit and the license/link included ([license](https://faithfulpack.net/license)). Controls: **E** opens the inventory grid; **Esc** opens settings; **M** switches to Mods & Tweaks, **1–9** toggles a discovered mod, **O** opens `mods/`, **L** reloads its registry, and **P** opens `resourcepacks/`. In settings, **C** toggles creative/flight, **R** adjusts chunk radius, **=/-** adjusts the saved FOV value, and **T** toggles mute; **F3** shows debug stats.
+```powershell
+cargo test
+```
+
+The renderer defaults to the Vulkan backend (`VOXEL_WGPU_BACKEND`). Override the backend if Vulkan is unavailable: `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session.
+
+Directories `mods/`, `resourcepacks/`, and `saves/` are created/used relative to the working directory. Settings are persisted to `settings.json`. The bundled `resourcepacks/Faithful 64x - Release 15.zip` is selected by default as the resource-pack base; override it in settings with `selected_pack`. Faithful's unmodified license is included as `FAITHFUL-LICENSE.txt` and inside the pack. **Asset credit:** Faithful 64x — Faithful Resource Pack contributors, [faithfulpack.net](https://faithfulpack.net), Java release listed for 26.3. The Faithful license permits use and distribution with visible credit and the license/link included ([license](https://faithfulpack.net/license)).
+
+### Controls
+- **WASD**: Move | **Space**: Jump / Swim up / Creative ascend | **Shift**: Sprint / Creative descend
+- **LMB**: Mine / break block | **RMB**: Place block (or open crafting UI when clicking a Crafting Table)
+- **1–9 / Mouse Wheel**: Select hotbar slot
+- **E**: Open/close inventory and 3x3 crafting grid
+- **Esc**: Pause & Settings menu (Save World, Creative/Survival toggle, Render Distance, FOV, Day Speed, Shaders & Quality Profile, Mods)
+- **Ctrl+S**: Quick-save world | **F3**: Debug overlay (FPS, coordinates, chunk, biome, mode, health/hunger)
 
 ## Resource packs
 
-The loader accepts an unpacked Java resource pack directory or `.zip`, selected via `selected_pack` in `settings.json`, under `resourcepacks/`. Startup now decodes the Faithful block textures and builds a 3x3 nearest-filtered GPU atlas; chunk meshes carry matching UVs for grass, dirt, stone, oak log/leaves, and the first water animation frame. It also searches `assets/minecraft/textures/{block,item}/...png` and legacy plural `blocks/` / `items/` fallbacks, decodes PNG/JPEG, reports missing files, and uses a checker placeholder. Alpha inspection separates opaque, cutout (binary alpha), and translucent (partial alpha). Packs without a version field are warned about. The 26.3 release reference lists Java resource pack format **97.1**; the loader warns if declared `min_format` / `max_format` exclude it. Modern metadata uses both fields, e.g. `"min_format": [97, 1]`, `"max_format": 97`. Standard Java texture paths are `assets/minecraft/textures/block/` and `.../item/`; pack roots may be folders or ZIPs. Format and layout references: [26.3 release notes](https://minecraft.wiki/w/Java_Edition_26.3), [pack-format history](https://minecraft.wiki/w/Resource_pack_version), [Java pack layout guide](https://texturepackmaker.com/guides/make-a-texture-pack/). The project recognizes alpha-bearing textures as opaque, binary-alpha cutout, or partial-alpha translucent, but does not yet assign separate GPU render pipelines.
+The loader accepts an unpacked Java resource pack directory or `.zip`, selected via `selected_pack` in `settings.json`, under `resourcepacks/`. Startup decodes block and item textures and builds a **6x6** nearest-filtered albedo atlas plus companion tangent-space normal/height and ORM (AO, roughness, metallic) atlases. It searches `assets/minecraft/textures/{block,item}/...png` and legacy plural `blocks/` / `items/` fallbacks, decodes PNG/JPEG, reports missing files, and uses synthesized fallback tiles when needed. Alpha inspection separates opaque, cutout, and translucent textures (`VoxelMaterial` handles opaque/cutout terrain and translucent animated water).
 
 Minimal directory layout:
 
@@ -26,12 +40,18 @@ resourcepacks/MyPack/assets/minecraft/textures/block/stone.png
 resourcepacks/MyPack/assets/minecraft/textures/item/stick.png
 ```
 
-Example metadata for the target version (check the official release metadata when Mojang updates version rules):
+Example metadata for the target version:
 
 ```json
 {"pack":{"description":"For Java 26.3","min_format":[97,1],"max_format":97}}
 ```
 
+## Shaders & lighting
+
+- Built-in Bevy WESL/WGSL shaders live in `assets/shaders/` (`voxel_shader.wesl`, `voxel_vertex.wesl`, `sky_shader.wesl`, `bsl_post.wesl`).
+- `ShaderProfile` (`Low`, `Medium`, `High`, `Ultra`) controls bloom, shadow map resolution (`1024`–`4096`), Gaussian shadow filtering, PBR normal/ORM sampling, volumetric fog, and depth-of-field.
+- Two-channel voxel light (sunlight + blocklight from torches) propagates across loaded chunks on initial load, chunk streaming, and block edits.
+
 ## Mods
 
-Each `mods/<id>/mod.toml` can declare `id`, `name`, `version`, `author`, `enabled`, and `priority`. Optional `blocks.json` is a JSON array of definitions with `id`, `hardness`, `solid`, `transparent`, `light`, `drop_item`, and `texture`; optional `recipes.json` is a JSON array of recipe records. Invalid files are recorded as diagnostics, not fatal errors. Mod block definitions currently populate the registry; renderer and gameplay integration of custom block IDs is not yet complete.
+Each `mods/<id>/mod.toml` can declare `id`, `name`, `version`, `author`, `enabled`, and `priority`. Optional `blocks.json` is a JSON array of definitions with `id`, `hardness`, `solid`, `transparent`, `light`, `drop_item`, and `texture`; optional `recipes.json` is a JSON array of recipe records. Invalid files are recorded as diagnostics, not fatal errors.

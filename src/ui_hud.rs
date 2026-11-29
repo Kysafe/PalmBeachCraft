@@ -17,8 +17,8 @@ use crate::{
     save_load,
     shader_pack::ShaderPackState,
     world::{ChunkMesh, ChunkWaterMesh},
-    AppScreen, ChunkRenderAssets, ChunkStreamer, DayTime, GameSession, InventoryState, MenuState,
-    RuntimeSettings, WorldState,
+    AppScreen, ChunkEntityMap, ChunkRenderAssets, ChunkStreamer, DayTime, GameSession,
+    InventoryState, MenuState, RuntimeSettings, WorldState,
 };
 
 #[derive(Resource, Default)]
@@ -471,7 +471,7 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                             craft_row
                                 .spawn((
                                     Node {
-                                        width: Val::Px(350.0),
+                                        width: Val::Px(460.0),
                                         flex_shrink: 0.0,
                                         flex_direction: FlexDirection::Column,
                                         row_gap: Val::Px(6.0),
@@ -498,7 +498,7 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                                         ..default()
                                     })
                                     .with_children(|list| {
-                                        for chunk_recipes in inv.recipes.iter().enumerate().collect::<Vec<_>>().chunks(2) {
+                                        for chunk_recipes in inv.recipes.iter().enumerate().collect::<Vec<_>>().chunks(3) {
                                             list.spawn(Node {
                                                 flex_direction: FlexDirection::Row,
                                                 column_gap: Val::Px(4.0),
@@ -524,7 +524,7 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                                                             interactive_button(),
                                                             QuickCraftBtn(i),
                                                             Node {
-                                                                width: Val::Px(162.0),
+                                                                width: Val::Px(144.0),
                                                                 flex_direction: FlexDirection::Row,
                                                                 align_items: AlignItems::Center,
                                                                 column_gap: Val::Px(4.0),
@@ -1612,18 +1612,41 @@ pub fn refresh_hud(
                 }
             }
             MainMenuField::WorldsList => {
-                if session.worlds_cache.is_empty() {
+                let total = session.worlds_cache.len();
+                if total == 0 {
                     "No saved worlds in ./saves yet.\nCreate a world on the left!".into()
                 } else {
+                    const WINDOW: usize = 8;
+                    let sel_idx = session
+                        .selected_world_id
+                        .as_ref()
+                        .and_then(|id| session.worlds_cache.iter().position(|w| &w.id == id))
+                        .unwrap_or(0);
+                    let start = if total <= WINDOW {
+                        0
+                    } else {
+                        sel_idx.saturating_sub(WINDOW / 2).min(total - WINDOW)
+                    };
+                    let end = (start + WINDOW).min(total);
                     let mut list = String::new();
-                    for w in session.worlds_cache.iter().take(6) {
+                    if start > 0 {
+                        list.push_str(&format!("  ... ({start} more above)\n"));
+                    }
+                    for (idx, w) in session.worlds_cache[start..end].iter().enumerate() {
+                        let real_idx = start + idx + 1;
                         let marker = if session.selected_world_id.as_deref() == Some(&w.id) {
                             ">"
                         } else {
                             " "
                         };
                         let mode = if w.creative { "Creative" } else { "Survival" };
-                        list.push_str(&format!("{marker} {} ({mode}, seed {})\n", w.name, w.seed));
+                        list.push_str(&format!(
+                            "{marker} {real_idx}. {} ({mode}, seed {})\n",
+                            w.name, w.seed
+                        ));
+                    }
+                    if end < total {
+                        list.push_str(&format!("  ... ({} more below)\n", total - end));
                     }
                     list
                 }
@@ -1666,7 +1689,7 @@ pub fn refresh_hud(
             let wz = transform.translation.z.floor() as i32;
             let biome = world.0.biome_at(wx, wz);
             text.0 = format!(
-                "FPS {:.0} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {}",
+                "FPS {:.0} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {} | HP {:.0}/20 Food {:.0}/20",
                 fps,
                 transform.translation.x,
                 transform.translation.y,
@@ -1675,6 +1698,8 @@ pub fn refresh_hud(
                 wz.div_euclid(16),
                 biome.name(),
                 if settings.0.creative { "Creative" } else { "Survival" },
+                player.health,
+                player.hunger,
             );
         } else {
             text.0 = "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory & craft | Esc settings | F3 debug".into();
@@ -1843,6 +1868,7 @@ pub struct WorldMenuParams<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     world: ResMut<'w, WorldState>,
     streamer: ResMut<'w, ChunkStreamer>,
+    entity_map: ResMut<'w, ChunkEntityMap>,
     render_assets: Res<'w, ChunkRenderAssets>,
     day_time: ResMut<'w, DayTime>,
     inventory: ResMut<'w, InventoryState>,
@@ -1856,6 +1882,8 @@ pub struct WorldMenuParams<'w, 's> {
 pub struct PauseSaveParams<'w, 's> {
     commands: Commands<'w, 's>,
     world: ResMut<'w, WorldState>,
+    streamer: ResMut<'w, ChunkStreamer>,
+    entity_map: ResMut<'w, ChunkEntityMap>,
     day_time: ResMut<'w, DayTime>,
     inventory: ResMut<'w, InventoryState>,
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
@@ -1922,6 +1950,8 @@ pub fn pause_menu_actions(
                     }
                     p.world.0.loaded.clear();
                     p.world.0.dirty_chunks.clear();
+                    p.streamer.reset();
+                    p.entity_map.clear();
                     session.screen = AppScreen::MainMenu;
                     session.worlds_cache = save_load::list_worlds();
                     if session.selected_world_id.is_none() {
@@ -2163,6 +2193,7 @@ pub fn main_menu_actions(
                     &mut p.meshes,
                     &mut p.world,
                     &mut p.streamer,
+                    &mut p.entity_map,
                     &p.render_assets,
                     &mut settings,
                     &mut p.day_time,
@@ -2214,6 +2245,7 @@ pub fn main_menu_actions(
                     &mut p.meshes,
                     &mut p.world,
                     &mut p.streamer,
+                    &mut p.entity_map,
                     &p.render_assets,
                     &mut settings,
                     &mut p.day_time,

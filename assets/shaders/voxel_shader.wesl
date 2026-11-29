@@ -44,7 +44,7 @@ fn contrast_curve(c: vec3<f32>, strength: f32) -> vec3<f32> {
 }
 
 fn color_grade(rgb: vec3<f32>, warmth: f32, sun_factor: f32, shadow_boost: f32) -> vec3<f32> {
-    let golden_hour = clamp(1.0 - abs(sun_factor - 0.25) * 4.0, 0.0, 1.0);
+    let golden_hour = clamp(1.0 - abs(sun_factor - 0.55) * 3.5, 0.0, 1.0);
     let day_wb = vec3<f32>(1.0 + 0.04 * warmth, 1.0 + 0.01 * warmth, 1.0 - 0.04 * warmth);
     let golden_wb = vec3<f32>(1.14, 0.92, 0.72);
     let night_wb = vec3<f32>(0.84, 0.90, 1.08);
@@ -117,8 +117,6 @@ fn fragment(
     var grad_ddx = dpdx(in.uv);
     var grad_ddy = dpdy(in.uv);
 
-    let tbn = voxel_tbn(in.world_normal);
-
     if in.uv.x >= 5.0 {
         let tile = floor(in.uv - vec2<f32>(10.0));
         let cols = 6.0;
@@ -175,9 +173,9 @@ fn fragment(
     let sky_brightness = minecraft_brightness(sky_light);
     let torch_brightness = minecraft_brightness(block_light);
     let combined_brightness = max(sky_brightness, torch_brightness);
-    // How much torch light exceeds sky light (0 in daylight, ~1 next to a
-    // torch at night). Used for the warm tint and the post-PBR torch glow.
-    let torch_excess = clamp(torch_brightness - sky_brightness, 0.0, 1.0);
+    // Scale sky brightness by sun_factor so torches placed outdoors still glow at night.
+    let effective_sky = sky_brightness * clamp(shader_cfg.sun_factor, 0.08, 1.0);
+    let torch_excess = clamp(torch_brightness - effective_sky, 0.0, 1.0);
     // Albedo (texture colour) saved before base_color is overwritten below.
     let albedo = pbr_input.material.base_color.rgb;
 
@@ -213,6 +211,41 @@ fn fragment(
             pbr_input.material.perceptual_roughness = 0.06;
         } else {
             var base = albedo;
+
+            let orm = textureSampleGrad(orm_atlas, orm_sampler, atlas_uv, grad_ddx, grad_ddy);
+            base = base * mix(1.0, orm.r, 0.45 * shader_cfg.ao_strength);
+            if !is_vegetation {
+                pbr_input.material.perceptual_roughness = mix(orm.g, 0.25, orm.b);
+            }
+
+            if shader_cfg.profile_level >= 2u && !is_vegetation && cam_dist < 48.0 {
+                let n_abs = abs(in.world_normal);
+                var tang: vec3<f32>;
+                var bitang: vec3<f32>;
+                if n_abs.y > 0.5 {
+                    tang = vec3<f32>(1.0, 0.0, 0.0);
+                    bitang = vec3<f32>(0.0, 0.0, 1.0);
+                } else if n_abs.x > 0.5 {
+                    tang = vec3<f32>(0.0, 0.0, 1.0);
+                    bitang = vec3<f32>(0.0, -1.0, 0.0);
+                } else {
+                    tang = vec3<f32>(1.0, 0.0, 0.0);
+                    bitang = vec3<f32>(0.0, -1.0, 0.0);
+                }
+                let n_tex = textureSampleGrad(
+                    normal_height_atlas,
+                    normal_height_sampler,
+                    atlas_uv,
+                    grad_ddx,
+                    grad_ddy,
+                ).xyz * 2.0 - vec3<f32>(1.0);
+                let fade = 1.0 - smoothstep(16.0, 48.0, cam_dist);
+                let bumped = normalize(
+                    normalize(pbr_input.N) + (tang * n_tex.x + bitang * n_tex.y) * (0.45 * fade)
+                );
+                pbr_input.N = bumped;
+                pbr_input.world_normal = bumped;
+            }
 
             let wnoise = world_noise_xz(wp);
             if pbr_input.N.y > 0.7 || is_vegetation {

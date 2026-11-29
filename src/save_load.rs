@@ -188,8 +188,10 @@ pub fn generate_or_load_chunk(
     let mut chunk = generator.generate_chunk(cx, cz);
     if let Some(id) = world_id {
         let path = chunk_delta_path(id, cx, cz);
-        if let Err(err) = load_delta(&path, &mut chunk) {
-            eprintln!("Failed to load chunk delta ({cx}, {cz}): {err}");
+        match load_delta(&path, &mut chunk) {
+            Ok(true) => crate::lighting::compute_chunk_light(&mut chunk),
+            Ok(false) => {}
+            Err(err) => eprintln!("Failed to load chunk delta ({cx}, {cz}): {err}"),
         }
     }
     chunk

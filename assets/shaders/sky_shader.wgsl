@@ -44,10 +44,7 @@ fn fbm_clouds(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Direction from camera center to sky dome vertex
-    let dir = normalize(in.world_position.xyz - in.world_normal * 0.0);
-    // For a sky dome centered at camera, world_normal (inward or outward) points radially.
-    // Using normalize(in.world_normal) gives exact unit direction independent of camera pos!
+    // For a sky dome centered at camera, world_normal points radially.
     let ray = normalize(in.world_normal);
     let up = clamp(ray.y, -1.0, 1.0);
 
@@ -63,7 +60,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun_dot = max(dot(ray, sun_dir), 0.0);
 
     // 2. Golden-hour horizon glow near the sun
-    let golden = clamp(1.0 - abs(sky.sun_factor - 0.25) * 3.8, 0.0, 1.0);
+    let golden = clamp(1.0 - abs(sky.sun_factor - 0.55) * 3.5, 0.0, 1.0);
     let glow_tint = mix(vec3<f32>(1.0, 0.85, 0.65), vec3<f32>(1.0, 0.52, 0.22), golden);
     col += glow_tint * pow(sun_dot, 8.0) * (0.28 + 0.35 * golden) * sky.sun_factor;
 

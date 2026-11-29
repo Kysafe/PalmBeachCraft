@@ -220,7 +220,7 @@ impl ResourcePack {
             "block/torch",               // 24
             "block/diamond_ore",         // 25
             // Decoration blocks (slots 26-31)
-            "block/tall_grass",          // 26
+            "block/short_grass",         // 26
             "block/poppy",               // 27  flower_red
             "block/dandelion",           // 28  flower_yellow
             "block/oak_leaves",          // 29  bush (reuse oak_leaves)
@@ -229,7 +229,7 @@ impl ResourcePack {
         ];
         let mut decoded = Vec::with_capacity(PATHS.len());
         for path in PATHS {
-            let img = if path == "block/tall_grass" {
+            let img = if path == "block/short_grass" {
                 self.load_square_rgba("block/short_grass")
                     .or_else(|| self.load_square_rgba("block/grass"))
                     .or_else(|| self.load_square_rgba("block/tall_grass"))
@@ -391,6 +391,12 @@ impl ResourcePack {
             ("oak_planks", "block/oak_planks", None),
             ("crafting_table", "block/crafting_table_top", None),
             ("torch", "block/torch", None),
+            ("tall_grass", "block/short_grass", Some([0.58, 0.88, 0.34])),
+            ("flower_red", "block/poppy", None),
+            ("flower_yellow", "block/dandelion", None),
+            ("bush", "block/oak_leaves", Some([0.38, 0.72, 0.22])),
+            ("pebbles", "block/cobblestone", None),
+            ("small_rock", "block/stone", None),
             ("stick", "item/stick", None),
             ("coal", "item/coal", None),
             ("raw_iron", "item/raw_iron", None),
@@ -559,7 +565,7 @@ fn fallback_tile(path: &str, size: u32) -> RgbaImage {
         p if p.contains("pickaxe") || p.contains("axe") || p.contains("shovel") => {
             [156, 142, 124, 255]
         }
-        p if p.contains("tall_grass") || p.contains("fern") => {
+        p if p.contains("short_grass") || p.contains("tall_grass") || p.contains("fern") => {
             let mut img = RgbaImage::new(size, size);
             for y in 0..size {
                 for x in 0..size {
