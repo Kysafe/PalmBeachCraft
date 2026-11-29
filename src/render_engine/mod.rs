@@ -37,7 +37,13 @@ pub struct RenderEnginePlugin;
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((bsl_post::BslPostPlugin, fsr::FsrUpscalePlugin))
-            .add_systems(Update, (sync_post_settings, reset_fsr_temporal_history));
+            .add_systems(
+                Update,
+                (
+                    sync_post_settings.after(crate::ui_hud::options_actions),
+                    reset_fsr_temporal_history,
+                ),
+            );
         #[cfg(feature = "solari")]
         if app.world().resource::<RayTracingConfig>().enabled {
             app.add_plugins(bevy::solari::SolariPlugins)
