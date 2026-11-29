@@ -156,10 +156,10 @@ pub fn sync_chunks(
             rt_mats.lava_emitter_mesh.clone(),
         ),
         Some(rt_mats) => {
-            if let Some(m) = materials.get_mut(&rt_mats.solari_deferred) {
+            if let Some(mut m) = materials.get_mut(&rt_mats.solari_deferred) {
                 *m = build_rt_standard_material(source, true);
             }
-            if let Some(m) = materials.get_mut(&rt_mats.bvh_opaque_proxy) {
+            if let Some(mut m) = materials.get_mut(&rt_mats.bvh_opaque_proxy) {
                 *m = build_rt_standard_material(source, false);
             }
             rt_mats.revision = assets.texture_layout_revision;
