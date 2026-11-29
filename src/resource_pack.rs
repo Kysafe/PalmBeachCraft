@@ -12,7 +12,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-pub const ATLAS_COLS: u32 = 6;
+pub const ATLAS_COLS: u32 = 8;
 
 #[derive(Deserialize)]
 struct Meta {
@@ -192,7 +192,7 @@ impl ResourcePack {
     }
 
     pub fn build_block_atlas(&self) -> BlockAtlas {
-        const PATHS: [&str; 32] = [
+        const PATHS: [&str; 59] = [
             "block/grass_block_top",     // 0
             "block/grass_block_side",    // 1
             "block/dirt",                // 2
@@ -226,6 +226,34 @@ impl ResourcePack {
             "block/oak_leaves",          // 29  bush (reuse oak_leaves)
             "block/cobblestone",         // 30  pebbles (reuse cobblestone)
             "block/stone",               // 31  small_rock (reuse stone)
+            // Extended biome blocks & flora (slots 32-58)
+            "block/red_sand",            // 32
+            "block/terracotta",          // 33
+            "block/red_terracotta",      // 34
+            "block/orange_terracotta",   // 35
+            "block/acacia_log",          // 36
+            "block/acacia_log_top",      // 37
+            "block/acacia_leaves",       // 38
+            "block/jungle_log",          // 39
+            "block/jungle_log_top",      // 40
+            "block/jungle_leaves",       // 41
+            "block/cherry_log",          // 42
+            "block/cherry_log_top",      // 43
+            "block/cherry_leaves",       // 44
+            "block/dark_oak_log",        // 45
+            "block/dark_oak_log_top",    // 46
+            "block/dark_oak_leaves",     // 47
+            "block/mud",                 // 48
+            "block/clay",                // 49
+            "block/packed_ice",          // 50
+            "block/blue_ice",            // 51
+            "block/podzol_top",          // 52
+            "block/podzol_side",         // 53
+            "block/moss_block",          // 54
+            "block/fern",                // 55
+            "block/pink_tulip",          // 56
+            "block/blue_orchid",         // 57
+            "block/dead_bush",           // 58
         ];
         let mut decoded = Vec::with_capacity(PATHS.len());
         for path in PATHS {
@@ -248,7 +276,7 @@ impl ResourcePack {
         let overlay = self.load_square_rgba("block/grass_block_side_overlay").map(|image| {
             image::imageops::resize(&image, cell, cell, image::imageops::FilterType::Nearest)
         });
-        // Keep atlas square (ATLAS_COLS x ATLAS_COLS) so UV tile_span = 1.0 / 6.0 matches everywhere.
+        // Keep atlas square (ATLAS_COLS x ATLAS_COLS) so UV tile_span = 1.0 / ATLAS_COLS matches everywhere.
         let atlas_rows = ATLAS_COLS;
         let mut atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
         let mut normal_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
@@ -287,6 +315,29 @@ impl ResourcePack {
                 29 => {
                     // bush (oak_leaves) — darker green tint, KEEP alpha cutout intact
                     tint_rgb(&mut tile, [0.38, 0.72, 0.22]);
+                }
+                38 => {
+                    // acacia leaves — warm savanna olive-green tint
+                    tint_rgb(&mut tile, [0.56, 0.74, 0.24]);
+                    fill_leaf_alpha(&mut tile, [30, 44, 16, 255]);
+                }
+                41 => {
+                    // jungle leaves — vibrant tropical green tint
+                    tint_rgb(&mut tile, [0.32, 0.82, 0.20]);
+                    fill_leaf_alpha(&mut tile, [16, 48, 12, 255]);
+                }
+                44 => {
+                    // cherry leaves — already pink in resource packs, just fill transparent gaps
+                    fill_leaf_alpha(&mut tile, [172, 108, 134, 255]);
+                }
+                47 => {
+                    // dark oak leaves — deep forest green tint
+                    tint_rgb(&mut tile, [0.34, 0.62, 0.22]);
+                    fill_leaf_alpha(&mut tile, [18, 34, 14, 255]);
+                }
+                55 => {
+                    // fern — green tint, keep alpha cutout
+                    tint_rgb(&mut tile, [0.46, 0.82, 0.28]);
                 }
                 _ => {}
             }
@@ -397,6 +448,28 @@ impl ResourcePack {
             ("bush", "block/oak_leaves", Some([0.38, 0.72, 0.22])),
             ("pebbles", "block/cobblestone", None),
             ("small_rock", "block/stone", None),
+            ("red_sand", "block/red_sand", None),
+            ("terracotta", "block/terracotta", None),
+            ("red_terracotta", "block/red_terracotta", None),
+            ("orange_terracotta", "block/orange_terracotta", None),
+            ("acacia_log", "block/acacia_log", None),
+            ("acacia_leaves", "block/acacia_leaves", Some([0.56, 0.74, 0.24])),
+            ("jungle_log", "block/jungle_log", None),
+            ("jungle_leaves", "block/jungle_leaves", Some([0.32, 0.82, 0.20])),
+            ("cherry_log", "block/cherry_log", None),
+            ("cherry_leaves", "block/cherry_leaves", None),
+            ("dark_oak_log", "block/dark_oak_log", None),
+            ("dark_oak_leaves", "block/dark_oak_leaves", Some([0.34, 0.62, 0.22])),
+            ("mud", "block/mud", None),
+            ("clay", "block/clay", None),
+            ("packed_ice", "block/packed_ice", None),
+            ("blue_ice", "block/blue_ice", None),
+            ("podzol", "block/podzol_side", None),
+            ("moss_block", "block/moss_block", None),
+            ("fern", "block/fern", Some([0.46, 0.82, 0.28])),
+            ("pink_tulip", "block/pink_tulip", None),
+            ("blue_orchid", "block/blue_orchid", None),
+            ("dead_bush", "block/dead_bush", None),
             ("stick", "item/stick", None),
             ("coal", "item/coal", None),
             ("raw_iron", "item/raw_iron", None),
@@ -547,13 +620,31 @@ fn composite_tinted(base: &mut RgbaImage, overlay: &RgbaImage, tint: [f32; 3]) {
 fn fallback_tile(path: &str, size: u32) -> RgbaImage {
     let color = match path {
         p if p.contains("sandstone") => [216, 198, 146, 255],
+        p if p.contains("red_sand") => [190, 102, 52, 255],
         p if p.contains("sand") => [226, 210, 158, 255],
+        p if p.contains("red_terracotta") => [144, 62, 46, 255],
+        p if p.contains("orange_terracotta") => [162, 84, 38, 255],
+        p if p.contains("terracotta") => [152, 92, 68, 255],
         p if p.contains("snow") => [244, 248, 255, 255],
+        p if p.contains("blue_ice") => [118, 174, 248, 255],
+        p if p.contains("packed_ice") => [140, 186, 244, 255],
         p if p.contains("ice") => [155, 205, 250, 235],
         p if p.contains("spruce_log") => [58, 40, 25, 255],
         p if p.contains("spruce_leaves") => [42, 82, 52, 255],
         p if p.contains("birch_log") => [215, 212, 204, 255],
         p if p.contains("birch_leaves") => [102, 162, 72, 255],
+        p if p.contains("acacia_log") => [104, 96, 86, 255],
+        p if p.contains("acacia_leaves") => [110, 134, 54, 255],
+        p if p.contains("jungle_log") => [84, 68, 36, 255],
+        p if p.contains("jungle_leaves") => [52, 132, 38, 255],
+        p if p.contains("cherry_log") => [54, 34, 42, 255],
+        p if p.contains("cherry_leaves") => [236, 164, 196, 255],
+        p if p.contains("dark_oak_log") => [60, 44, 28, 255],
+        p if p.contains("dark_oak_leaves") => [52, 88, 36, 255],
+        p if p.contains("mud") => [62, 56, 54, 255],
+        p if p.contains("clay") => [158, 164, 178, 255],
+        p if p.contains("podzol") => [102, 72, 38, 255],
+        p if p.contains("moss") => [88, 128, 46, 255],
         p if p.contains("cactus") => [44, 126, 48, 255],
         p if p.contains("coal") => [56, 56, 62, 255],
         p if p.contains("iron") => [186, 154, 134, 255],
@@ -593,6 +684,9 @@ fn fallback_tile(path: &str, size: u32) -> RgbaImage {
         }
         p if p.contains("poppy") || p.contains("flower_red") => [220, 50, 40, 255],
         p if p.contains("dandelion") || p.contains("flower_yellow") => [240, 210, 40, 255],
+        p if p.contains("pink_tulip") => [238, 152, 188, 255],
+        p if p.contains("blue_orchid") => [56, 174, 232, 255],
+        p if p.contains("dead_bush") => [128, 92, 48, 255],
         _ => {
             return image::imageops::resize(
                 &placeholder().to_rgba8(),

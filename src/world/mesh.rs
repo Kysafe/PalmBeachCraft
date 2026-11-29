@@ -602,6 +602,10 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         || block == Block::FLOWER_RED
                         || block == Block::FLOWER_YELLOW
                         || block == Block::BUSH
+                        || block == Block::FERN
+                        || block == Block::PINK_TULIP
+                        || block == Block::BLUE_ORCHID
+                        || block == Block::DEAD_BUSH
                     {
                         let (sky, blk) = source.light_at(chunk, x, y, z);
                         emit_cross_quad(
@@ -767,7 +771,13 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let (sky_light, block_light) = source.light_at(chunk, x + dx, y + dy, z + dz);
                     let is_leaves = matches!(
                         block,
-                        Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
+                        Block::LEAVES
+                            | Block::SPRUCE_LEAVES
+                            | Block::BIRCH_LEAVES
+                            | Block::ACACIA_LEAVES
+                            | Block::JUNGLE_LEAVES
+                            | Block::CHERRY_LEAVES
+                            | Block::DARK_OAK_LEAVES
                     );
 
                     mask[v * u_len + u] = Some(MaskCell {
@@ -921,8 +931,9 @@ fn emit_cross_quad(
     let luv_veg = [sky as f32 / 15.0, 2.0 + blk as f32 / 15.0];
 
     let h = match block {
-        Block::TALL_GRASS => 0.92,
+        Block::TALL_GRASS | Block::FERN => 0.92,
         Block::BUSH => 0.95,
+        Block::DEAD_BUSH => 0.86,
         _ => 0.82,
     };
 
@@ -1100,6 +1111,34 @@ fn texture_slot(block: Block, face: usize) -> usize {
         Block::BUSH => 29,
         Block::PEBBLES => 30,
         Block::SMALL_ROCK => 31,
+        Block::RED_SAND => 32,
+        Block::TERRACOTTA => 33,
+        Block::RED_TERRACOTTA => 34,
+        Block::ORANGE_TERRACOTTA => 35,
+        Block::ACACIA_LOG if face == 2 || face == 3 => 37,
+        Block::ACACIA_LOG => 36,
+        Block::ACACIA_LEAVES => 38,
+        Block::JUNGLE_LOG if face == 2 || face == 3 => 40,
+        Block::JUNGLE_LOG => 39,
+        Block::JUNGLE_LEAVES => 41,
+        Block::CHERRY_LOG if face == 2 || face == 3 => 43,
+        Block::CHERRY_LOG => 42,
+        Block::CHERRY_LEAVES => 44,
+        Block::DARK_OAK_LOG if face == 2 || face == 3 => 46,
+        Block::DARK_OAK_LOG => 45,
+        Block::DARK_OAK_LEAVES => 47,
+        Block::MUD => 48,
+        Block::CLAY => 49,
+        Block::PACKED_ICE => 50,
+        Block::BLUE_ICE => 51,
+        Block::PODZOL if face == 2 => 52,
+        Block::PODZOL if face == 3 => 2,
+        Block::PODZOL => 53,
+        Block::MOSS_BLOCK => 54,
+        Block::FERN => 55,
+        Block::PINK_TULIP => 56,
+        Block::BLUE_ORCHID => 57,
+        Block::DEAD_BUSH => 58,
         _ => 3,
     }
 }
@@ -1194,12 +1233,15 @@ mod rt_tests {
             }
             assert!((area - expected_area).abs() < 1e-5);
             assert_eq!(p.len(), expected_area as usize * 4);
+            let cols = ATLAS_COLS as f32;
+            let expected_col = (14 % ATLAS_COLS as usize) as f32;
+            let expected_row = (14 / ATLAS_COLS as usize) as f32;
             for quad in uv.chunks_exact(4) {
-                for axis in 0..2 {
+                for (axis, cell_idx) in [(0, expected_col), (1, expected_row)] {
                     let min = quad.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
                     let max = quad.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
-                    assert!((min - (2.0 / 6.0 + 0.004)).abs() < 1e-5);
-                    assert!((max - (3.0 / 6.0 - 0.004)).abs() < 1e-5);
+                    assert!((min - (cell_idx / cols + 0.004)).abs() < 1e-5);
+                    assert!((max - ((cell_idx + 1.0) / cols - 0.004)).abs() < 1e-5);
                 }
             }
             assert_eq!(mesh.attributes().count(), 4);

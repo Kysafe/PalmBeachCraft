@@ -183,6 +183,34 @@ pub fn basic_recipes() -> Vec<Recipe> {
             },
         },
         Recipe {
+            pattern: vec![vec![s("acacia_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
+            pattern: vec![vec![s("jungle_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
+            pattern: vec![vec![s("cherry_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
+            pattern: vec![vec![s("dark_oak_log")]],
+            output: ItemStack {
+                id: "oak_planks".into(),
+                count: 4,
+            },
+        },
+        Recipe {
             pattern: vec![vec![s("oak_planks")], vec![s("oak_planks")]],
             output: ItemStack {
                 id: "stick".into(),
@@ -515,6 +543,28 @@ pub fn display_name(id: &str) -> &str {
         "flower_red" => "Poppy",
         "flower_yellow" => "Dandelion",
         "bush" => "Bush",
+        "red_sand" => "Red Sand",
+        "terracotta" => "Terracotta",
+        "red_terracotta" => "Red Terracotta",
+        "orange_terracotta" => "Orange Terracotta",
+        "acacia_log" => "Acacia Log",
+        "acacia_leaves" => "Acacia Leaves",
+        "jungle_log" => "Jungle Log",
+        "jungle_leaves" => "Jungle Leaves",
+        "cherry_log" => "Cherry Log",
+        "cherry_leaves" => "Cherry Leaves",
+        "dark_oak_log" => "Dark Oak Log",
+        "dark_oak_leaves" => "Dark Oak Leaves",
+        "mud" => "Mud",
+        "clay" => "Clay",
+        "packed_ice" => "Packed Ice",
+        "blue_ice" => "Blue Ice",
+        "podzol" => "Podzol",
+        "moss_block" => "Moss Block",
+        "fern" => "Fern",
+        "pink_tulip" => "Pink Tulip",
+        "blue_orchid" => "Blue Orchid",
+        "dead_bush" => "Dead Bush",
         other => other.rsplit(':').next().unwrap_or(other),
     }
 }

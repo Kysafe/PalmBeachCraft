@@ -28,16 +28,19 @@ use bevy::render::{
     settings::{Backends, RenderCreation, WgpuSettings},
     RenderPlugin,
 };
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::{
+    CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow, WindowMode,
+    WindowResolution,
+};
 use bevy::log::{info, warn};
 use player::{Player, PlayerInput};
-use settings::GameSettings;
+use settings::{FrameLimit, GameSettings};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use world::{ChunkData, ChunkMesh, ChunkMeshes, ChunkWaterMesh, VoxelWorld};
 
@@ -379,6 +382,18 @@ fn main() {
         1024
     };
 
+    let init_w = settings.window_width.clamp(640, 7680);
+    let init_h = settings.window_height.clamp(480, 4320);
+    let init_mode = if settings.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    let init_present = match settings.frame_limit_mode() {
+        FrameLimit::VSync => PresentMode::AutoVsync,
+        FrameLimit::Fps(_) | FrameLimit::Unlimited => PresentMode::AutoNoVsync,
+    };
+
     App::new()
         .insert_resource(rt_config)
         .insert_resource(RuntimeSettings(settings))
@@ -419,7 +434,9 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Voxel Foundry — Rust voxel sandbox".into(),
-                        resolution: (1280_u32, 720_u32).into(),
+                        resolution: WindowResolution::new(init_w, init_h),
+                        mode: init_mode,
+                        present_mode: init_present,
                         ..default()
                     }),
                     ..default()
@@ -457,10 +474,12 @@ fn main() {
                 sky::update_sky_dome,
                 update_shader_uniforms,
                 sync_quality_profile,
+                sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks,
             ),
         )
+        .add_systems(Last, pace_frame_rate)
         .run();
 }
 
@@ -554,8 +573,9 @@ fn setup(
     ));
 
     render_engine::configure_camera(&mut cam, &settings.0);
+    let fsr_active = render_engine::fsr_active_for(&settings.0);
 
-    if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+    if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
         cam.insert(VolumetricFog {
             ambient_intensity: 0.008,
             step_count: if profile_level >= 3 { 48 } else { 32 },
@@ -563,7 +583,7 @@ fn setup(
             ..default()
         });
     }
-    if shader_state.enabled && shader_state.profile.use_dof() {
+    if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() {
         cam.insert(DepthOfField {
             mode: DepthOfFieldMode::Gaussian,
             focal_distance: 28.0,
@@ -1049,7 +1069,10 @@ fn update_day_night(
         }
         vol.fog_color = horizon;
         vol.light_tint = sun_col;
-        vol.density_factor = if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        vol.density_factor = if !render_engine::fsr_active_for(&settings.0)
+            && shader_state.enabled
+            && shader_state.profile.use_volumetric_fog()
+        {
             0.0008 + golden * 0.0008
         } else {
             0.0
@@ -1074,6 +1097,7 @@ fn sync_quality_profile(
         1024
     };
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
+    let fsr_active = render_engine::fsr_active_for(&settings.0);
 
     for cam_entity in &cameras {
         let mut ec = commands.entity(cam_entity);
@@ -1083,7 +1107,7 @@ fn sync_quality_profile(
             ec.insert(ShadowFilteringMethod::Hardware2x2);
         }
 
-        if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
             ec.insert(VolumetricFog {
                 ambient_intensity: 0.008,
                 step_count: if profile_level >= 3 { 48 } else { 32 },
@@ -1094,7 +1118,7 @@ fn sync_quality_profile(
             ec.remove::<VolumetricFog>();
         }
 
-        if shader_state.enabled && shader_state.profile.use_dof() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_dof() {
             ec.insert(DepthOfField {
                 mode: DepthOfFieldMode::Gaussian,
                 focal_distance: 28.0,
@@ -1111,12 +1135,95 @@ fn sync_quality_profile(
     for (sun_entity, mut light) in &mut suns {
         light.shadow_maps_enabled = settings.0.shadows_enabled;
         let mut ec = commands.entity(sun_entity);
-        if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
+        if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
             ec.insert(VolumetricLight);
         } else {
             ec.remove::<VolumetricLight>();
         }
     }
+}
+
+fn sync_window_settings(
+    settings: Res<RuntimeSettings>,
+    mut last_applied: Local<Option<(u32, u32, bool, FrameLimit)>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+) {
+    let want = (
+        settings.0.window_width.clamp(640, 7680),
+        settings.0.window_height.clamp(480, 4320),
+        settings.0.fullscreen,
+        settings.0.frame_limit_mode(),
+    );
+    if last_applied.as_ref() == Some(&want) {
+        return;
+    }
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    let (w, h, fullscreen, limit) = want;
+    let target_mode = if fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if window.mode != target_mode {
+        window.mode = target_mode;
+    }
+    if !fullscreen {
+        let prev_size_or_mode = last_applied.map(|(pw, ph, pf, _)| (pw, ph, pf));
+        if prev_size_or_mode != Some((w, h, false)) {
+            window.resolution.set_physical_resolution(w, h);
+        }
+    }
+    let target_present = match limit {
+        FrameLimit::VSync => PresentMode::AutoVsync,
+        FrameLimit::Fps(_) | FrameLimit::Unlimited => PresentMode::AutoNoVsync,
+    };
+    if window.present_mode != target_present {
+        window.present_mode = target_present;
+    }
+    *last_applied = Some(want);
+}
+
+fn pace_frame_rate(
+    settings: Res<RuntimeSettings>,
+    mut next_deadline: Local<Option<Instant>>,
+) {
+    let FrameLimit::Fps(target_fps) = settings.0.frame_limit_mode() else {
+        *next_deadline = None;
+        return;
+    };
+    let target_period = Duration::from_secs_f64(1.0 / f64::from(target_fps.max(30)));
+    let now = Instant::now();
+    let deadline = match *next_deadline {
+        Some(prev) => {
+            if now > prev + target_period * 2 {
+                now + target_period
+            } else {
+                prev
+            }
+        }
+        None => {
+            *next_deadline = Some(now + target_period);
+            return;
+        }
+    };
+    if deadline > now {
+        let remaining = deadline - now;
+        let spin_margin = Duration::from_micros(1_200);
+        if remaining > spin_margin {
+            thread::sleep(remaining - spin_margin);
+        }
+        while Instant::now() < deadline {
+            std::hint::spin_loop();
+        }
+    }
+    let after = Instant::now();
+    *next_deadline = Some(if after > deadline + target_period {
+        after + target_period
+    } else {
+        deadline + target_period
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

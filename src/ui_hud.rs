@@ -111,6 +111,7 @@ pub enum MainMenuField {
     WorldsList,
     SelectedWorldInfo,
     ShaderStatus,
+    DisplayStatus,
     StatusMessage,
 }
 
@@ -127,6 +128,10 @@ pub enum MainMenuBtn {
     DeleteSelected,
     ToggleShaders,
     CycleShaderProfile,
+    CycleResolution,
+    ToggleFullscreen,
+    CycleFrameLimit,
+    CycleFsr,
     Quit,
 }
 
@@ -150,6 +155,10 @@ pub enum SettingBtn {
     ToggleBloom,
     Saturation(f32),
     Sharpness(f32),
+    StepResolution(bool),
+    ToggleFullscreen,
+    StepFrameLimit(bool),
+    StepFsr(bool),
     ToggleMods,
     ReloadMods,
     OpenMods,
@@ -172,6 +181,10 @@ pub enum SettingValueText {
     Bloom,
     Saturation,
     Sharpness,
+    Resolution,
+    DisplayMode,
+    FrameLimit,
+    Fsr,
 }
 
 pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<InventoryState>) {
@@ -522,6 +535,10 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                                                         match recipe.pattern.first().and_then(|r| r.first()).and_then(Option::as_deref) {
                                                             Some("spruce_log") => "Planks (Spruce) x4".to_string(),
                                                             Some("birch_log") => "Planks (Birch) x4".to_string(),
+                                                            Some("acacia_log") => "Planks (Acacia) x4".to_string(),
+                                                            Some("jungle_log") => "Planks (Jungle) x4".to_string(),
+                                                            Some("cherry_log") => "Planks (Cherry) x4".to_string(),
+                                                            Some("dark_oak_log") => "Planks (Dark Oak) x4".to_string(),
                                                             _ => "Planks (Oak) x4".to_string(),
                                                         }
                                                     } else {
@@ -851,6 +868,39 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                                         ("+", SettingBtn::Sharpness(0.1)),
                                     ],
                                 );
+                                spawn_setting_row(
+                                    col,
+                                    "Resolution",
+                                    SettingValueText::Resolution,
+                                    vec![
+                                        ("<", SettingBtn::StepResolution(false)),
+                                        (">", SettingBtn::StepResolution(true)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Display Mode",
+                                    SettingValueText::DisplayMode,
+                                    vec![("Toggle", SettingBtn::ToggleFullscreen)],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Frame Limit",
+                                    SettingValueText::FrameLimit,
+                                    vec![
+                                        ("<", SettingBtn::StepFrameLimit(false)),
+                                        (">", SettingBtn::StepFrameLimit(true)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "FSR Upscaling",
+                                    SettingValueText::Fsr,
+                                    vec![
+                                        ("<", SettingBtn::StepFsr(false)),
+                                        (">", SettingBtn::StepFsr(true)),
+                                    ],
+                                );
                             });
                         });
 
@@ -1067,7 +1117,7 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                         });
                     });
 
-                    // Shaders & Footer row
+                    // Shaders, Display & Footer row
                     spawn_menu_field_row(
                         root,
                         "Shaders (Shader.zip)",
@@ -1075,6 +1125,17 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                         vec![
                             ("On / Off", MainMenuBtn::ToggleShaders),
                             ("Profile", MainMenuBtn::CycleShaderProfile),
+                        ],
+                    );
+                    spawn_menu_field_row(
+                        root,
+                        "Display & Upscaling",
+                        MainMenuField::DisplayStatus,
+                        vec![
+                            ("Res", MainMenuBtn::CycleResolution),
+                            ("Fullscr", MainMenuBtn::ToggleFullscreen),
+                            ("FPS Cap", MainMenuBtn::CycleFrameLimit),
+                            ("FSR", MainMenuBtn::CycleFsr),
                         ],
                     );
 
@@ -1787,6 +1848,19 @@ pub fn refresh_hud(
                     let state = if shader_state.enabled { "ON" } else { "OFF" };
                     format!("{state} ({})", shader_state.profile.as_str())
                 }
+                MainMenuField::DisplayStatus => {
+                    let mode = if settings.0.fullscreen {
+                        "Fullscreen"
+                    } else {
+                        "Windowed"
+                    };
+                    format!(
+                        "{} ({mode}) | {} | FSR: {}",
+                        settings.0.resolution_label(),
+                        settings.0.frame_limit_label(),
+                        settings.0.fsr_mode_enum().label()
+                    )
+                }
                 MainMenuField::StatusMessage => session.status_message.clone(),
             };
             set_text_if_changed(&mut text, &next);
@@ -1819,8 +1893,10 @@ pub fn refresh_hud(
             let wz = transform.translation.z.floor() as i32;
             let biome = world.0.biome_at(wx, wz);
             let dbg = format!(
-                "FPS {:.0} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {} | HP {:.0}/20 Food {:.0}/20",
+                "FPS {:.0} ({}) | FSR: {} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {} | HP {:.0}/20 Food {:.0}/20",
                 fps,
+                settings.0.frame_limit_label(),
+                settings.0.fsr_mode_enum().as_str(),
                 transform.translation.x,
                 transform.translation.y,
                 transform.translation.z,
@@ -1996,6 +2072,16 @@ pub fn refresh_hud(
                 }
                 SettingValueText::Saturation => format!("{:.2}", settings.0.saturation),
                 SettingValueText::Sharpness => format!("{:.2}", settings.0.cas_strength),
+                SettingValueText::Resolution => settings.0.resolution_label(),
+                SettingValueText::DisplayMode => {
+                    if settings.0.fullscreen {
+                        "Fullscreen".into()
+                    } else {
+                        "Windowed".into()
+                    }
+                }
+                SettingValueText::FrameLimit => settings.0.frame_limit_label(),
+                SettingValueText::Fsr => settings.0.fsr_mode_enum().label().into(),
             };
             set_text_if_changed(&mut text, &next);
         }
@@ -2202,6 +2288,22 @@ pub fn pause_menu_actions(
                     settings.0.cas_strength =
                         ((settings.0.cas_strength + delta) * 100.0).round() / 100.0;
                     settings.0.cas_strength = settings.0.cas_strength.clamp(0.0, 1.0);
+                    save_settings(&settings.0);
+                }
+                SettingBtn::StepResolution(forward) => {
+                    settings.0.step_resolution(forward);
+                    save_settings(&settings.0);
+                }
+                SettingBtn::ToggleFullscreen => {
+                    settings.0.fullscreen = !settings.0.fullscreen;
+                    save_settings(&settings.0);
+                }
+                SettingBtn::StepFrameLimit(forward) => {
+                    settings.0.step_frame_limit(forward);
+                    save_settings(&settings.0);
+                }
+                SettingBtn::StepFsr(forward) => {
+                    settings.0.step_fsr_mode(forward);
                     save_settings(&settings.0);
                 }
                 SettingBtn::ToggleMods => {
@@ -2487,6 +2589,22 @@ pub fn main_menu_actions(
             MainMenuBtn::CycleShaderProfile => {
                 shader_state.profile = shader_state.profile.next();
                 settings.0.shader_profile = shader_state.profile.as_str().to_string();
+                save_settings(&settings.0);
+            }
+            MainMenuBtn::CycleResolution => {
+                settings.0.step_resolution(true);
+                save_settings(&settings.0);
+            }
+            MainMenuBtn::ToggleFullscreen => {
+                settings.0.fullscreen = !settings.0.fullscreen;
+                save_settings(&settings.0);
+            }
+            MainMenuBtn::CycleFrameLimit => {
+                settings.0.step_frame_limit(true);
+                save_settings(&settings.0);
+            }
+            MainMenuBtn::CycleFsr => {
+                settings.0.step_fsr_mode(true);
                 save_settings(&settings.0);
             }
             MainMenuBtn::Quit => {

@@ -15,5 +15,10 @@
   "gamma": 1.0,
   "shadows_enabled": true,
   "bloom_enabled": true,
-  "saturation": 1.0
+  "saturation": 1.0,
+  "frame_limit": "VSync",
+  "window_width": 1280,
+  "window_height": 720,
+  "fullscreen": false,
+  "fsr_mode": "Off"
 }
