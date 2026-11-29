@@ -54,9 +54,14 @@ fn seed_chunk_columns(
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
-                if b == Block::TORCH {
-                    chunk.block_light[idx] = 14;
-                    blk_q.push_back((GlobalPos { cx, cz, x, y, z }, 14));
+                let emission = match b {
+                    Block::TORCH => 14,
+                    Block::LAVA => 15,
+                    _ => 0,
+                };
+                if emission > 0 {
+                    chunk.block_light[idx] = emission;
+                    blk_q.push_back((GlobalPos { cx, cz, x, y, z }, emission));
                 }
 
                 if b.is_opaque() {
@@ -198,7 +203,7 @@ fn run_queues(
     }
 }
 
-/// Fast single-chunk sky + torch propagation suitable for worker threads.
+/// Fast single-chunk sky + emissive block-light propagation suitable for worker threads.
 pub fn compute_chunk_light(chunk: &mut ChunkData) {
     let mut sky_q: VecDeque<(usize, usize, usize, u8)> = VecDeque::with_capacity(512);
     let mut blk_q: VecDeque<(usize, usize, usize, u8)> = VecDeque::with_capacity(128);
@@ -212,9 +217,14 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
-                if b == Block::TORCH {
-                    chunk.block_light[idx] = 14;
-                    blk_q.push_back((x, y, z, 14));
+                let emission = match b {
+                    Block::TORCH => 14,
+                    Block::LAVA => 15,
+                    _ => 0,
+                };
+                if emission > 0 {
+                    chunk.block_light[idx] = emission;
+                    blk_q.push_back((x, y, z, emission));
                 }
 
                 if b.is_opaque() {
@@ -464,4 +474,18 @@ pub fn day_factor(time_seconds: f32, day_length: f32) -> f32 {
     let phase = (time_seconds / day_length.max(1.0) * std::f32::consts::TAU)
         .rem_euclid(std::f32::consts::TAU);
     ((phase.sin() + 1.0) * 0.5).clamp(0.04, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lava_emits_maximum_block_light() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(8, 8, 8, Block::LAVA);
+        compute_chunk_light(&mut chunk);
+        assert_eq!(chunk.block_light[ChunkData::idx(8, 8, 8)], 15);
+        assert_eq!(chunk.block_light[ChunkData::idx(9, 8, 8)], 14);
+    }
 }

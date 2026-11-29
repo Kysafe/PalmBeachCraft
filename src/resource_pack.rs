@@ -263,7 +263,7 @@ impl ResourcePack {
     }
 
     pub fn build_block_atlas(&self) -> BlockAtlas {
-        const PATHS: [&str; 59] = [
+        const PATHS: [&str; 60] = [
             "block/grass_block_top",     // 0
             "block/grass_block_side",    // 1
             "block/dirt",                // 2
@@ -325,6 +325,7 @@ impl ResourcePack {
             "block/pink_tulip",          // 56
             "block/blue_orchid",         // 57
             "block/dead_bush",           // 58
+            "block/lava_still",           // 59
         ];
         let mut selected_pack_zip = self
             .root
@@ -1265,6 +1266,8 @@ fn composite_tinted(base: &mut RgbaImage, overlay: &RgbaImage, tint: [f32; 3]) {
 
 fn fallback_tile(path: &str, size: u32) -> RgbaImage {
     let color = match path {
+        p if p.contains("lava") => [242, 82, 20, 255],
+        p if p.contains("water") => [62, 134, 220, 255],
         p if p.contains("sandstone") => [216, 198, 146, 255],
         p if p.contains("red_sand") => [190, 102, 52, 255],
         p if p.contains("sand") => [226, 210, 158, 255],
@@ -1800,8 +1803,8 @@ mod tests {
 
     #[test]
     fn expanded_block_atlas_fits_base_slots_and_book_texture() {
-        let texture_count = 59 + crate::world::GENERATED_BLOCKS.len();
-        assert_eq!(texture_count, 1142);
+        let texture_count = LEGACY_TEXTURE_COUNT + crate::world::GENERATED_BLOCKS.len();
+        assert_eq!(texture_count, 1143);
         assert_eq!(super::ATLAS_COLS, 42);
         assert!(texture_count + 1 <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
         assert_eq!(super::BLOCK_ATLAS_TILE_SIZE, 64);

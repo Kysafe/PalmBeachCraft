@@ -8,7 +8,7 @@ use crate::resource_pack::ATLAS_COLS;
 
 use super::chunk::{Block, ChunkData, D, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, H, W};
 use super::visuals::generated_block_index;
-use super::BlockTextureLayout;
+use super::{BlockTextureLayout, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT};
 
 #[derive(Component)]
 pub struct ChunkMesh {
@@ -174,7 +174,7 @@ struct MaskCell {
     slot: u16,
     is_translucent: bool,
     is_leaves: bool,
-    lowered_water: bool,
+    lowered_fluid: bool,
     ao: [u8; 4],
     sky_corners: [u8; 4],
     block_corners: [u8; 4],
@@ -1049,7 +1049,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     if should_cull {
                         continue;
                     }
-                    let lowered_water = block == Block::WATER
+                    let lowered_fluid = matches!(block, Block::WATER | Block::LAVA)
                         && face != 3
                         && source.block_at(chunk, x, y + 1, z) == Some(Block::AIR);
 
@@ -1065,7 +1065,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
-                        lowered_water,
+                        lowered_fluid,
                         ao,
                         sky_corners,
                         block_corners,
@@ -1091,7 +1091,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     }
 
                     let mut h = 1;
-                    let can_merge_v = !(cell.lowered_water
+                    let can_merge_v = !(cell.lowered_fluid
                         && (face == 0 || face == 1 || face == 4 || face == 5));
                     if can_merge_v {
                         'outer: while v0 + h < v_len {
@@ -1116,7 +1116,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             v0 as f32,
                             u0 as f32,
                             (s + 1) as f32,
-                            if cell.lowered_water {
+                            if cell.lowered_fluid {
                                 v0 as f32 + 0.88
                             } else {
                                 (v0 + h) as f32
@@ -1128,7 +1128,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             s as f32,
                             v0 as f32,
                             (u0 + w) as f32,
-                            if cell.lowered_water {
+                            if cell.lowered_fluid {
                                 s as f32 + 0.88
                             } else {
                                 (s + 1) as f32
@@ -1140,7 +1140,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             v0 as f32,
                             s as f32,
                             (u0 + w) as f32,
-                            if cell.lowered_water {
+                            if cell.lowered_fluid {
                                 v0 as f32 + 0.88
                             } else {
                                 (v0 + h) as f32
@@ -1551,7 +1551,7 @@ fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) 
     if let Some(index) = generated_block_index(block.0) {
         return texture_layout
             .generated_face_slot(index, face)
-            .unwrap_or(59 + index);
+            .unwrap_or(LEGACY_TEXTURE_COUNT + index);
     }
 
     match block {
@@ -1564,6 +1564,7 @@ fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) 
         Block::LOG => 4,
         Block::LEAVES => 5,
         Block::WATER => 6,
+        Block::LAVA => LAVA_TEXTURE_SLOT,
         Block::SAND => 8,
         Block::SANDSTONE => 9,
         Block::SNOW => 10,
@@ -2050,10 +2051,24 @@ mod rt_tests {
         let layout = BlockTextureLayout::default();
         let first_slot = texture_slot(first, 0, &layout);
         let last_slot = texture_slot(last, 0, &layout);
-        assert_eq!(first_slot, 59);
-        assert_eq!(last_slot, 59 + GENERATED_BLOCKS.len() - 1);
+        assert_eq!(first_slot, LEGACY_TEXTURE_COUNT);
+        assert_eq!(last_slot, LEGACY_TEXTURE_COUNT + GENERATED_BLOCKS.len() - 1);
         assert!(last_slot < (ATLAS_COLS * ATLAS_COLS) as usize);
         assert_ne!(first_slot, last_slot);
+    }
+
+    #[test]
+    fn lava_mesh_is_visible_without_becoming_collidable_or_translucent() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(1, 1, 1, Block::LAVA);
+        let world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
+        let layout = BlockTextureLayout::default();
+        let mesh = build_chunk_mesh(&chunk, &world, 64, &layout);
+        assert_eq!(mesh.opaque.indices.len(), 36);
+        assert!(mesh.water.indices.is_empty());
+        assert_eq!(texture_slot(Block::LAVA, 0, &layout), LAVA_TEXTURE_SLOT);
+        assert!(!Block::LAVA.solid());
+        assert!(!Block::LAVA.is_translucent());
     }
 
     #[test]

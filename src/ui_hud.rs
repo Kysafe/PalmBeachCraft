@@ -2751,7 +2751,7 @@ fn handle_slot_left_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemSt
         (Some(s), None) => *held = Some(s),
         (None, Some(h)) => *slot = Some(h),
         (Some(mut s), Some(mut h)) => {
-            if s.id == h.id && s.count < 64 {
+            if s.id == h.id && !is_single_stack_item(&s.id) && s.count < 64 {
                 let move_n = (64 - s.count).min(h.count);
                 s.count += move_n;
                 h.count -= move_n;
@@ -2770,7 +2770,14 @@ fn handle_slot_left_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemSt
 fn handle_slot_right_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemStack>) {
     match (slot.as_mut(), held.as_mut()) {
         (Some(s), None) => {
-            let take = (s.count + 1) / 2;
+            if s.count == 0 {
+                return;
+            }
+            let take = if is_single_stack_item(&s.id) {
+                1
+            } else {
+                (s.count + 1) / 2
+            };
             *held = Some(ItemStack {
                 id: s.id.clone(),
                 count: take,
@@ -2790,7 +2797,7 @@ fn handle_slot_right_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemS
                 *held = None;
             }
         }
-        (Some(s), Some(h)) if s.id == h.id && s.count < 64 => {
+        (Some(s), Some(h)) if s.id == h.id && !is_single_stack_item(&s.id) && s.count < 64 => {
             s.count += 1;
             h.count -= 1;
             if h.count == 0 {
@@ -4859,7 +4866,10 @@ pub fn sync_menu_visibility(
 
 #[cfg(test)]
 mod tests {
-    use super::{next_scroll_position, parse_seed};
+    use super::{
+        handle_slot_left_click, handle_slot_right_click, next_scroll_position, parse_seed,
+    };
+    use crate::inventory_crafting::ItemStack;
 
     #[test]
     fn debug_seed_alias_and_hex_are_stable() {
@@ -4876,5 +4886,29 @@ mod tests {
         assert_eq!(next_scroll_position(10.0, 40.0, 200.0), 0.0);
         assert_eq!(next_scroll_position(190.0, -40.0, 200.0), 200.0);
         assert_eq!(next_scroll_position(40.0, -1.0, -1.0), 0.0);
+    }
+
+    #[test]
+    fn bucket_items_do_not_merge_or_split_like_regular_stacks() {
+        let mut slot = Some(ItemStack {
+            id: "water_bucket".into(),
+            count: 1,
+        });
+        let mut held = Some(ItemStack {
+            id: "water_bucket".into(),
+            count: 1,
+        });
+        handle_slot_left_click(&mut slot, &mut held);
+        assert_eq!(slot.as_ref().unwrap().count, 1);
+        assert_eq!(held.as_ref().unwrap().count, 1);
+
+        let mut legacy_stack = Some(ItemStack {
+            id: "lava_bucket".into(),
+            count: 64,
+        });
+        let mut held = None;
+        handle_slot_right_click(&mut legacy_stack, &mut held);
+        assert_eq!(legacy_stack.as_ref().unwrap().count, 63);
+        assert_eq!(held.as_ref().unwrap().count, 1);
     }
 }

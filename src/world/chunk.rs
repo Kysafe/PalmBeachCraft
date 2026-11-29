@@ -134,6 +134,8 @@ impl Block {
     pub const PINK_TULIP: Self = Self(48);
     pub const BLUE_ORCHID: Self = Self(49);
     pub const DEAD_BUSH: Self = Self(50);
+    /// Appended after the Java 26.3 generated block range (51..=1133).
+    pub const LAVA: Self = Self(1134);
 
     fn generated_info(self) -> Option<&'static GeneratedBlockInfo> {
         let index = self.0.checked_sub(GENERATED_BLOCK_START_ID)? as usize;
@@ -141,13 +143,13 @@ impl Block {
     }
 
     pub fn solid(self) -> bool {
+        if self.is_fluid() {
+            return false;
+        }
         if let Some(info) = self.generated_info() {
             return info.solid;
         }
-        !matches!(
-            self.0,
-            0 | 4 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
-        )
+        !matches!(self.0, 0 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50)
     }
 
     pub fn is_leaves(self) -> bool {
@@ -171,12 +173,18 @@ impl Block {
         self.is_opaque() && !self.is_leaves()
     }
 
+    /// Water and lava are static, non-colliding fluid blocks. They do not flow or spread.
+    pub fn is_fluid(self) -> bool {
+        matches!(self, Self::WATER | Self::LAVA)
+    }
+
     pub fn is_translucent(self) -> bool {
+        // Lava uses the opaque voxel material; water and ice use the blended mesh/material.
         matches!(self.0, 4 | 10)
     }
 
     pub fn targetable(self) -> bool {
-        !matches!(self.0, 0 | 4)
+        self != Self::AIR && !self.is_fluid()
     }
 
     pub fn is_decoration(self) -> bool {
@@ -341,6 +349,23 @@ impl Block {
         PLACEABLE_BLOCK_ITEMS
             .iter()
             .find_map(|&(item_id, block)| (item_id == id).then_some(block))
+    }
+
+    /// Resolve one of the supported filled buckets to its static fluid block.
+    pub fn from_bucket_item(id: &str) -> Option<Self> {
+        match id.rsplit(':').next().unwrap_or(id) {
+            "water_bucket" => Some(Self::WATER),
+            "lava_bucket" => Some(Self::LAVA),
+            _ => None,
+        }
+    }
+
+    pub fn filled_bucket_item(self) -> Option<&'static str> {
+        match self {
+            Self::WATER => Some("water_bucket"),
+            Self::LAVA => Some("lava_bucket"),
+            _ => None,
+        }
     }
 }
 
@@ -1311,6 +1336,24 @@ mod tests {
         assert!(world.set_block_world(3, 60, 4, Block::OAK_PLANKS));
         assert_eq!(world.block_at_world(3, 60, 4), Block::OAK_PLANKS);
         assert_eq!(Block::from_item_id("oak_planks"), Some(Block::OAK_PLANKS));
+    }
+
+    #[test]
+    fn lava_bucket_fluid_has_a_non_colliding_id_after_the_generated_catalog() {
+        let last_generated_id = GENERATED_BLOCK_START_ID + GENERATED_BLOCKS.len() as u16 - 1;
+        assert_eq!(last_generated_id, 1133);
+        assert_eq!(Block::LAVA.0, 1134);
+        assert!(Block::LAVA.0 > last_generated_id);
+        assert!(Block::LAVA.is_fluid());
+        assert!(!Block::LAVA.solid());
+        assert!(Block::LAVA.is_opaque());
+        assert!(!Block::LAVA.is_translucent());
+        assert!(!Block::LAVA.targetable());
+        assert_eq!(Block::from_bucket_item("minecraft:water_bucket"), Some(Block::WATER));
+        assert_eq!(Block::from_bucket_item("lava_bucket"), Some(Block::LAVA));
+        assert_eq!(Block::WATER.filled_bucket_item(), Some("water_bucket"));
+        assert_eq!(Block::LAVA.filled_bucket_item(), Some("lava_bucket"));
+        assert_eq!(Block::from_item_id("lava_bucket"), None);
     }
 
     #[test]

@@ -347,9 +347,27 @@ pub fn block_interaction(
 
     let origin = transform.translation;
     let dir = transform.forward().as_vec3();
-    let hit = crate::physics::voxel_raycast(origin, dir, 5.5, |cell| {
-        world.0.block_at_world(cell.x, cell.y, cell.z)
+    let selected_item_id = ctx
+        .inventory_ui
+        .inventory
+        .selected_item()
+        .map(|stack| stack.id.clone());
+    let empty_bucket_selected = selected_item_id.as_deref().is_some_and(|id| {
+        id.rsplit(':').next().unwrap_or(id) == "bucket"
     });
+    let hit = if empty_bucket_selected {
+        crate::physics::voxel_raycast_with_filter(
+            origin,
+            dir,
+            5.5,
+            |cell| world.0.block_at_world(cell.x, cell.y, cell.z),
+            |block| block != crate::world::Block::AIR,
+        )
+    } else {
+        crate::physics::voxel_raycast(origin, dir, 5.5, |cell| {
+            world.0.block_at_world(cell.x, cell.y, cell.z)
+        })
+    };
 
     let Some(hit) = hit else {
         player.mining = 0.0;
@@ -508,17 +526,122 @@ pub fn block_interaction(
             return;
         }
 
+        let selected_item_id = ctx
+            .inventory_ui
+            .inventory
+            .selected_item()
+            .map(|stack| stack.id.clone());
+        let selected_item_path = selected_item_id
+            .as_deref()
+            .map(|id| id.rsplit(':').next().unwrap_or(id));
+
+        // Empty buckets can target the fluid cell itself; scoop exactly that static block.
+        if selected_item_path == Some("bucket") && target_block.is_fluid() {
+            if let Some(filled_bucket) = target_block.filled_bucket_item() {
+                let can_transform = ctx
+                    .inventory_ui
+                    .inventory
+                    .can_transform_one_selected("bucket", filled_bucket);
+                if can_transform
+                    && world.0.set_block_world(
+                        hit.block.x,
+                        hit.block.y,
+                        hit.block.z,
+                        crate::world::Block::AIR,
+                    )
+                {
+                    let transformed = ctx
+                        .inventory_ui
+                        .inventory
+                        .transform_one_selected_item("bucket", filled_bucket);
+                    if transformed {
+                        refresh_after_block_edit(
+                            hit.block,
+                            player_chunk,
+                            &mut world.0,
+                            &render_assets,
+                            &mut meshes,
+                            &mut commands,
+                            &chunk_queries,
+                            &mut ctx.entity_map,
+                        );
+                        ctx.audio.play(if target_block == crate::world::Block::WATER {
+                            crate::audio::Cue::Splash
+                        } else {
+                            crate::audio::Cue::Pickup
+                        });
+                    } else {
+                        world.0.set_block_world(
+                            hit.block.x,
+                            hit.block.y,
+                            hit.block.z,
+                            target_block,
+                        );
+                        debug_assert!(transformed, "bucket conversion failed after preflight");
+                    }
+                }
+            }
+            return;
+        }
+
+        // A filled bucket places one non-flowing fluid block beside the hit surface.
+        if let Some(item_id) = selected_item_id.as_deref() {
+            if let Some(fluid) = crate::world::Block::from_bucket_item(item_id) {
+                let place_pos = hit.previous;
+                if place_pos.y >= 0 && place_pos.y < crate::world::H as i32 {
+                    let existing = world.0.block_at_world(place_pos.x, place_pos.y, place_pos.z);
+                    let can_transform = existing == crate::world::Block::AIR
+                        && ctx
+                            .inventory_ui
+                            .inventory
+                            .can_transform_one_selected(item_id, "bucket");
+                    if can_transform
+                        && world.0.set_block_world(
+                            place_pos.x,
+                            place_pos.y,
+                            place_pos.z,
+                            fluid,
+                        )
+                    {
+                        let transformed = ctx
+                            .inventory_ui
+                            .inventory
+                            .transform_one_selected_item(item_id, "bucket");
+                        if transformed {
+                            refresh_after_block_edit(
+                                place_pos,
+                                player_chunk,
+                                &mut world.0,
+                                &render_assets,
+                                &mut meshes,
+                                &mut commands,
+                                &chunk_queries,
+                                &mut ctx.entity_map,
+                            );
+                            ctx.audio.play(crate::audio::Cue::Place(
+                                crate::audio::SoundMaterial::from_block(fluid),
+                            ));
+                        } else {
+                            world.0.set_block_world(
+                                place_pos.x,
+                                place_pos.y,
+                                place_pos.z,
+                                crate::world::Block::AIR,
+                            );
+                            debug_assert!(transformed, "bucket conversion failed after preflight");
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
         let place_pos = hit.previous;
         if place_pos.y >= 0 && place_pos.y < crate::world::H as i32 {
             let existing = world.0.block_at_world(place_pos.x, place_pos.y, place_pos.z);
             if !existing.targetable() {
-                if let Some(item_id) = ctx
-                    .inventory_ui
-                    .inventory
-                    .selected_item()
-                    .map(|s| s.id.clone())
-                {
-                    if let Some(place_block) = crate::world::Block::from_item_id(&item_id) {
+                if let Some(item_id) = selected_item_id.as_deref() {
+                    if let Some(place_block) = crate::world::Block::from_item_id(item_id) {
                         let needs_support = place_block == crate::world::Block::TORCH
                             || place_block.is_decoration();
                         let supported = !needs_support
@@ -565,6 +688,34 @@ pub fn block_interaction(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh_after_block_edit(
+    pos: IVec3,
+    player_chunk: (i32, i32),
+    world: &mut crate::world::VoxelWorld,
+    render_assets: &crate::ChunkRenderAssets,
+    meshes: &mut Assets<Mesh>,
+    commands: &mut Commands,
+    chunk_queries: &ChunkMeshQueries<'_, '_>,
+    entity_map: &mut crate::ChunkEntityMap,
+) {
+    let cx = pos.x.div_euclid(crate::world::W as i32);
+    let cz = pos.z.div_euclid(crate::world::D as i32);
+    let lit_changed = crate::lighting::propagate_local(&mut world.loaded, cx, cz);
+    rebuild_chunks_around(
+        pos,
+        &lit_changed,
+        player_chunk,
+        world,
+        render_assets,
+        meshes,
+        commands,
+        &chunk_queries.opaque,
+        &chunk_queries.water,
+        entity_map,
+    );
 }
 
 fn clear_unsupported_above(

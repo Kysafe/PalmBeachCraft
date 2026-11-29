@@ -40,6 +40,58 @@ impl Inventory {
         self.slots.get(self.hotbar).and_then(Option::as_ref)
     }
 
+    pub fn can_insert(&self, id: &str, count: u16) -> bool {
+        if count == 0 {
+            return true;
+        }
+        let max_stack_size: u16 = if is_single_stack_item(id) { 1 } else { 64 };
+        let stacked_capacity: u32 = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|stack| stack.id == id)
+            .map(|stack| max_stack_size.saturating_sub(stack.count) as u32)
+            .sum();
+        let empty_capacity = self.slots.iter().filter(|slot| slot.is_none()).count() as u32
+            * max_stack_size as u32;
+        stacked_capacity + empty_capacity >= count as u32
+    }
+
+    /// Whether one item can be converted in-place, or split into a free slot when the
+    /// selected stack contains multiple legacy items.
+    pub fn can_transform_one_selected(&self, expected_id: &str, replacement_id: &str) -> bool {
+        let Some(stack) = self.selected_item() else {
+            return false;
+        };
+        let selected_id = stack.id.rsplit(':').next().unwrap_or(&stack.id);
+        let expected_id = expected_id.rsplit(':').next().unwrap_or(expected_id);
+        stack.count > 0
+            && selected_id == expected_id
+            && (stack.count == 1 || self.can_insert(replacement_id, 1))
+    }
+
+    /// Replace one selected item with another, preserving the rest of a legacy multi-count stack.
+    pub fn transform_one_selected_item(&mut self, expected_id: &str, replacement_id: &str) -> bool {
+        if !self.can_transform_one_selected(expected_id, replacement_id) {
+            return false;
+        }
+        if self.selected_item().is_some_and(|stack| stack.count == 1) {
+            if let Some(stack) = self
+                .slots
+                .get_mut(self.hotbar)
+                .and_then(Option::as_mut)
+            {
+                stack.id = replacement_id.to_string();
+                return true;
+            }
+            return false;
+        }
+        if self.insert(replacement_id, 1) != 0 {
+            return false;
+        }
+        self.take_one_selected().is_some()
+    }
+
     pub fn take_one_selected(&mut self) -> Option<String> {
         let slot = self.slots.get_mut(self.hotbar)?;
         let stack = slot.as_mut()?;
@@ -54,9 +106,10 @@ impl Inventory {
 
     pub fn insert(&mut self, id: &str, count: u16) -> u16 {
         let mut remain = count;
+        let max_stack_size: u16 = if is_single_stack_item(id) { 1 } else { 64 };
         for slot in self.slots.iter_mut().flatten() {
-            if slot.id == id && slot.count < 64 {
-                let n = (64 - slot.count).min(remain);
+            if slot.id == id && slot.count < max_stack_size {
+                let n = (max_stack_size - slot.count).min(remain);
                 slot.count += n;
                 remain -= n;
                 if remain == 0 {
@@ -66,7 +119,7 @@ impl Inventory {
         }
         for slot in &mut self.slots {
             if slot.is_none() {
-                let n = remain.min(64);
+                let n = remain.min(max_stack_size);
                 *slot = Some(ItemStack {
                     id: id.into(),
                     count: n,
@@ -526,6 +579,9 @@ pub fn is_single_stack_item(id: &str) -> bool {
                 | "elytra"
                 | "spyglass"
                 | "brush"
+                | "bucket"
+                | "water_bucket"
+                | "lava_bucket"
         )
 }
 
@@ -2344,6 +2400,52 @@ mod tests {
         assert_eq!(display_name("copper_hoe"), "Copper Hoe");
         assert!(is_single_stack_item("copper_hoe"));
         assert!(is_single_stack_item("netherite_chestplate"));
+        assert!(is_single_stack_item("bucket"));
+        assert!(is_single_stack_item("water_bucket"));
+        assert!(is_single_stack_item("lava_bucket"));
+        assert!(is_single_stack_item("minecraft:water_bucket"));
         assert!(!is_single_stack_item("apple"));
+    }
+
+    #[test]
+    fn bucket_conversion_preserves_selected_items_and_respects_inventory_space() {
+        let mut one_bucket = Inventory {
+            slots: vec![Some(ItemStack {
+                id: "bucket".into(),
+                count: 1,
+            })],
+            hotbar: 0,
+        };
+        assert!(one_bucket.can_transform_one_selected("bucket", "water_bucket"));
+        assert!(one_bucket.transform_one_selected_item("bucket", "water_bucket"));
+        assert_eq!(one_bucket.selected_item().unwrap().id, "water_bucket");
+        assert_eq!(one_bucket.selected_item().unwrap().count, 1);
+        assert_eq!(one_bucket.insert("water_bucket", 1), 1);
+
+        let mut legacy_stack = Inventory {
+            slots: vec![
+                Some(ItemStack {
+                    id: "bucket".into(),
+                    count: 2,
+                }),
+                None,
+            ],
+            hotbar: 0,
+        };
+        assert!(legacy_stack.can_transform_one_selected("minecraft:bucket", "lava_bucket"));
+        assert!(legacy_stack.transform_one_selected_item("bucket", "lava_bucket"));
+        assert_eq!(legacy_stack.slots[0].as_ref().unwrap().count, 1);
+        assert_eq!(legacy_stack.slots[1].as_ref().unwrap().id, "lava_bucket");
+
+        let mut full = Inventory {
+            slots: vec![Some(ItemStack {
+                id: "bucket".into(),
+                count: 2,
+            })],
+            hotbar: 0,
+        };
+        assert!(!full.can_transform_one_selected("bucket", "water_bucket"));
+        assert!(!full.transform_one_selected_item("bucket", "water_bucket"));
+        assert_eq!(full.selected_item().unwrap().count, 2);
     }
 }
