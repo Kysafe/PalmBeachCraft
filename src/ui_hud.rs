@@ -2013,7 +2013,7 @@ pub fn setup_ui(
                         Text::new(
                             "PALMBEACH ENGINE CAPABILITIES\n\
                              - Raytracing & Pathtracing (Solari Hardware Ray-Query + ReSTIR GI)\n\
-                             - PalmBeachFSR Spatial Super Resolution (EASU + RCAS)\n\
+                             - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Vulkan SDK + EASU/RCAS)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
                              - 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
@@ -3258,6 +3258,16 @@ pub fn refresh_hud(
                     } else {
                         "Off"
                     };
+                    let fsr_mode_cur = settings.0.fsr_mode_enum();
+                    let fsr_dbg = if fsr_mode_cur == crate::settings::FsrMode::Off {
+                        String::from("Off")
+                    } else {
+                        format!(
+                            "{} [{}]",
+                            fsr_mode_cur.as_str(),
+                            crate::render_engine::fsr::active_backend_label()
+                        )
+                    };
 
                     let dbg = format!(
                         "PalmBeachCraft F3 Debug | {} | Seed: 0x{:08X}\n\
@@ -3279,7 +3289,7 @@ pub fn refresh_hud(
                         avg_fps,
                         frame_ms_str,
                         settings.0.frame_limit_label(),
-                        settings.0.fsr_mode_enum().as_str(),
+                        fsr_dbg,
                         shader_lbl,
                         cpu_name,
                         cores_str,
@@ -3389,10 +3399,11 @@ pub fn refresh_hud(
             DynamicText::LoadingPhase => {}
             DynamicText::UpscalingFooter => {
                 let mode = settings.0.fsr_mode_enum();
+                let backend = crate::render_engine::fsr::active_backend_label();
                 let next = if mode == crate::settings::FsrMode::Off {
-                    "Upscaling: PalmBeachFSR".into()
+                    format!("Upscaling: {backend} (Off)")
                 } else {
-                    format!("Upscaling: PalmBeachFSR ({})", mode.short_label())
+                    format!("Upscaling: {backend} ({})", mode.short_label())
                 };
                 set_text_if_changed(&mut text, &next);
             }
@@ -3497,13 +3508,13 @@ pub fn refresh_hud(
                     "Multiplayer networking is not enabled yet in this build of PalmBeachCraft.\n\n\
                      Built on the PalmBeach Engine:\n\
                      - Raytracing & Pathtracing (Solari ReSTIR GI)\n\
-                     - PalmBeachFSR Spatial Super Resolution (EASU + RCAS)\n\
+                     - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
                      - 12-Biome Procedural Voxel World & Async Streaming\n\n\
                      Enter Singleplayer to create, load, or manage your local worlds!",
                     "Tryb wieloosobowy nie jest jeszcze aktywny w tej wersji PalmBeachCraft.\n\n\
                      Oparte na silniku PalmBeach Engine:\n\
                      - Raytracing i Pathtracing (Solari ReSTIR GI)\n\
-                     - PalmBeachFSR Super Resolution (EASU + RCAS)\n\
+                     - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
                      - 12 biomow proceduralnych i wielowatkowy streaming chunkow\n\n\
                      Wejdz do trybu jednoosobowego, aby wygenerowac lub wczytac swiat!",
                 );
@@ -4615,7 +4626,7 @@ pub fn update_loading_screen(
     let next = if progress < 0.35 {
         "PalmBeach Engine: Initializing PBR voxel atlas & normal/ORM maps..."
     } else if progress < 0.70 {
-        "PalmBeach Engine: Calibrating PalmBeachFSR spatial super-resolution pass..."
+        "PalmBeach Engine: Calibrating AMD FidelityFX FSR 4.1.2 / 3.1.6 upscaler..."
     } else {
         "PalmBeach Engine: Preparing 12-biome generator & nighttime menu scene..."
     };

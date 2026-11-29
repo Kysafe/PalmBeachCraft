@@ -28,7 +28,7 @@ use bevy::post_process::{
 };
 use bevy::prelude::*;
 use bevy::render::{
-    settings::{Backends, RenderCreation, WgpuSettings},
+    settings::{Backends, PowerPreference},
     RenderPlugin,
 };
 use bevy::window::{
@@ -505,13 +505,14 @@ fn main() {
         })
         .insert_resource(audio::MusicPlayerState::default())
         .insert_resource(audio::AmbientSoundState::default())
+        .add_plugins(render_engine::ffx_vk::FfxVulkanInitPlugin)
         .add_plugins(
             DefaultPlugins
                 .set(RenderPlugin {
-                    render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
-                        backends: Some(chosen_backends),
-                        ..default()
-                    })),
+                    render_creation: render_engine::ffx_vk::build_render_creation(
+                        chosen_backends,
+                        PowerPreference::HighPerformance,
+                    ),
                     ..default()
                 })
                 .set(WindowPlugin {
