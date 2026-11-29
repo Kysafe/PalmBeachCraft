@@ -22,6 +22,16 @@ pub struct ChunkWaterMesh {
     pub cz: i32,
 }
 
+/// Optional raytracing-compatible (`POSITION/NORMAL/UV_0/TANGENT`) mesh handle
+/// attached to forward-rendered chunks when hybrid RT shadows or RT reflections are active.
+#[derive(Component, Clone)]
+pub struct ChunkRtSourceMesh(pub Handle<Mesh>);
+
+pub struct PreparedChunkMesh {
+    pub primary: Mesh,
+    pub rt_proxy: Option<Mesh>,
+}
+
 pub struct BuiltMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -37,8 +47,36 @@ pub struct ChunkMeshes {
 }
 
 impl BuiltMesh {
-    pub fn to_opaque_mesh(self) -> Mesh {
-        if crate::render_engine::rt_active() { self.to_solari_mesh() } else { self.to_bevy_mesh() }
+    pub fn prepare_opaque(self) -> PreparedChunkMesh {
+        if crate::render_engine::rt_active() {
+            PreparedChunkMesh {
+                primary: self.to_solari_mesh(),
+                rt_proxy: None,
+            }
+        } else if crate::render_engine::rt_bvh_active() {
+            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh());
+            PreparedChunkMesh {
+                primary: self.to_bevy_mesh(),
+                rt_proxy,
+            }
+        } else {
+            PreparedChunkMesh {
+                primary: self.to_bevy_mesh(),
+                rt_proxy: None,
+            }
+        }
+    }
+
+    pub fn prepare_water(self) -> PreparedChunkMesh {
+        let rt_proxy = if crate::render_engine::rt_bvh_active() && !self.is_empty() {
+            Some(self.to_solari_mesh())
+        } else {
+            None
+        };
+        PreparedChunkMesh {
+            primary: self.to_bevy_mesh(),
+            rt_proxy,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -48,7 +86,7 @@ impl BuiltMesh {
     /// Solari samples UVs directly at ray hits. Expand each greedy rectangle at
     /// block boundaries, baking the world-projected atlas mapping into UV_0.
     /// No COLOR / UV_1 attributes: Solari requires exactly POSITION/NORMAL/UV/TANGENT.
-    fn to_solari_mesh(self) -> Mesh {
+    pub fn to_solari_mesh(&self) -> Mesh {
         let mut positions = Vec::<[f32; 3]>::new();
         let mut normals = Vec::<[f32; 3]>::new();
         let mut uvs = Vec::<[f32; 2]>::new();
@@ -139,7 +177,7 @@ impl BuiltMesh {
         } else {
             mesh.generate_tangents().expect("voxel quads must have non-degenerate atlas UVs");
         }
-        mesh.enable_raytracing = true;
+        mesh.enable_raytracing = !self.is_empty();
         mesh
     }
 

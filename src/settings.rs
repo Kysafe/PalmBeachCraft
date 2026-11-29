@@ -237,13 +237,17 @@ impl GraphicsApi {
 pub enum RenderEngineMode {
     #[default]
     Raster,
+    RtShadows,
     Raytracing,
+    Pathtracing,
 }
 
 impl RenderEngineMode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "rt" | "raytracing" | "pathtracing" | "solari" => Self::Raytracing,
+            "rtshadows" | "rt_shadows" | "shadows_rt" | "shadowsrt" => Self::RtShadows,
+            "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
+            "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
             _ => Self::Raster,
         }
     }
@@ -251,22 +255,47 @@ impl RenderEngineMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Raster => "Raster",
+            Self::RtShadows => "RtShadows",
             Self::Raytracing => "Raytracing",
+            Self::Pathtracing => "Pathtracing",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label_localized(self, lang: UiLanguage) -> &'static str {
         match self {
             Self::Raster => "Raster (Forward+)",
-            Self::Raytracing => "Ray/PathTracing (Solari)",
+            Self::RtShadows => match lang {
+                UiLanguage::En => "RT Shadows (Shader)",
+                UiLanguage::Pl => "Cienie RT (Shader)",
+            },
+            Self::Raytracing => "Raytracing (Solari RT)",
+            Self::Pathtracing => "Pathtracing (Solari PT)",
         }
     }
 
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Raster => Self::Raytracing,
-            Self::Raytracing => Self::Raster,
-        }
+    pub fn uses_raytracing(self) -> bool {
+        !matches!(self, Self::Raster)
+    }
+
+    pub fn uses_solari_gi(self) -> bool {
+        matches!(self, Self::Raytracing | Self::Pathtracing)
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        const ALL: [RenderEngineMode; 4] = [
+            RenderEngineMode::Raster,
+            RenderEngineMode::RtShadows,
+            RenderEngineMode::Raytracing,
+            RenderEngineMode::Pathtracing,
+        ];
+        let idx = ALL.iter().position(|&m| m == self).unwrap_or(0);
+        let len = ALL.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        ALL[next]
     }
 }
 
@@ -346,8 +375,10 @@ pub struct GameSettings {
     pub motion_blur: String,
     /// Graphics backend preference ("Vulkan", "DX12", "OpenGL", "Auto"); applied on restart.
     pub graphics_api: String,
-    /// Render engine ("Raster" or "Raytracing"); Solari RT/PT requires restart & `solari` feature.
+    /// Render engine ("Raster", "RtShadows", "Raytracing", or "Pathtracing").
     pub render_engine: String,
+    /// Experimental hardware ray-traced water & glossy surface reflections.
+    pub rt_reflections: bool,
     /// UI language ("en" or "pl").
     pub language: String,
 }
@@ -387,6 +418,7 @@ impl Default for GameSettings {
             motion_blur: "Off".into(),
             graphics_api: GraphicsApi::available()[0].as_str().into(),
             render_engine: "Raster".into(),
+            rt_reflections: false,
             language: "en".into(),
         }
     }
@@ -439,6 +471,23 @@ impl GameSettings {
         settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
         settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
         settings.render_engine = RenderEngineMode::parse(&settings.render_engine).as_str().into();
+        if let Ok(v) = std::env::var("VOXEL_RT") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" | "rt" => {
+                    settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
+                    settings.apply_recommended_fsr_for_rt();
+                }
+                "pt" | "pathtracing" => {
+                    settings.render_engine = RenderEngineMode::Pathtracing.as_str().into();
+                    settings.apply_recommended_fsr_for_rt();
+                }
+                "shadows" | "rtshadows" => {
+                    settings.render_engine = RenderEngineMode::RtShadows.as_str().into();
+                    settings.apply_recommended_fsr_for_rt();
+                }
+                _ => {}
+            }
+        }
         settings.language = UiLanguage::parse(&settings.language).as_str().into();
         settings
     }
@@ -544,8 +593,39 @@ impl GameSettings {
         RenderEngineMode::parse(&self.render_engine)
     }
 
-    pub fn toggle_render_engine(&mut self) {
-        self.render_engine = self.render_engine_mode().toggle().as_str().into();
+    pub fn step_render_engine(&mut self, forward: bool) {
+        let was_rt = self.any_rt_requested();
+        let next = self.render_engine_mode().step(forward);
+        self.render_engine = next.as_str().into();
+        if !was_rt && self.any_rt_requested() {
+            self.apply_recommended_fsr_for_rt();
+        } else if next == RenderEngineMode::Pathtracing
+            && self.fsr_mode_enum() == FsrMode::Off
+        {
+            self.apply_recommended_fsr_for_rt();
+        }
+    }
+
+    pub fn toggle_rt_reflections(&mut self) {
+        let was_rt = self.any_rt_requested();
+        self.rt_reflections = !self.rt_reflections;
+        if !was_rt && self.any_rt_requested() {
+            self.apply_recommended_fsr_for_rt();
+        }
+    }
+
+    pub fn any_rt_requested(&self) -> bool {
+        self.render_engine_mode().uses_raytracing() || self.rt_reflections
+    }
+
+    /// Automatically enables a recommended PalmBeachFSR preset when turning on RT/PT if FSR is Off.
+    pub fn apply_recommended_fsr_for_rt(&mut self) {
+        if self.any_rt_requested() && self.fsr_mode_enum() == FsrMode::Off {
+            self.fsr_mode = match self.render_engine_mode() {
+                RenderEngineMode::Pathtracing => FsrMode::Balanced.as_str().into(),
+                _ => FsrMode::Quality.as_str().into(),
+            };
+        }
     }
 
     pub fn ui_language(&self) -> UiLanguage {
@@ -682,8 +762,24 @@ mod tests {
         assert_eq!(s.motion_blur_mode(), MotionBlurMode::Off);
         s.step_motion_blur(true);
         assert_eq!(s.motion_blur_mode(), MotionBlurMode::Low);
-        s.toggle_render_engine();
+        assert_eq!(s.fsr_mode_enum(), FsrMode::Off);
+        s.step_render_engine(true);
+        assert_eq!(s.render_engine_mode(), RenderEngineMode::RtShadows);
+        // Auto-enables FSR Quality when entering RT from Raster with FSR Off!
+        assert_eq!(s.fsr_mode_enum(), FsrMode::Quality);
+        s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Raytracing);
+        s.step_render_engine(true);
+        assert_eq!(s.render_engine_mode(), RenderEngineMode::Pathtracing);
+        s.step_render_engine(true);
+        assert_eq!(s.render_engine_mode(), RenderEngineMode::Raster);
+
+        let mut s2 = GameSettings::default();
+        assert!(!s2.rt_reflections);
+        s2.toggle_rt_reflections();
+        assert!(s2.rt_reflections);
+        assert_eq!(s2.fsr_mode_enum(), FsrMode::Quality);
+
         s.toggle_language();
         assert_eq!(s.ui_language(), UiLanguage::Pl);
         s.step_graphics_api(true);

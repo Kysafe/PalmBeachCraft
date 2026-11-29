@@ -841,9 +841,16 @@ fn rebuild_chunks_around(
             }
             entity_map.opaque.remove(&(rcx, rcz));
         } else {
-            let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
+            let prep = built.opaque.prepare_opaque();
+            let mesh_handle = meshes.add(prep.primary);
             if let Some(entity) = existing_opaque {
-                commands.entity(entity).insert(Mesh3d(mesh_handle));
+                let mut ec = commands.entity(entity);
+                ec.insert(Mesh3d(mesh_handle));
+                if let Some(rt_mesh) = prep.rt_proxy {
+                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+                } else {
+                    ec.remove::<crate::world::ChunkRtSourceMesh>();
+                }
                 entity_map.opaque.insert((rcx, rcz), entity);
             } else {
                 let mut ec = commands.spawn((
@@ -852,6 +859,9 @@ fn rebuild_chunks_around(
                     Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
                     crate::world::ChunkMesh { cx: rcx, cz: rcz },
                 ));
+                if let Some(rt_mesh) = prep.rt_proxy {
+                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+                }
                 let dx = rcx - player_chunk.0;
                 let dz = rcz - player_chunk.1;
                 if dx * dx + dz * dz > SHADOW_RADIUS_SQ {
@@ -878,21 +888,29 @@ fn rebuild_chunks_around(
             }
             entity_map.water.remove(&(rcx, rcz));
         } else {
-            let water_handle = meshes.add(built.water.to_bevy_mesh());
+            let prep = built.water.prepare_water();
+            let water_handle = meshes.add(prep.primary);
             if let Some(e) = existing_water {
-                commands.entity(e).insert(Mesh3d(water_handle));
+                let mut ec = commands.entity(e);
+                ec.insert(Mesh3d(water_handle));
+                if let Some(rt_mesh) = prep.rt_proxy {
+                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+                } else {
+                    ec.remove::<crate::world::ChunkRtSourceMesh>();
+                }
                 entity_map.water.insert((rcx, rcz), e);
             } else {
-                let id = commands
-                    .spawn((
-                        Mesh3d(water_handle),
-                        MeshMaterial3d(render_assets.water_material.clone()),
-                        Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
-                        crate::world::ChunkWaterMesh { cx: rcx, cz: rcz },
-                        NotShadowCaster,
-                    ))
-                    .id();
-                entity_map.water.insert((rcx, rcz), id);
+                let mut ec = commands.spawn((
+                    Mesh3d(water_handle),
+                    MeshMaterial3d(render_assets.water_material.clone()),
+                    Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
+                    crate::world::ChunkWaterMesh { cx: rcx, cz: rcz },
+                    NotShadowCaster,
+                ));
+                if let Some(rt_mesh) = prep.rt_proxy {
+                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+                }
+                entity_map.water.insert((rcx, rcz), ec.id());
             }
         }
     }

@@ -368,6 +368,7 @@ pub enum OptionId {
     RenderEngine,
     Fsr,
     MotionBlur,
+    RtReflections,
     Resolution,
     DisplayMode,
     FrameLimit,
@@ -1182,9 +1183,10 @@ pub fn setup_ui(
                     let g_rows: &[(OptionId, OptionId)] = &[
                         (OptionId::GraphicsApi, OptionId::RenderEngine),
                         (OptionId::Fsr, OptionId::MotionBlur),
+                        (OptionId::RtReflections, OptionId::Shadows),
                         (OptionId::Resolution, OptionId::DisplayMode),
                         (OptionId::FrameLimit, OptionId::ShaderProfile),
-                        (OptionId::Shadows, OptionId::Bloom),
+                        (OptionId::Bloom, OptionId::AmbientLight),
                     ];
                     for &(left, right) in g_rows {
                         grid.spawn(Node {
@@ -1198,15 +1200,6 @@ pub fn setup_ui(
                             spawn_stone_option_btn(row, right);
                         });
                     }
-                    grid.spawn(Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        spawn_stone_option_btn(row, OptionId::AmbientLight);
-                    });
                 });
 
                 spawn_underlined_header(
@@ -2012,8 +2005,8 @@ pub fn setup_ui(
                     card.spawn((
                         Text::new(
                             "PALMBEACH ENGINE CAPABILITIES\n\
-                             - Raytracing & Pathtracing (Solari Hardware Ray-Query + ReSTIR GI)\n\
-                             - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Vulkan SDK + EASU/RCAS)\n\
+                             - Hardware RT & PT (Solari RT/PT + RT Shadows Shader + Exp. RT Reflections)\n\
+                             - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Auto-Recommended for RT/PT)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
                              - 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
@@ -3269,8 +3262,14 @@ pub fn refresh_hud(
                         )
                     };
 
+                    let eng_dbg = if crate::render_engine::rt_reflections_active() {
+                        format!("{}+RTRefl", crate::render_engine::active_mode().as_str())
+                    } else {
+                        crate::render_engine::active_mode().as_str().to_string()
+                    };
+
                     let dbg = format!(
-                        "PalmBeachCraft F3 Debug | {} | Seed: 0x{:08X}\n\
+                        "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
                          FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
                          CPU: {} ({}c) | Usage: App {} / Sys {}\n\
                          RAM: App {} | Sys: {}\n\
@@ -3284,6 +3283,7 @@ pub fn refresh_hud(
                         } else {
                             "Survival"
                         },
+                        eng_dbg,
                         world.0.seed,
                         diag_fps,
                         avg_fps,
@@ -3400,10 +3400,19 @@ pub fn refresh_hud(
             DynamicText::UpscalingFooter => {
                 let mode = settings.0.fsr_mode_enum();
                 let backend = crate::render_engine::fsr::active_backend_label();
-                let next = if mode == crate::settings::FsrMode::Off {
-                    format!("Upscaling: {backend} (Off)")
+                let eng = crate::render_engine::active_mode().as_str();
+                let refl_tag = if crate::render_engine::rt_reflections_active() {
+                    " + RT Refl"
                 } else {
-                    format!("Upscaling: {backend} ({})", mode.short_label())
+                    ""
+                };
+                let next = if mode == crate::settings::FsrMode::Off {
+                    format!("Engine: {eng}{refl_tag} | Upscaling: {backend} (Off)")
+                } else {
+                    format!(
+                        "Engine: {eng}{refl_tag} | Upscaling: {backend} ({})",
+                        mode.short_label()
+                    )
                 };
                 set_text_if_changed(&mut text, &next);
             }
@@ -3545,13 +3554,33 @@ pub fn refresh_hud(
                 if !menu.options_open {
                     continue;
                 }
-                let backend_changed = opt_view.graphics_api != settings.0.graphics_api
-                    || opt_view.render_engine != settings.0.render_engine;
-                let next = if backend_changed || menu.restart_notice {
+                let api_changed = opt_view.graphics_api != settings.0.graphics_api;
+                let rt_wanted = opt_view.any_rt_requested();
+                let hw_rt_ok = crate::render_engine::rt_hardware_supported();
+                let fsr_off = opt_view.fsr_mode_enum() == crate::settings::FsrMode::Off;
+                let next = if api_changed || menu.restart_notice {
                     tr(
                         opt_lang,
-                        "Note: Graphics API and Render Engine switches take effect after restarting the game.",
-                        "Uwaga: zmiana Graphics API lub Silnika renderowania zadziala po restarcie gry.",
+                        "Note: Graphics API changes take effect after restarting the game.",
+                        "Uwaga: zmiana Graphics API zadziala po restarcie gry.",
+                    )
+                } else if rt_wanted && !hw_rt_ok {
+                    tr(
+                        opt_lang,
+                        "Note: Hardware RT requires Vulkan or DX12 on a ray-query capable GPU (restart if changing API).",
+                        "Uwaga: Sprzetowe RT wymaga Vulkan lub DX12 na karcie z obsluga ray-query (zrestartuj po zmianie API).",
+                    )
+                } else if rt_wanted && fsr_off {
+                    tr(
+                        opt_lang,
+                        "Recommended: Turn ON PalmBeachFSR (Quality/Balanced) for smooth Raytracing / Pathtracing FPS!",
+                        "Zalecane: Wlacz PalmBeachFSR (Quality/Balanced) dla plynnego dzialania Raytracingu / Pathtracingu!",
+                    )
+                } else if rt_wanted {
+                    tr(
+                        opt_lang,
+                        "RT/PT Ready: PalmBeachFSR active (recommended for RT). Click Apply Changes to switch live!",
+                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT). Kliknij Zastosuj Zmiany, aby przelaczyc na zywo!",
                     )
                 } else {
                     tr(
@@ -3719,12 +3748,28 @@ fn format_option_label(
         OptionId::RenderEngine => {
             format!(
                 "{}: {}",
-                tr(lang, "Render Engine", "Silnik"),
-                s.render_engine_mode().label()
+                tr(lang, "Engine", "Silnik"),
+                s.render_engine_mode().label_localized(lang)
             )
         }
         OptionId::Fsr => {
-            format!("PalmBeachFSR: {}", s.fsr_mode_enum().short_label())
+            let fsr = s.fsr_mode_enum();
+            if s.any_rt_requested() {
+                if fsr == crate::settings::FsrMode::Off {
+                    format!(
+                        "PalmBeachFSR: Off [{}]",
+                        tr(lang, "Rec: ON", "Zalecane")
+                    )
+                } else {
+                    format!(
+                        "PalmBeachFSR: {} [{}]",
+                        fsr.short_label(),
+                        tr(lang, "RT Rec", "RT")
+                    )
+                }
+            } else {
+                format!("PalmBeachFSR: {}", fsr.short_label())
+            }
         }
         OptionId::MotionBlur => {
             let suffix = if crate::render_engine::fsr_active_for(s) {
@@ -3737,6 +3782,13 @@ fn format_option_label(
                 tr(lang, "Motion Blur", "Rozmycie"),
                 s.motion_blur_mode().as_str(),
                 suffix
+            )
+        }
+        OptionId::RtReflections => {
+            let st = if s.rt_reflections { "ON" } else { "OFF" };
+            format!(
+                "{}: {st}",
+                tr(lang, "RT Reflections (Exp)", "Odbicia RT (Eksp.)")
             )
         }
         OptionId::Resolution => {
@@ -3761,7 +3813,13 @@ fn format_option_label(
             )
         }
         OptionId::Shadows => {
-            let st = if s.shadows_enabled { "ON" } else { "OFF" };
+            let st = if !s.shadows_enabled {
+                "OFF"
+            } else if s.render_engine_mode() == crate::settings::RenderEngineMode::RtShadows {
+                "ON (RT)"
+            } else {
+                "ON"
+            };
             format!("{}: {st}", tr(lang, "Shadows", "Cienie"))
         }
         OptionId::Bloom => {
@@ -4121,11 +4179,13 @@ pub fn options_actions(
                         menu.restart_notice = true;
                     }
                     OptionId::RenderEngine => {
-                        draft.toggle_render_engine();
-                        menu.restart_notice = true;
+                        draft.step_render_engine(forward);
                     }
                     OptionId::Fsr => draft.step_fsr_mode(forward),
                     OptionId::MotionBlur => draft.step_motion_blur(forward),
+                    OptionId::RtReflections => {
+                        draft.toggle_rt_reflections();
+                    }
                     OptionId::Resolution => draft.step_resolution(forward),
                     OptionId::DisplayMode => draft.fullscreen = !draft.fullscreen,
                     OptionId::FrameLimit => draft.step_frame_limit(forward),
@@ -4225,13 +4285,13 @@ pub fn options_actions(
             OptionAction::Apply => {
                 if let Some(draft) = menu.draft_settings.take() {
                     let pack_changed = draft.selected_pack != settings.0.selected_pack;
-                    let backend_changed = draft.graphics_api != settings.0.graphics_api
-                        || draft.render_engine != settings.0.render_engine;
-                    if backend_changed {
+                    let api_changed = draft.graphics_api != settings.0.graphics_api;
+                    if api_changed {
                         menu.restart_notice = true;
                     }
 
                     settings.0 = draft;
+                    crate::render_engine::sync_atomics_from_settings(&settings.0);
                     save_settings(&settings.0);
                     shader_state.enabled = settings.0.shaders_enabled;
                     shader_state.profile =
