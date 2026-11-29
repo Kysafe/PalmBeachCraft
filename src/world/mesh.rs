@@ -8,7 +8,7 @@ use crate::resource_pack::ATLAS_COLS;
 
 use super::chunk::{Block, ChunkData, D, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, H, W};
 use super::visuals::generated_block_index;
-use super::BlockTextureLayout;
+use super::{BlockTextureLayout, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT};
 
 #[derive(Component)]
 pub struct ChunkMesh {
@@ -174,7 +174,7 @@ struct MaskCell {
     slot: u16,
     is_translucent: bool,
     is_leaves: bool,
-    lowered_water: bool,
+    fluid_height_eighths: u8,
     ao: [u8; 4],
     sky_corners: [u8; 4],
     block_corners: [u8; 4],
@@ -1041,17 +1041,32 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let is_leaves = block.is_leaves();
                     let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
                     let neighbour_occludes = neighbour.is_some_and(occludes_full_cube_face);
+                    let same_fluid_neighbor = block.is_fluid()
+                        && neighbour.is_some_and(|other| other.fluid_kind() == block.fluid_kind());
                     let should_cull = if is_trans || !block.is_opaque() {
-                        neighbour_occludes || neighbour.is_some_and(|other| other == block)
+                        neighbour_occludes
+                            || neighbour.is_some_and(|other| other == block)
+                            || same_fluid_neighbor
                     } else {
                         neighbour_occludes
                     };
                     if should_cull {
                         continue;
                     }
-                    let lowered_water = block == Block::WATER
-                        && face != 3
-                        && source.block_at(chunk, x, y + 1, z) == Some(Block::AIR);
+                    let fluid_height_eighths = if let Some(level) = block.fluid_level() {
+                        let above_is_same_fluid = source
+                            .block_at(chunk, x, y + 1, z)
+                            .is_some_and(|above| above.fluid_kind() == block.fluid_kind());
+                        if block.is_falling_fluid() || above_is_same_fluid {
+                            8
+                        } else if level == 0 {
+                            7
+                        } else {
+                            8u8.saturating_sub(level).max(1)
+                        }
+                    } else {
+                        8
+                    };
 
                     let ao = if is_trans {
                         [3u8; 4]
@@ -1065,7 +1080,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
-                        lowered_water,
+                        fluid_height_eighths,
                         ao,
                         sky_corners,
                         block_corners,
@@ -1091,7 +1106,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     }
 
                     let mut h = 1;
-                    let can_merge_v = !(cell.lowered_water
+                    let can_merge_v = !(cell.fluid_height_eighths < 8
                         && (face == 0 || face == 1 || face == 4 || face == 5));
                     if can_merge_v {
                         'outer: while v0 + h < v_len {
@@ -1116,8 +1131,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             v0 as f32,
                             u0 as f32,
                             (s + 1) as f32,
-                            if cell.lowered_water {
-                                v0 as f32 + 0.88
+                            if cell.fluid_height_eighths < 8 {
+                                v0 as f32 + cell.fluid_height_eighths as f32 / 8.0
                             } else {
                                 (v0 + h) as f32
                             },
@@ -1128,8 +1143,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             s as f32,
                             v0 as f32,
                             (u0 + w) as f32,
-                            if cell.lowered_water {
-                                s as f32 + 0.88
+                            if face == 2 && cell.fluid_height_eighths < 8 {
+                                s as f32 + cell.fluid_height_eighths as f32 / 8.0
                             } else {
                                 (s + 1) as f32
                             },
@@ -1140,8 +1155,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             v0 as f32,
                             s as f32,
                             (u0 + w) as f32,
-                            if cell.lowered_water {
-                                v0 as f32 + 0.88
+                            if cell.fluid_height_eighths < 8 {
+                                v0 as f32 + cell.fluid_height_eighths as f32 / 8.0
                             } else {
                                 (v0 + h) as f32
                             },
@@ -1548,10 +1563,16 @@ fn generated_item_id(block: Block) -> Option<&'static str> {
 }
 
 fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) -> usize {
+    if block.is_water() {
+        return 6;
+    }
+    if block.is_lava() {
+        return LAVA_TEXTURE_SLOT;
+    }
     if let Some(index) = generated_block_index(block.0) {
         return texture_layout
             .generated_face_slot(index, face)
-            .unwrap_or(59 + index);
+            .unwrap_or(LEGACY_TEXTURE_COUNT + index);
     }
 
     match block {
@@ -1563,7 +1584,6 @@ fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) 
         Block::LOG if face == 2 || face == 3 => 7,
         Block::LOG => 4,
         Block::LEAVES => 5,
-        Block::WATER => 6,
         Block::SAND => 8,
         Block::SANDSTONE => 9,
         Block::SNOW => 10,
@@ -2050,10 +2070,49 @@ mod rt_tests {
         let layout = BlockTextureLayout::default();
         let first_slot = texture_slot(first, 0, &layout);
         let last_slot = texture_slot(last, 0, &layout);
-        assert_eq!(first_slot, 59);
-        assert_eq!(last_slot, 59 + GENERATED_BLOCKS.len() - 1);
+        assert_eq!(first_slot, LEGACY_TEXTURE_COUNT);
+        assert_eq!(last_slot, LEGACY_TEXTURE_COUNT + GENERATED_BLOCKS.len() - 1);
         assert!(last_slot < (ATLAS_COLS * ATLAS_COLS) as usize);
         assert_ne!(first_slot, last_slot);
+    }
+
+    #[test]
+    fn lava_mesh_is_visible_without_becoming_collidable_or_translucent() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(1, 1, 1, Block::LAVA);
+        let world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
+        let layout = BlockTextureLayout::default();
+        let mesh = build_chunk_mesh(&chunk, &world, 64, &layout);
+        assert_eq!(mesh.opaque.indices.len(), 36);
+        assert!(mesh.water.indices.is_empty());
+        assert_eq!(texture_slot(Block::LAVA, 0, &layout), LAVA_TEXTURE_SLOT);
+        assert_eq!(
+            texture_slot(Block::flowing_lava(2, false), 0, &layout),
+            LAVA_TEXTURE_SLOT
+        );
+        assert!(!Block::LAVA.solid());
+        assert!(!Block::LAVA.is_translucent());
+    }
+
+    #[test]
+    fn flowing_water_uses_the_blended_mesh_and_renders_its_flow_level() {
+        let mut chunk = ChunkData::new(0, 0);
+        let flowing = Block::flowing_water(4, false);
+        chunk.set(1, 1, 1, flowing);
+        let world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
+        let layout = BlockTextureLayout::default();
+        let mesh = build_chunk_mesh(&chunk, &world, 64, &layout);
+
+        assert!(mesh.opaque.indices.is_empty());
+        assert_eq!(mesh.water.indices.len(), 36);
+        assert_eq!(texture_slot(flowing, 0, &layout), 6);
+        let max_y = mesh
+            .water
+            .positions
+            .iter()
+            .map(|position| position[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((max_y - 1.5).abs() < 0.001);
     }
 
     #[test]

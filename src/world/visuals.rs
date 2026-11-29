@@ -1,7 +1,10 @@
 use super::chunk::{GENERATED_BLOCKS, GENERATED_BLOCK_START_ID};
 
-/// Number of fixed atlas slots used by the original block IDs and decorations.
-pub const LEGACY_TEXTURE_COUNT: usize = 59;
+/// Fixed atlas slot for the appended lava block's still texture.
+pub const LAVA_TEXTURE_SLOT: usize = 59;
+
+/// Number of fixed atlas slots used by original blocks, decorations, and lava.
+pub const LEGACY_TEXTURE_COUNT: usize = LAVA_TEXTURE_SLOT + 1;
 
 /// Model-derived vanilla texture paths for the canonical default block state.
 /// `faces` uses east, west, up, down, south, north order. Double-height plants

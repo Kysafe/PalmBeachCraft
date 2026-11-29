@@ -476,6 +476,7 @@ fn main() {
             0xC0FFEE,
             mod_registry.blocks.clone(),
         )))
+        .insert_resource(world::FluidSimulationClock::default())
         .insert_resource(GameSession::default())
         .insert_resource(MenuState::default())
         .insert_resource(MenuMicroscene::default())
@@ -585,6 +586,9 @@ fn main() {
                     .after(ui_hud::pause_menu_actions)
                     .after(ui_hud::options_actions)
                     .after(ui_hud::inventory_interactions),
+                simulate_fluids
+                    .after(player::block_interaction)
+                    .before(stream_chunks),
                 update_day_night,
                 sky::update_sky_dome,
                 update_shader_uniforms,
@@ -913,6 +917,7 @@ fn setup(
 fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
     world.loaded.clear();
     world.dirty_chunks.clear();
+    world.clear_fluid_updates();
     world.seed = 0xC0FFEE;
 
     for cz in -1..=3 {
@@ -1262,6 +1267,7 @@ pub fn enter_world(
     }
     world.0.loaded.clear();
     world.0.dirty_chunks.clear();
+    world.0.clear_fluid_updates();
     streamer.reset();
     entity_map.clear();
     entity_map.last_world_id = Some(meta.id.clone());
@@ -1279,6 +1285,7 @@ pub fn enter_world(
         for cx in (init_cx - 1)..=(init_cx + 1) {
             let data = save_load::generate_or_load_chunk(Some(&meta.id), &world.0, cx, cz);
             world.0.loaded.insert((cx, cz), data);
+            world.0.activate_fluid_updates_in_chunk(cx, cz);
         }
     }
     lighting::propagate_world(&mut world.0.loaded);
@@ -1765,6 +1772,59 @@ fn pace_frame_rate(
     });
 }
 
+fn simulate_fluids(
+    time: Res<Time>,
+    mut world: ResMut<WorldState>,
+    mut clock: ResMut<crate::world::FluidSimulationClock>,
+    mut entity_map: ResMut<ChunkEntityMap>,
+    session: Res<GameSession>,
+    menu: Res<MenuState>,
+) {
+    if session.screen != AppScreen::Playing || menu.open || menu.options_open {
+        return;
+    }
+    let Some(advance_lava) = clock.advance(time.delta_secs()) else {
+        return;
+    };
+    let result = crate::world::simulate_fluid_updates(&mut world.0, 64, advance_lava);
+    if !result.needs_light_recompute {
+        return;
+    }
+
+    let mut changed_chunks = HashSet::new();
+    let mut rebuild_chunks = HashSet::new();
+    for &(x, _y, z) in &result.changed_positions {
+        let cx = x.div_euclid(crate::world::W as i32);
+        let cz = z.div_euclid(crate::world::D as i32);
+        let local_x = x.rem_euclid(crate::world::W as i32);
+        let local_z = z.rem_euclid(crate::world::D as i32);
+        changed_chunks.insert((cx, cz));
+        rebuild_chunks.insert((cx, cz));
+        if local_x == 0 {
+            rebuild_chunks.insert((cx - 1, cz));
+        } else if local_x == crate::world::W as i32 - 1 {
+            rebuild_chunks.insert((cx + 1, cz));
+        }
+        if local_z == 0 {
+            rebuild_chunks.insert((cx, cz - 1));
+        } else if local_z == crate::world::D as i32 - 1 {
+            rebuild_chunks.insert((cx, cz + 1));
+        }
+    }
+
+    for (cx, cz) in changed_chunks {
+        rebuild_chunks.extend(lighting::propagate_local(&mut world.0.loaded, cx, cz));
+    }
+    for key in rebuild_chunks {
+        if !world.0.loaded.contains_key(&key) {
+            continue;
+        }
+        let revision = entity_map.edit_revisions.entry(key).or_insert(0);
+        *revision = revision.wrapping_add(1);
+        entity_map.queue_rebuild(key);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_chunks(
     mut commands: Commands,
@@ -1880,6 +1940,7 @@ fn stream_chunks(
                         let _ = save_load::save_chunk_delta(world_id, &world.0, data);
                     }
                 }
+                world.0.deactivate_fluid_updates_in_chunk(key.0, key.1);
                 world.0.loaded.remove(&key);
                 removed_chunks.push(key);
             }
@@ -2006,6 +2067,7 @@ fn stream_chunks(
         } = result;
         let has_water = !built.water.is_empty();
         world.0.loaded.insert(key, data);
+        world.0.activate_fluid_updates_in_chunk(cx, cz);
 
         let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
         for lkey in lit_dirty {
