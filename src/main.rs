@@ -37,7 +37,7 @@ use bevy::window::{
 };
 use bevy::log::{info, warn};
 use player::{Player, PlayerInput};
-use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode, RenderEngineMode};
+use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -50,6 +50,7 @@ use world::{ChunkData, ChunkMesh, ChunkMeshes, ChunkWaterMesh, VoxelWorld};
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct RayTracingConfig {
     pub enabled: bool,
+    pub allow_hardware_rt: bool,
 }
 
 impl Default for RayTracingConfig {
@@ -60,11 +61,19 @@ impl Default for RayTracingConfig {
 
 impl RayTracingConfig {
     pub fn from_settings(settings: &GameSettings) -> Self {
-        let enabled = match std::env::var("VOXEL_RT") {
-            Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
-            Err(_) => settings.render_engine_mode() == RenderEngineMode::Raytracing,
-        };
-        Self { enabled }
+        let allow_hardware_rt = !matches!(settings.graphics_api_enum(), GraphicsApi::OpenGl);
+        let enabled = allow_hardware_rt
+            && match std::env::var("VOXEL_RT") {
+                Ok(v) => matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on" | "rt" | "pt" | "pathtracing" | "shadows" | "rtshadows"
+                ),
+                Err(_) => settings.any_rt_requested(),
+            };
+        Self {
+            enabled,
+            allow_hardware_rt,
+        }
     }
 }
 
@@ -212,6 +221,7 @@ pub struct ChunkEntityMap {
     pub all_loaded_at: Option<(i32, i32, i32)>,
     pub last_world_id: Option<String>,
     pub last_texture_layout_revision: Option<u64>,
+    pub last_rt_mesh_signature: Option<(bool, bool)>,
 }
 
 impl ChunkEntityMap {
@@ -1213,29 +1223,33 @@ fn spawn_loaded_chunk_meshes(
     for (&(cx, cz), data) in &world.loaded {
         let built = world::build_chunk_mesh(data, world, tile_size, texture_layout);
         if !built.opaque.is_empty() {
-            let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
-            let entity = commands
-                .spawn((
-                    Mesh3d(mesh_handle),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                    ChunkMesh { cx, cz },
-                ))
-                .id();
-            entity_map.opaque.insert((cx, cz), entity);
+            let prep = built.opaque.prepare_opaque();
+            let mesh_handle = meshes.add(prep.primary);
+            let mut ec = commands.spawn((
+                Mesh3d(mesh_handle),
+                MeshMaterial3d(material.clone()),
+                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                ChunkMesh { cx, cz },
+            ));
+            if let Some(rt_mesh) = prep.rt_proxy {
+                ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+            }
+            entity_map.opaque.insert((cx, cz), ec.id());
         }
         if !built.water.is_empty() {
-            let water_handle = meshes.add(built.water.to_bevy_mesh());
-            let water_entity = commands
-                .spawn((
-                    Mesh3d(water_handle),
-                    MeshMaterial3d(water_material.clone()),
-                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                    ChunkWaterMesh { cx, cz },
-                    NotShadowCaster,
-                ))
-                .id();
-            entity_map.water.insert((cx, cz), water_entity);
+            let prep = built.water.prepare_water();
+            let water_handle = meshes.add(prep.primary);
+            let mut ec = commands.spawn((
+                Mesh3d(water_handle),
+                MeshMaterial3d(water_material.clone()),
+                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                ChunkWaterMesh { cx, cz },
+                NotShadowCaster,
+            ));
+            if let Some(rt_mesh) = prep.rt_proxy {
+                ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+            }
+            entity_map.water.insert((cx, cz), ec.id());
         }
     }
 }
@@ -1681,7 +1695,10 @@ fn sync_quality_profile(
     }
 
     for (sun_entity, mut light) in &mut suns {
-        light.shadow_maps_enabled = settings.0.shadows_enabled;
+        // In RT Shadows shader mode, sun shadows are traced directly against the hardware BVH,
+        // skipping Bevy's 3-cascade raster shadow pass completely.
+        light.shadow_maps_enabled =
+            settings.0.shadows_enabled && !render_engine::rt_shadows_active();
         let mut ec = commands.entity(sun_entity);
         if !fsr_active && shader_state.enabled && shader_state.profile.use_volumetric_fog() {
             ec.insert(VolumetricLight);
@@ -1853,7 +1870,33 @@ fn stream_chunks(
     chunk_entities: Query<(Entity, &ChunkMesh), Without<ChunkWaterMesh>>,
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
 ) {
+    let rt_mesh_sig = (render_engine::rt_active(), render_engine::rt_bvh_active());
     if session.screen != AppScreen::Playing {
+        if entity_map
+            .last_rt_mesh_signature
+            .is_some_and(|prev| prev != rt_mesh_sig)
+            && !world.0.loaded.is_empty()
+        {
+            for (entity, _) in &chunk_entities {
+                commands.entity(entity).despawn();
+            }
+            for (entity, _) in &water_entities {
+                commands.entity(entity).despawn();
+            }
+            entity_map.opaque.clear();
+            entity_map.water.clear();
+            spawn_loaded_chunk_meshes(
+                &mut commands,
+                &mut meshes,
+                &world.0,
+                &mut entity_map,
+                &render_assets.material,
+                &render_assets.water_material,
+                render_assets.tile_size,
+                render_assets.texture_layout.as_ref(),
+            );
+        }
+        entity_map.last_rt_mesh_signature = Some(rt_mesh_sig);
         return;
     }
     let Ok(player_transform) = player.single() else {
@@ -1902,15 +1945,20 @@ fn stream_chunks(
         && entity_map
             .last_texture_layout_revision
             .is_some_and(|revision| revision != render_assets.texture_layout_revision);
-    if texture_layout_changed {
-        // In-flight workers captured the old slot layout. Invalidate their results
-        // before queuing chunk remeshes, so no stale-UV mesh can spawn after reload.
+    let rt_sig_changed = !world_changed
+        && entity_map
+            .last_rt_mesh_signature
+            .is_some_and(|prev| prev != rt_mesh_sig);
+    if texture_layout_changed || rt_sig_changed {
+        // In-flight workers captured the old slot layout or RT mesh format. Invalidate
+        // their results and queue loaded chunks for clean background remeshing.
         streamer.reset();
         for key in world.0.loaded.keys().copied().collect::<Vec<_>>() {
             entity_map.queue_rebuild(key);
         }
     }
     entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
+    entity_map.last_rt_mesh_signature = Some(rt_mesh_sig);
 
     if entity_map.last_shadow_chunk != Some((player_cx, player_cz)) {
         entity_map.last_shadow_chunk = Some((player_cx, player_cz));
@@ -2098,30 +2146,36 @@ fn stream_chunks(
         }
 
         if !built.opaque.is_empty() {
-            let mesh_handle = meshes.add(built.opaque.to_opaque_mesh());
+            let prep = built.opaque.prepare_opaque();
+            let mesh_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
                 Mesh3d(mesh_handle),
                 MeshMaterial3d(render_assets.material.clone()),
                 Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
                 ChunkMesh { cx, cz },
             ));
+            if let Some(rt_mesh) = prep.rt_proxy {
+                ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+            }
             if dist_sq > shadow_radius_sq {
                 ec.insert(NotShadowCaster);
             }
             entity_map.opaque.insert(key, ec.id());
         }
         if has_water {
-            let water_handle = meshes.add(built.water.to_bevy_mesh());
-            let water_entity = commands
-                .spawn((
-                    Mesh3d(water_handle),
-                    MeshMaterial3d(render_assets.water_material.clone()),
-                    Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
-                    ChunkWaterMesh { cx, cz },
-                    NotShadowCaster,
-                ))
-                .id();
-            entity_map.water.insert(key, water_entity);
+            let prep = built.water.prepare_water();
+            let water_handle = meshes.add(prep.primary);
+            let mut ec = commands.spawn((
+                Mesh3d(water_handle),
+                MeshMaterial3d(render_assets.water_material.clone()),
+                Transform::from_xyz(cx as f32 * 16.0, 0.0, cz as f32 * 16.0),
+                ChunkWaterMesh { cx, cz },
+                NotShadowCaster,
+            ));
+            if let Some(rt_mesh) = prep.rt_proxy {
+                ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+            }
+            entity_map.water.insert(key, ec.id());
         }
 
         let near_border = dist_sq <= 12 * 12;
@@ -2211,13 +2265,20 @@ fn stream_chunks(
                 commands.entity(entity).despawn();
                 entity_map.opaque.remove(&key);
             } else if let Ok(mut ec) = commands.get_entity(entity) {
-                let replacement = meshes.add(rebuilt.opaque.to_opaque_mesh());
+                let prep = rebuilt.opaque.prepare_opaque();
+                let replacement = meshes.add(prep.primary);
                 ec.insert(Mesh3d(replacement));
+                if let Some(rt_mesh) = prep.rt_proxy {
+                    ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+                } else {
+                    ec.remove::<world::ChunkRtSourceMesh>();
+                }
             } else {
                 entity_map.opaque.remove(&key);
             }
         } else if !rebuilt.opaque.is_empty() {
-            let mesh_handle = meshes.add(rebuilt.opaque.to_opaque_mesh());
+            let prep = rebuilt.opaque.prepare_opaque();
+            let mesh_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
                 Mesh3d(mesh_handle),
                 MeshMaterial3d(render_assets.material.clone()),
@@ -2227,6 +2288,9 @@ fn stream_chunks(
                     cz: key.1,
                 },
             ));
+            if let Some(rt_mesh) = prep.rt_proxy {
+                ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+            }
             let dx = key.0 - player_cx;
             let dz = key.1 - player_cz;
             if dx * dx + dz * dz > shadow_radius_sq {
@@ -2240,26 +2304,34 @@ fn stream_chunks(
                 commands.entity(water_entity).despawn();
                 entity_map.water.remove(&key);
             } else if let Ok(mut ec) = commands.get_entity(water_entity) {
-                let water_rep = meshes.add(rebuilt.water.to_bevy_mesh());
+                let prep = rebuilt.water.prepare_water();
+                let water_rep = meshes.add(prep.primary);
                 ec.insert(Mesh3d(water_rep));
+                if let Some(rt_mesh) = prep.rt_proxy {
+                    ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+                } else {
+                    ec.remove::<world::ChunkRtSourceMesh>();
+                }
             } else {
                 entity_map.water.remove(&key);
             }
         } else if !rebuilt.water.is_empty() {
-            let water_handle = meshes.add(rebuilt.water.to_bevy_mesh());
-            let water_entity = commands
-                .spawn((
-                    Mesh3d(water_handle),
-                    MeshMaterial3d(render_assets.water_material.clone()),
-                    Transform::from_xyz(key.0 as f32 * 16.0, 0.0, key.1 as f32 * 16.0),
-                    ChunkWaterMesh {
-                        cx: key.0,
-                        cz: key.1,
-                    },
-                    NotShadowCaster,
-                ))
-                .id();
-            entity_map.water.insert(key, water_entity);
+            let prep = rebuilt.water.prepare_water();
+            let water_handle = meshes.add(prep.primary);
+            let mut ec = commands.spawn((
+                Mesh3d(water_handle),
+                MeshMaterial3d(render_assets.water_material.clone()),
+                Transform::from_xyz(key.0 as f32 * 16.0, 0.0, key.1 as f32 * 16.0),
+                ChunkWaterMesh {
+                    cx: key.0,
+                    cz: key.1,
+                },
+                NotShadowCaster,
+            ));
+            if let Some(rt_mesh) = prep.rt_proxy {
+                ec.insert(world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
+            }
+            entity_map.water.insert(key, ec.id());
         }
     }
 
@@ -2345,10 +2417,7 @@ fn cull_chunks_visibility(
         Or<(With<ChunkMesh>, With<ChunkWaterMesh>)>,
     >,
 ) {
-    if render_engine::rt_active() {
-        return;
-    }
-    if session.screen != AppScreen::Playing {
+    if render_engine::rt_active() || session.screen != AppScreen::Playing {
         for (mut vis, _, _, _) in &mut chunk_query {
             vis.set_if_neq(Visibility::Inherited);
         }

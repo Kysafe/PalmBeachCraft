@@ -428,5 +428,14 @@ fn fragment(
         out.color = vec4<f32>(max(rgb, vec3<f32>(0.0)), out.color.a);
     }
 
+    if shader_cfg.is_water == 0u {
+        // Lossless f16 packing of outdoor sky-gate (4 bits) + PBR ORM smoothness (6 bits)
+        // for the hardware ray-query RT Shadows & Experimental RT Reflections pass.
+        let sky_gate = clamp(smoothstep(0.02, 0.25, sky_light), 0.0, 1.0);
+        let q_sky = floor(sky_gate * 15.0 + 0.5);
+        let q_smooth = clamp(1.0 - pbr_input.material.perceptual_roughness, 0.0, 1.0) * 0.9375;
+        out.color.a = (q_sky + q_smooth) * 0.0625;
+    }
+
     return out;
 }
