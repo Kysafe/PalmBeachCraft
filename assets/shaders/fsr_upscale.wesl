@@ -1,4 +1,4 @@
-// Temporal Super Resolution (FSR 2-style) pass for PalmBeachCraft.
+// PalmBeachFSR — Temporal Super Resolution pass for PalmBeach Engine.
 // Reconstructs native-resolution output + temporal history from a sub-native
 // MainPassResolutionOverride viewport using depth-dilated motion vectors,
 // jitter compensation, 3x3 YCoCg variance clipping, and Catmull-Rom history.

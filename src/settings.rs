@@ -78,6 +78,16 @@ impl FsrMode {
         }
     }
 
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::UltraQuality => "Ultra Quality",
+            Self::Quality => "Quality",
+            Self::Balanced => "Balanced",
+            Self::Performance => "Performance",
+        }
+    }
+
     pub fn scale(self) -> f32 {
         match self {
             Self::Off => 1.0,

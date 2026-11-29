@@ -1,4 +1,4 @@
-//! Temporal Super Resolution (FSR 2-style) upscaling plugin for Bevy 0.20.1.
+//! PalmBeachFSR — Temporal Super Resolution upscaling plugin for PalmBeach Engine (Bevy 0.20.1).
 //!
 //! Renders the 3D scene and prepasses at reduced `MainPassResolutionOverride`
 //! with Halton (2, 3) subpixel jitter and negative texture `MipBias`, then

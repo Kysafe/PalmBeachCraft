@@ -18,8 +18,13 @@ use crate::{
     shader_pack::ShaderPackState,
     world::{ChunkMesh, ChunkWaterMesh},
     AppScreen, ChunkEntityMap, ChunkRenderAssets, ChunkStreamer, DayTime, GameSession,
-    InventoryState, MenuState, RuntimeSettings, WorldState,
+    InventoryState, MainMenuPage, MenuState, RuntimeSettings, WorldState,
 };
+
+#[inline]
+const fn rgb_u8(r: u8, g: u8, b: u8) -> Color {
+    Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
 
 #[derive(Resource, Default)]
 pub struct FpsTracker {
@@ -100,7 +105,52 @@ pub struct ModsListText;
 pub struct GameplayHud;
 
 #[derive(Component)]
+pub struct LoadingModal;
+
+#[derive(Component)]
+pub struct LoadingBarFill;
+
+#[derive(Component)]
+pub struct LoadingPhaseText;
+
+#[derive(Component)]
 pub struct MainMenuModal;
+
+#[derive(Component)]
+pub struct MainMenuTitlePage;
+
+#[derive(Component)]
+pub struct MainMenuSingleplayerPage;
+
+#[derive(Component)]
+pub struct MainMenuNoticePage;
+
+#[derive(Component)]
+pub struct TitleLayoutGroup;
+
+#[derive(Component)]
+pub struct TitleSplashNode;
+
+#[derive(Component)]
+pub struct InWorldOnlyBtn;
+
+#[derive(Component)]
+pub struct StoneButton;
+
+#[derive(Clone, Copy)]
+pub enum StonePartRole {
+    Body,
+    Highlight,
+    Shadow,
+    TextMain,
+    TextShadow,
+}
+
+#[derive(Component)]
+pub struct StonePart {
+    pub owner: Entity,
+    pub role: StonePartRole,
+}
 
 #[derive(Component, Clone, Copy)]
 pub enum MainMenuField {
@@ -112,11 +162,19 @@ pub enum MainMenuField {
     SelectedWorldInfo,
     ShaderStatus,
     DisplayStatus,
+    UpscalingFooter,
+    NoticeTitle,
+    NoticeBody,
     StatusMessage,
 }
 
 #[derive(Component, Clone, Copy)]
 pub enum MainMenuBtn {
+    OpenSingleplayer,
+    OpenMultiplayer,
+    OpenRealms,
+    OpenOptions,
+    BackToTitle,
     EditName,
     EditSeed,
     RandomSeed,
@@ -701,9 +759,9 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                             ..default()
                         })
                         .with_children(|row| {
-                            spawn_small_btn(row, "Resume [Esc]", SettingBtn::Resume);
-                            spawn_small_btn(row, "Save World [F5]", SettingBtn::SaveWorld);
-                            spawn_small_btn(row, "Save & Main Menu", SettingBtn::MainMenu);
+                            spawn_small_btn(row, "Done / Resume [Esc]", SettingBtn::Resume);
+                            spawn_small_inworld_btn(row, "Save World [F5]", SettingBtn::SaveWorld);
+                            spawn_small_inworld_btn(row, "Save & Main Menu", SettingBtn::MainMenu);
                             spawn_small_btn(row, "Quit Desktop", SettingBtn::Quit);
                         });
 
@@ -894,7 +952,7 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                                 );
                                 spawn_setting_row(
                                     col,
-                                    "FSR Upscaling",
+                                    "PalmBeachFSR",
                                     SettingValueText::Fsr,
                                     vec![
                                         ("<", SettingBtn::StepFsr(false)),
@@ -947,10 +1005,496 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                 });
         });
 
-    // 7. Main Menu Modal
+    // 7. Main Menu Modal (Title + Singleplayer + Multiplayer/Realms)
     commands
         .spawn((
             MainMenuModal,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::BLACK),
+        ))
+        .with_children(|root| {
+            // 7a. Title Screen (black background, 3D blocky title, tilted pulsing splash, stone buttons, engine & PalmBeachFSR footers)
+            root.spawn((
+                MainMenuTitlePage,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    display: Display::Flex,
+                    ..default()
+                },
+                BackgroundColor(Color::BLACK),
+            ))
+            .with_children(|page| {
+                // Centered Title + Buttons column scaled responsively on tall/short windows
+                page.spawn((
+                    TitleLayoutGroup,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    UiTransform::IDENTITY,
+                ))
+                .with_children(|stack| {
+                    // Title block with 8-layer 3D depth shadow + tilted pulsing yellow splash
+                    stack
+                        .spawn((
+                            Node {
+                                position_type: PositionType::Relative,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                margin: UiRect::bottom(Val::Px(64.0)),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|title_box| {
+                            for i in (1..=8).rev() {
+                                let c = 40u8 + (8 - i as u8) * 4;
+                                title_box.spawn((
+                                    Text::new("PalmBeachCraft"),
+                                    TextFont {
+                                        font_size: FontSize::Px(68.0),
+                                        ..default()
+                                    },
+                                    TextLayout::no_wrap(),
+                                    TextColor(rgb_u8(c, c, c)),
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        ..default()
+                                    },
+                                    UiTransform::from_translation(Val2::px(i as f32, i as f32)),
+                                ));
+                            }
+                            title_box.spawn((
+                                Text::new("PalmBeachCraft"),
+                                TextFont {
+                                    font_size: FontSize::Px(68.0),
+                                    ..default()
+                                },
+                                TextLayout::no_wrap(),
+                                TextColor(rgb_u8(190, 190, 190)),
+                            ));
+
+                            // Tilted (-20 deg), pulsing yellow splash text ("Made in Rust!")
+                            title_box
+                                .spawn((
+                                    TitleSplashNode,
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        right: Val::Px(-64.0),
+                                        bottom: Val::Px(-12.0),
+                                        ..default()
+                                    },
+                                    UiTransform::from_rotation(Rot2::radians(-20.0_f32.to_radians())),
+                                ))
+                                .with_children(|splash| {
+                                    splash.spawn((
+                                        Text::new("Made in Rust!"),
+                                        TextFont {
+                                            font_size: FontSize::Px(26.0),
+                                            ..default()
+                                        },
+                                        TextLayout::no_wrap(),
+                                        TextColor(rgb_u8(60, 60, 0)),
+                                        Node {
+                                            position_type: PositionType::Absolute,
+                                            ..default()
+                                        },
+                                        UiTransform::from_translation(Val2::px(2.0, 2.0)),
+                                    ));
+                                    splash.spawn((
+                                        Text::new("Made in Rust!"),
+                                        TextFont {
+                                            font_size: FontSize::Px(26.0),
+                                            ..default()
+                                        },
+                                        TextLayout::no_wrap(),
+                                        TextColor(rgb_u8(255, 255, 0)),
+                                    ));
+                                });
+                        });
+
+                    // Minecraft-style beveled stone button column
+                    stack
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            width: Val::Px(440.0),
+                            row_gap: Val::Px(10.0),
+                            ..default()
+                        })
+                        .with_children(|col| {
+                            spawn_stone_button(
+                                col,
+                                "Singleplayer",
+                                MainMenuBtn::OpenSingleplayer,
+                                Val::Percent(100.0),
+                            );
+                            spawn_stone_button(
+                                col,
+                                "Multiplayer",
+                                MainMenuBtn::OpenMultiplayer,
+                                Val::Percent(100.0),
+                            );
+                            spawn_stone_button(
+                                col,
+                                "Realms",
+                                MainMenuBtn::OpenRealms,
+                                Val::Percent(100.0),
+                            );
+
+                            col.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                width: Val::Percent(100.0),
+                                column_gap: Val::Px(10.0),
+                                margin: UiRect::top(Val::Px(10.0)),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                spawn_stone_button(
+                                    row,
+                                    "Options...",
+                                    MainMenuBtn::OpenOptions,
+                                    Val::Percent(50.0),
+                                );
+                                spawn_stone_button(
+                                    row,
+                                    "Quit Game",
+                                    MainMenuBtn::Quit,
+                                    Val::Percent(50.0),
+                                );
+                            });
+                        });
+                });
+
+                // Bottom-left: PalmBeachEngine
+                page.spawn((
+                    Text::new("PalmBeachEngine"),
+                    TextFont {
+                        font_size: FontSize::Px(16.0),
+                        ..default()
+                    },
+                    TextColor(rgb_u8(170, 170, 170)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(12.0),
+                        bottom: Val::Px(10.0),
+                        ..default()
+                    },
+                ));
+
+                // Bottom-right: Upscaling: PalmBeachFSR
+                page.spawn((
+                    MainMenuField::UpscalingFooter,
+                    Text::new("Upscaling: PalmBeachFSR"),
+                    TextFont {
+                        font_size: FontSize::Px(16.0),
+                        ..default()
+                    },
+                    TextColor(rgb_u8(170, 170, 170)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        right: Val::Px(12.0),
+                        bottom: Val::Px(10.0),
+                        ..default()
+                    },
+                ));
+            });
+
+            // 7b. Singleplayer World Selection & Creation Subscreen
+            root.spawn((
+                MainMenuSingleplayerPage,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::BLACK),
+            ))
+            .with_children(|overlay| {
+                overlay
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            width: Val::Px(780.0),
+                            padding: UiRect::all(Val::Px(24.0)),
+                            row_gap: Val::Px(14.0),
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.08, 0.09, 0.12, 0.96)),
+                        BorderColor::all(Color::srgb(0.35, 0.4, 0.48)),
+                    ))
+                    .with_children(|panel| {
+                        panel.spawn((
+                            Text::new("PALMBEACHCRAFT — SINGLEPLAYER"),
+                            TextFont {
+                                font_size: FontSize::Px(26.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.95, 0.97, 1.0)),
+                        ));
+                        panel.spawn((
+                            MainMenuField::PackInfo,
+                            Text::new("Textures & Shaders"),
+                            TextFont {
+                                font_size: FontSize::Px(13.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.72, 0.82, 0.94)),
+                        ));
+
+                        // Two columns: New World (left) + Saved Worlds (right)
+                        panel
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(16.0),
+                                width: Val::Percent(100.0),
+                                ..default()
+                            })
+                            .with_children(|cols| {
+                                // Left: Create New World
+                                cols.spawn((
+                                    Node {
+                                        flex_direction: FlexDirection::Column,
+                                        width: Val::Percent(50.0),
+                                        padding: UiRect::all(Val::Px(14.0)),
+                                        row_gap: Val::Px(9.0),
+                                        border: UiRect::all(Val::Px(1.5)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.11, 0.13, 0.17)),
+                                    BorderColor::all(Color::srgb(0.28, 0.33, 0.42)),
+                                ))
+                                .with_children(|col| {
+                                    col.spawn((
+                                        Text::new("CREATE NEW WORLD"),
+                                        TextFont {
+                                            font_size: FontSize::Px(17.0),
+                                            ..default()
+                                        },
+                                        TextColor(Color::WHITE),
+                                    ));
+                                    spawn_menu_field_row(
+                                        col,
+                                        "Name",
+                                        MainMenuField::NewWorldName,
+                                        vec![("Edit", MainMenuBtn::EditName)],
+                                    );
+                                    spawn_menu_field_row(
+                                        col,
+                                        "Seed",
+                                        MainMenuField::NewWorldSeed,
+                                        vec![
+                                            ("Edit", MainMenuBtn::EditSeed),
+                                            ("Random", MainMenuBtn::RandomSeed),
+                                        ],
+                                    );
+                                    spawn_menu_field_row(
+                                        col,
+                                        "Game Mode",
+                                        MainMenuField::NewWorldMode,
+                                        vec![("Switch", MainMenuBtn::ToggleMode)],
+                                    );
+                                    spawn_menu_btn(
+                                        col,
+                                        "Create & Play World",
+                                        MainMenuBtn::CreateAndPlay,
+                                        Color::srgb(0.18, 0.42, 0.24),
+                                    );
+                                });
+
+                                // Right: Saved Worlds
+                                cols.spawn((
+                                    Node {
+                                        flex_direction: FlexDirection::Column,
+                                        width: Val::Percent(50.0),
+                                        padding: UiRect::all(Val::Px(14.0)),
+                                        row_gap: Val::Px(9.0),
+                                        border: UiRect::all(Val::Px(1.5)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.11, 0.13, 0.17)),
+                                    BorderColor::all(Color::srgb(0.28, 0.33, 0.42)),
+                                ))
+                                .with_children(|col| {
+                                    col.spawn((
+                                        Text::new("SAVED WORLDS (saves/)"),
+                                        TextFont {
+                                            font_size: FontSize::Px(17.0),
+                                            ..default()
+                                        },
+                                        TextColor(Color::WHITE),
+                                    ));
+                                    col.spawn((
+                                        MainMenuField::WorldsList,
+                                        Text::new("No saved worlds yet."),
+                                        TextFont {
+                                            font_size: FontSize::Px(13.0),
+                                            ..default()
+                                        },
+                                        TextColor(Color::srgb(0.84, 0.88, 0.94)),
+                                        Node {
+                                            min_height: Val::Px(96.0),
+                                            ..default()
+                                        },
+                                    ));
+                                    col.spawn((
+                                        MainMenuField::SelectedWorldInfo,
+                                        Text::new(""),
+                                        TextFont {
+                                            font_size: FontSize::Px(12.0),
+                                            ..default()
+                                        },
+                                        TextColor(Color::srgb(0.7, 0.85, 0.72)),
+                                    ));
+                                    col.spawn(Node {
+                                        flex_direction: FlexDirection::Row,
+                                        column_gap: Val::Px(6.0),
+                                        ..default()
+                                    })
+                                    .with_children(|row| {
+                                        spawn_menu_small_btn(row, "< Prev", MainMenuBtn::PrevWorld);
+                                        spawn_menu_small_btn(row, "Next >", MainMenuBtn::NextWorld);
+                                        spawn_menu_small_btn(
+                                            row,
+                                            "Delete",
+                                            MainMenuBtn::DeleteSelected,
+                                        );
+                                    });
+                                    spawn_menu_btn(
+                                        col,
+                                        "Play Selected World",
+                                        MainMenuBtn::PlaySelected,
+                                        Color::srgb(0.2, 0.36, 0.56),
+                                    );
+                                });
+                            });
+
+                        // Quick graphics bar
+                        spawn_menu_field_row(
+                            panel,
+                            "Shaders (Shader.zip)",
+                            MainMenuField::ShaderStatus,
+                            vec![
+                                ("On / Off", MainMenuBtn::ToggleShaders),
+                                ("Profile", MainMenuBtn::CycleShaderProfile),
+                            ],
+                        );
+                        spawn_menu_field_row(
+                            panel,
+                            "Display & PalmBeachFSR",
+                            MainMenuField::DisplayStatus,
+                            vec![
+                                ("Res", MainMenuBtn::CycleResolution),
+                                ("Fullscr", MainMenuBtn::ToggleFullscreen),
+                                ("FPS Cap", MainMenuBtn::CycleFrameLimit),
+                                ("PalmBeachFSR", MainMenuBtn::CycleFsr),
+                            ],
+                        );
+
+                        panel
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                justify_content: JustifyContent::SpaceBetween,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            })
+                            .with_children(|footer| {
+                                footer.spawn((
+                                    MainMenuField::StatusMessage,
+                                    Text::new(""),
+                                    TextFont {
+                                        font_size: FontSize::Px(13.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.95, 0.85, 0.45)),
+                                ));
+                                spawn_stone_button(
+                                    footer,
+                                    "Back to Title",
+                                    MainMenuBtn::BackToTitle,
+                                    Val::Px(220.0),
+                                );
+                            });
+                    });
+            });
+
+            // 7c. Multiplayer / Realms Notice Subscreen
+            root.spawn((
+                MainMenuNoticePage,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::BLACK),
+            ))
+            .with_children(|overlay| {
+                overlay
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            width: Val::Px(560.0),
+                            padding: UiRect::all(Val::Px(28.0)),
+                            row_gap: Val::Px(16.0),
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.08, 0.09, 0.12)),
+                        BorderColor::all(Color::srgb(0.35, 0.4, 0.48)),
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            MainMenuField::NoticeTitle,
+                            Text::new("Multiplayer"),
+                            TextFont {
+                                font_size: FontSize::Px(26.0),
+                                ..default()
+                            },
+                            TextColor(Color::WHITE),
+                        ));
+                        card.spawn((
+                            MainMenuField::NoticeBody,
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(15.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.8, 0.85, 0.92)),
+                        ));
+                        spawn_stone_button(
+                            card,
+                            "Back to Title Screen",
+                            MainMenuBtn::BackToTitle,
+                            Val::Px(320.0),
+                        );
+                    });
+            });
+        });
+
+    // 8. Startup Loading Screen ("Built on PalmBeach Engine")
+    commands
+        .spawn((
+            LoadingModal,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -960,205 +1504,239 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                 display: Display::Flex,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.03, 0.05, 0.09, 0.72)),
+            BackgroundColor(Color::BLACK),
         ))
-        .with_children(|overlay| {
-            overlay
+        .with_children(|screen| {
+            screen
                 .spawn((
                     Node {
                         flex_direction: FlexDirection::Column,
-                        width: Val::Px(780.0),
-                        padding: UiRect::all(Val::Px(24.0)),
+                        width: Val::Px(660.0),
+                        padding: UiRect::all(Val::Px(28.0)),
                         row_gap: Val::Px(14.0),
                         border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.1, 0.12, 0.16, 0.96)),
-                    BorderColor::all(Color::srgb(0.42, 0.48, 0.58)),
+                    BackgroundColor(Color::srgb(0.05, 0.06, 0.08)),
+                    BorderColor::all(Color::srgb(0.24, 0.28, 0.36)),
                 ))
-                .with_children(|root| {
-                    root.spawn((
-                        Text::new("VOXEL FOUNDRY"),
+                .with_children(|card| {
+                    card.spawn((
+                        Text::new("PALMBEACHCRAFT"),
                         TextFont {
-                            font_size: FontSize::Px(32.0),
+                            font_size: FontSize::Px(34.0),
                             ..default()
                         },
-                        TextColor(Color::srgb(0.95, 0.97, 1.0)),
+                        TextColor(Color::WHITE),
                     ));
-                    root.spawn((
-                        MainMenuField::PackInfo,
-                        Text::new("Textures & Shaders"),
+                    card.spawn((
+                        Text::new("Built on the PalmBeach Engine"),
+                        TextFont {
+                            font_size: FontSize::Px(18.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.98, 0.84, 0.28)),
+                    ));
+                    card.spawn((
+                        Text::new(
+                            "PALMBEACH ENGINE CAPABILITIES\n\
+                             • Raytracing & Pathtracing (Solari Hardware Ray-Query + ReSTIR GI)\n\
+                             • PalmBeachFSR Temporal Super Resolution (Jittered Depth Reprojection)\n\
+                             • Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
+                             • Atmospheric Post Pipeline (BSL Filmic Tonemap, Bloom, SMAA & RCAS)\n\
+                             • 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
+                        ),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.78, 0.84, 0.92)),
+                    ));
+
+                    // Progress bar container
+                    card.spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Px(16.0),
+                            padding: UiRect::all(Val::Px(2.0)),
+                            border: UiRect::all(Val::Px(1.5)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb(0.1, 0.11, 0.14)),
+                        BorderColor::all(Color::srgb(0.4, 0.45, 0.55)),
+                    ))
+                    .with_children(|bar| {
+                        bar.spawn((
+                            LoadingBarFill,
+                            Node {
+                                width: Val::Percent(0.0),
+                                height: Val::Percent(100.0),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.32, 0.78, 0.42)),
+                        ));
+                    });
+
+                    card.spawn((
+                        LoadingPhaseText,
+                        Text::new("Initializing PalmBeach Engine subsystems..."),
                         TextFont {
                             font_size: FontSize::Px(13.0),
                             ..default()
                         },
-                        TextColor(Color::srgb(0.72, 0.82, 0.94)),
+                        TextColor(Color::srgb(0.7, 0.75, 0.82)),
                     ));
-
-                    // Two columns: New World (left) + Saved Worlds (right)
-                    root.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: Val::Px(16.0),
-                        width: Val::Percent(100.0),
-                        ..default()
-                    })
-                    .with_children(|cols| {
-                        // Left: Create New World
-                        cols.spawn((
-                            Node {
-                                flex_direction: FlexDirection::Column,
-                                width: Val::Percent(50.0),
-                                padding: UiRect::all(Val::Px(14.0)),
-                                row_gap: Val::Px(9.0),
-                                border: UiRect::all(Val::Px(1.5)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.13, 0.15, 0.2)),
-                            BorderColor::all(Color::srgb(0.32, 0.38, 0.48)),
-                        ))
-                        .with_children(|col| {
-                            col.spawn((
-                                Text::new("CREATE NEW WORLD"),
-                                TextFont {
-                                    font_size: FontSize::Px(17.0),
-                                    ..default()
-                                },
-                                TextColor(Color::WHITE),
-                            ));
-                            spawn_menu_field_row(
-                                col,
-                                "Name",
-                                MainMenuField::NewWorldName,
-                                vec![("Edit", MainMenuBtn::EditName)],
-                            );
-                            spawn_menu_field_row(
-                                col,
-                                "Seed",
-                                MainMenuField::NewWorldSeed,
-                                vec![
-                                    ("Edit", MainMenuBtn::EditSeed),
-                                    ("Random", MainMenuBtn::RandomSeed),
-                                ],
-                            );
-                            spawn_menu_field_row(
-                                col,
-                                "Game Mode",
-                                MainMenuField::NewWorldMode,
-                                vec![("Switch", MainMenuBtn::ToggleMode)],
-                            );
-                            spawn_menu_btn(
-                                col,
-                                "Create & Play World",
-                                MainMenuBtn::CreateAndPlay,
-                                Color::srgb(0.18, 0.42, 0.24),
-                            );
-                        });
-
-                        // Right: Saved Worlds
-                        cols.spawn((
-                            Node {
-                                flex_direction: FlexDirection::Column,
-                                width: Val::Percent(50.0),
-                                padding: UiRect::all(Val::Px(14.0)),
-                                row_gap: Val::Px(9.0),
-                                border: UiRect::all(Val::Px(1.5)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.13, 0.15, 0.2)),
-                            BorderColor::all(Color::srgb(0.32, 0.38, 0.48)),
-                        ))
-                        .with_children(|col| {
-                            col.spawn((
-                                Text::new("SAVED WORLDS (saves/)"),
-                                TextFont {
-                                    font_size: FontSize::Px(17.0),
-                                    ..default()
-                                },
-                                TextColor(Color::WHITE),
-                            ));
-                            col.spawn((
-                                MainMenuField::WorldsList,
-                                Text::new("No saved worlds yet."),
-                                TextFont {
-                                    font_size: FontSize::Px(13.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.84, 0.88, 0.94)),
-                                Node {
-                                    min_height: Val::Px(96.0),
-                                    ..default()
-                                },
-                            ));
-                            col.spawn((
-                                MainMenuField::SelectedWorldInfo,
-                                Text::new(""),
-                                TextFont {
-                                    font_size: FontSize::Px(12.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.7, 0.85, 0.72)),
-                            ));
-                            col.spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(6.0),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                spawn_menu_small_btn(row, "< Prev", MainMenuBtn::PrevWorld);
-                                spawn_menu_small_btn(row, "Next >", MainMenuBtn::NextWorld);
-                                spawn_menu_small_btn(row, "Delete", MainMenuBtn::DeleteSelected);
-                            });
-                            spawn_menu_btn(
-                                col,
-                                "Play Selected World",
-                                MainMenuBtn::PlaySelected,
-                                Color::srgb(0.2, 0.36, 0.56),
-                            );
-                        });
-                    });
-
-                    // Shaders, Display & Footer row
-                    spawn_menu_field_row(
-                        root,
-                        "Shaders (Shader.zip)",
-                        MainMenuField::ShaderStatus,
-                        vec![
-                            ("On / Off", MainMenuBtn::ToggleShaders),
-                            ("Profile", MainMenuBtn::CycleShaderProfile),
-                        ],
-                    );
-                    spawn_menu_field_row(
-                        root,
-                        "Display & Upscaling",
-                        MainMenuField::DisplayStatus,
-                        vec![
-                            ("Res", MainMenuBtn::CycleResolution),
-                            ("Fullscr", MainMenuBtn::ToggleFullscreen),
-                            ("FPS Cap", MainMenuBtn::CycleFrameLimit),
-                            ("FSR", MainMenuBtn::CycleFsr),
-                        ],
-                    );
-
-                    root.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    })
-                    .with_children(|footer| {
-                        footer.spawn((
-                            MainMenuField::StatusMessage,
-                            Text::new(""),
-                            TextFont {
-                                font_size: FontSize::Px(13.0),
-                                ..default()
-                            },
-                            TextColor(Color::srgb(0.95, 0.85, 0.45)),
-                        ));
-                        spawn_menu_small_btn(footer, "Quit to Desktop", MainMenuBtn::Quit);
-                    });
                 });
+
+            screen.spawn((
+                Text::new("PalmBeachEngine • Upscaling: PalmBeachFSR • Press Space or click to continue"),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..default()
+                },
+                TextColor(rgb_u8(150, 150, 150)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: Val::Px(14.0),
+                    ..default()
+                },
+            ));
         });
+}
+
+fn spawn_stone_button(
+    parent: &mut ChildSpawnerCommands,
+    label: &str,
+    action: MainMenuBtn,
+    width: Val,
+) {
+    let mut entity_cmd = parent.spawn((
+        interactive_button(),
+        StoneButton,
+        action,
+        Node {
+            width,
+            height: Val::Px(44.0),
+            border: UiRect::all(Val::Px(2.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BackgroundColor(rgb_u8(111, 111, 111)),
+        BorderColor::all(Color::BLACK),
+    ));
+    let owner = entity_cmd.id();
+    entity_cmd.insert(StonePart {
+        owner,
+        role: StonePartRole::Body,
+    });
+    entity_cmd.with_children(|btn| {
+        // Top highlight (2px)
+        btn.spawn((
+            StonePart {
+                owner,
+                role: StonePartRole::Highlight,
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                height: Val::Px(2.0),
+                ..default()
+            },
+            BackgroundColor(rgb_u8(180, 180, 180)),
+        ));
+        // Left highlight (2px)
+        btn.spawn((
+            StonePart {
+                owner,
+                role: StonePartRole::Highlight,
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                width: Val::Px(2.0),
+                ..default()
+            },
+            BackgroundColor(rgb_u8(180, 180, 180)),
+        ));
+        // Bottom shadow (4px)
+        btn.spawn((
+            StonePart {
+                owner,
+                role: StonePartRole::Shadow,
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                height: Val::Px(4.0),
+                ..default()
+            },
+            BackgroundColor(rgb_u8(50, 50, 50)),
+        ));
+        // Right shadow (2px)
+        btn.spawn((
+            StonePart {
+                owner,
+                role: StonePartRole::Shadow,
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                width: Val::Px(2.0),
+                ..default()
+            },
+            BackgroundColor(rgb_u8(50, 50, 50)),
+        ));
+        // Centered text with (+2, +2) shadow
+        btn.spawn(Node {
+            position_type: PositionType::Relative,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|txt| {
+            txt.spawn((
+                StonePart {
+                    owner,
+                    role: StonePartRole::TextShadow,
+                },
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                TextLayout::no_wrap(),
+                TextColor(rgb_u8(63, 63, 63)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    ..default()
+                },
+                UiTransform::from_translation(Val2::px(2.0, 2.0)),
+            ));
+            txt.spawn((
+                StonePart {
+                    owner,
+                    role: StonePartRole::TextMain,
+                },
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                TextLayout::no_wrap(),
+                TextColor(Color::WHITE),
+            ));
+        });
+    });
 }
 
 fn spawn_menu_btn(
@@ -1373,6 +1951,33 @@ fn spawn_small_btn(parent: &mut ChildSpawnerCommands, label: &str, action: Setti
         });
 }
 
+fn spawn_small_inworld_btn(parent: &mut ChildSpawnerCommands, label: &str, action: SettingBtn) {
+    parent
+        .spawn((
+            interactive_button(),
+            InWorldOnlyBtn,
+            action,
+            Node {
+                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.22, 0.27, 0.35)),
+            BorderColor::all(Color::srgb(0.45, 0.52, 0.64)),
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(12.5),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+        });
+}
+
 fn spawn_setting_row(
     parent: &mut ChildSpawnerCommands,
     label: &str,
@@ -1425,11 +2030,26 @@ fn spawn_setting_row(
 
 pub fn toggle_pause(
     keys: Res<ButtonInput<KeyCode>>,
-    session: Res<GameSession>,
+    mut session: ResMut<GameSession>,
     mut menu: ResMut<MenuState>,
     mut inventory: ResMut<InventoryState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
+    if session.screen == AppScreen::MainMenu {
+        if menu.open && keys.just_pressed(KeyCode::Escape) {
+            menu.open = false;
+            menu.mods_page = false;
+            sync_cursor(&mut windows, true);
+        } else if !menu.open
+            && session.menu_page != MainMenuPage::Title
+            && !session.editing_name
+            && !session.editing_seed
+            && keys.just_pressed(KeyCode::Escape)
+        {
+            session.menu_page = MainMenuPage::Title;
+        }
+        return;
+    }
     if session.screen != AppScreen::Playing {
         return;
     }
@@ -1643,29 +2263,29 @@ fn handle_slot_right_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemS
 
 #[derive(SystemParam)]
 pub struct HudTexts<'w, 's> {
-    hud: Query<'w, 's, &'static mut Text, (With<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>)>,
-    hotbar_label: Query<'w, 's, &'static mut Text, (With<HotbarItemLabel>, Without<HudInfoText>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>)>,
-    held: Query<'w, 's, &'static mut Text, (With<HeldItemText>, Without<HudInfoText>, Without<HotbarItemLabel>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>)>,
-    mods: Query<'w, 's, &'static mut Text, (With<ModsListText>, Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>)>,
-    setting_vals: Query<'w, 's, (&'static SettingValueText, &'static mut Text), (Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<MainMenuField>)>,
-    main_menu_fields: Query<'w, 's, (&'static MainMenuField, &'static mut Text), (Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>)>,
+    hud: Query<'w, 's, &'static mut Text, (With<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>, Without<LoadingPhaseText>)>,
+    hotbar_label: Query<'w, 's, &'static mut Text, (With<HotbarItemLabel>, Without<HudInfoText>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>, Without<LoadingPhaseText>)>,
+    held: Query<'w, 's, &'static mut Text, (With<HeldItemText>, Without<HudInfoText>, Without<HotbarItemLabel>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>, Without<LoadingPhaseText>)>,
+    mods: Query<'w, 's, &'static mut Text, (With<ModsListText>, Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>, Without<LoadingPhaseText>)>,
+    setting_vals: Query<'w, 's, (&'static SettingValueText, &'static mut Text), (Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<MainMenuField>, Without<LoadingPhaseText>)>,
+    main_menu_fields: Query<'w, 's, (&'static MainMenuField, &'static mut Text), (Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<SlotCount>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<LoadingPhaseText>)>,
 }
 
 #[derive(SystemParam)]
 pub struct HudModals<'w, 's> {
-    mining_bg: Query<'w, 's, &'static mut Node, (With<MiningBarBg>, Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarFill>, Without<SurvivalBarsRoot>, Without<MainMenuModal>, Without<GameplayHud>)>,
-    mining_fill: Query<'w, 's, &'static mut Node, (With<MiningBarFill>, Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarBg>, Without<SurvivalBarsRoot>, Without<MainMenuModal>, Without<GameplayHud>)>,
-    survival_bars: Query<'w, 's, &'static mut Node, (With<SurvivalBarsRoot>, Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarBg>, Without<MiningBarFill>, Without<MainMenuModal>, Without<GameplayHud>)>,
-    hearts: Query<'w, 's, (&'static HeartPip, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<QuickCraftBtn>, Without<HungerPip>)>,
-    hungers: Query<'w, 's, (&'static HungerPip, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<QuickCraftBtn>, Without<HeartPip>)>,
+    mining_bg: Query<'w, 's, &'static mut Node, (With<MiningBarBg>, Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarFill>, Without<SurvivalBarsRoot>, Without<MainMenuModal>, Without<MainMenuTitlePage>, Without<MainMenuSingleplayerPage>, Without<MainMenuNoticePage>, Without<LoadingModal>, Without<LoadingBarFill>, Without<InWorldOnlyBtn>, Without<GameplayHud>)>,
+    mining_fill: Query<'w, 's, &'static mut Node, (With<MiningBarFill>, Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarBg>, Without<SurvivalBarsRoot>, Without<MainMenuModal>, Without<MainMenuTitlePage>, Without<MainMenuSingleplayerPage>, Without<MainMenuNoticePage>, Without<LoadingModal>, Without<LoadingBarFill>, Without<InWorldOnlyBtn>, Without<GameplayHud>)>,
+    survival_bars: Query<'w, 's, &'static mut Node, (With<SurvivalBarsRoot>, Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarBg>, Without<MiningBarFill>, Without<MainMenuModal>, Without<MainMenuTitlePage>, Without<MainMenuSingleplayerPage>, Without<MainMenuNoticePage>, Without<LoadingModal>, Without<LoadingBarFill>, Without<InWorldOnlyBtn>, Without<GameplayHud>)>,
+    hearts: Query<'w, 's, (&'static HeartPip, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<QuickCraftBtn>, Without<HungerPip>, Without<StonePart>)>,
+    hungers: Query<'w, 's, (&'static HungerPip, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<QuickCraftBtn>, Without<HeartPip>, Without<StonePart>)>,
 }
 
 #[derive(SystemParam)]
 pub struct HudSlots<'w, 's> {
-    hotbar_boxes: Query<'w, 's, (&'static HotbarSlotUi, &'static mut BorderColor, &'static mut BackgroundColor)>,
-    slot_icons: Query<'w, 's, (&'static SlotIcon, &'static mut ImageNode, &'static mut Node), (Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarBg>, Without<MiningBarFill>, Without<SurvivalBarsRoot>, Without<MainMenuModal>, Without<GameplayHud>)>,
-    slot_counts: Query<'w, 's, (&'static SlotCount, &'static mut Text), (Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>)>,
-    quick_btns: Query<'w, 's, (&'static QuickCraftBtn, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<HeartPip>, Without<HungerPip>)>,
+    hotbar_boxes: Query<'w, 's, (&'static HotbarSlotUi, &'static mut BorderColor, &'static mut BackgroundColor), Without<StonePart>>,
+    slot_icons: Query<'w, 's, (&'static SlotIcon, &'static mut ImageNode, &'static mut Node), (Without<InventoryModal>, Without<SettingsModal>, Without<ModsSection>, Without<MiningBarBg>, Without<MiningBarFill>, Without<SurvivalBarsRoot>, Without<MainMenuModal>, Without<MainMenuTitlePage>, Without<MainMenuSingleplayerPage>, Without<MainMenuNoticePage>, Without<LoadingModal>, Without<LoadingBarFill>, Without<InWorldOnlyBtn>, Without<GameplayHud>)>,
+    slot_counts: Query<'w, 's, (&'static SlotCount, &'static mut Text), (Without<HudInfoText>, Without<HotbarItemLabel>, Without<HeldItemText>, Without<ModsListText>, Without<QuickCraftLabel>, Without<SettingValueText>, Without<MainMenuField>, Without<LoadingPhaseText>)>,
+    quick_btns: Query<'w, 's, (&'static QuickCraftBtn, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<HeartPip>, Without<HungerPip>, Without<StonePart>)>,
 }
 
 fn set_text_if_changed(text: &mut Mut<Text>, next: &str) {
@@ -1758,6 +2378,10 @@ pub fn refresh_hud(
             };
             set_bg_if_changed(&mut bg, col);
         }
+    }
+
+    if session.screen == AppScreen::Loading {
+        return;
     }
 
     // Update Main Menu fields only while Main Menu is visible
@@ -1855,15 +2479,57 @@ pub fn refresh_hud(
                         "Windowed"
                     };
                     format!(
-                        "{} ({mode}) | {} | FSR: {}",
+                        "{} ({mode}) | {} | PalmBeachFSR: {}",
                         settings.0.resolution_label(),
                         settings.0.frame_limit_label(),
                         settings.0.fsr_mode_enum().label()
                     )
                 }
+                MainMenuField::UpscalingFooter => {
+                    let mode = settings.0.fsr_mode_enum();
+                    if mode == crate::settings::FsrMode::Off {
+                        "Upscaling: PalmBeachFSR".into()
+                    } else {
+                        format!("Upscaling: PalmBeachFSR ({})", mode.short_label())
+                    }
+                }
+                MainMenuField::NoticeTitle => match session.menu_page {
+                    MainMenuPage::Multiplayer => "PalmBeachCraft — Multiplayer".into(),
+                    MainMenuPage::Realms => "PalmBeachCraft — Realms".into(),
+                    _ => String::new(),
+                },
+                MainMenuField::NoticeBody => match session.menu_page {
+                    MainMenuPage::Multiplayer => {
+                        "Multiplayer networking is not enabled yet in this build of PalmBeachCraft.\n\n\
+                         Built on the PalmBeach Engine:\n\
+                         • Raytracing & Pathtracing (Solari ReSTIR GI)\n\
+                         • PalmBeachFSR Temporal Super Resolution\n\
+                         • 12-Biome Procedural Voxel World & Async Streaming\n\n\
+                         Enter Singleplayer to create or resume worlds right now!"
+                            .into()
+                    }
+                    MainMenuPage::Realms => {
+                        "PalmBeach Realms cloud servers are coming soon.\n\n\
+                         Your local worlds in ./saves remain fully playable offline in Singleplayer \
+                         with full PalmBeach Engine PBR, BSL shaders, and PalmBeachFSR upscaling."
+                            .into()
+                    }
+                    _ => String::new(),
+                },
                 MainMenuField::StatusMessage => session.status_message.clone(),
             };
             set_text_if_changed(&mut text, &next);
+        }
+        if menu.open {
+            refresh_settings_texts(
+                &mut texts.setting_vals,
+                &mut texts.mods,
+                &settings,
+                &shader_state,
+                &day_time,
+                &mods,
+                menu.mods_page,
+            );
         }
         return;
     }
@@ -1893,7 +2559,7 @@ pub fn refresh_hud(
             let wz = transform.translation.z.floor() as i32;
             let biome = world.0.biome_at(wx, wz);
             let dbg = format!(
-                "FPS {:.0} ({}) | FSR: {} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {} | HP {:.0}/20 Food {:.0}/20",
+                "FPS {:.0} ({}) | PalmBeachFSR: {} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {} | HP {:.0}/20 Food {:.0}/20",
                 fps,
                 settings.0.frame_limit_label(),
                 settings.0.fsr_mode_enum().as_str(),
@@ -2014,97 +2680,142 @@ pub fn refresh_hud(
 
     // Update settings value labels & mods list only while Settings modal is open
     if menu.open {
-        let len = crate::lighting::DAY_LENGTH_SECS;
-        for (val_kind, mut text) in &mut texts.setting_vals {
-            let next = match val_kind {
-                SettingValueText::Creative => {
-                    if settings.0.creative {
-                        "Creative".into()
-                    } else {
-                        "Survival".into()
-                    }
+        refresh_settings_texts(
+            &mut texts.setting_vals,
+            &mut texts.mods,
+            &settings,
+            &shader_state,
+            &day_time,
+            &mods,
+            menu.mods_page,
+        );
+    }
+}
+
+fn refresh_settings_texts(
+    setting_vals: &mut Query<
+        (&'static SettingValueText, &'static mut Text),
+        (
+            Without<HudInfoText>,
+            Without<HotbarItemLabel>,
+            Without<HeldItemText>,
+            Without<ModsListText>,
+            Without<SlotCount>,
+            Without<QuickCraftLabel>,
+            Without<MainMenuField>,
+            Without<LoadingPhaseText>,
+        ),
+    >,
+    mods_texts: &mut Query<
+        &'static mut Text,
+        (
+            With<ModsListText>,
+            Without<HudInfoText>,
+            Without<HotbarItemLabel>,
+            Without<HeldItemText>,
+            Without<SlotCount>,
+            Without<QuickCraftLabel>,
+            Without<SettingValueText>,
+            Without<MainMenuField>,
+            Without<LoadingPhaseText>,
+        ),
+    >,
+    settings: &RuntimeSettings,
+    shader_state: &ShaderPackState,
+    day_time: &DayTime,
+    mods: &ModManager,
+    mods_page: bool,
+) {
+    let len = crate::lighting::DAY_LENGTH_SECS;
+    for (val_kind, mut text) in setting_vals.iter_mut() {
+        let next = match val_kind {
+            SettingValueText::Creative => {
+                if settings.0.creative {
+                    "Creative".into()
+                } else {
+                    "Survival".into()
                 }
-                SettingValueText::RenderDist => format!("{} ch", settings.0.render_distance),
-                SettingValueText::Fov => format!("{:.0} deg", settings.0.fov),
-                SettingValueText::DaySpeed => format!("{:.2}x", settings.0.day_speed),
-                SettingValueText::TimeOfDay => {
-                    let phase = day_time.0.rem_euclid(len);
-                    let total_mins = ((phase / len) * 1440.0 + 360.0).rem_euclid(1440.0) as u32;
-                    let hour = total_mins / 60;
-                    let minute = total_mins % 60;
-                    let label = if phase < len * 0.12 {
-                        "Dawn"
-                    } else if phase < len * 0.44 {
-                        "Day"
-                    } else if phase < len * 0.56 {
-                        "Dusk"
-                    } else {
-                        "Night"
-                    };
-                    format!("{label} ({hour:02}:{minute:02})")
+            }
+            SettingValueText::RenderDist => format!("{} ch", settings.0.render_distance),
+            SettingValueText::Fov => format!("{:.0} deg", settings.0.fov),
+            SettingValueText::DaySpeed => format!("{:.2}x", settings.0.day_speed),
+            SettingValueText::TimeOfDay => {
+                let phase = day_time.0.rem_euclid(len);
+                let total_mins = ((phase / len) * 1440.0 + 360.0).rem_euclid(1440.0) as u32;
+                let hour = total_mins / 60;
+                let minute = total_mins % 60;
+                let label = if phase < len * 0.12 {
+                    "Dawn"
+                } else if phase < len * 0.44 {
+                    "Day"
+                } else if phase < len * 0.56 {
+                    "Dusk"
+                } else {
+                    "Night"
+                };
+                format!("{label} ({hour:02}:{minute:02})")
+            }
+            SettingValueText::Mute => {
+                if settings.0.muted {
+                    "MUTED".into()
+                } else {
+                    "ON".into()
                 }
-                SettingValueText::Mute => {
-                    if settings.0.muted {
-                        "MUTED".into()
-                    } else {
-                        "ON".into()
-                    }
+            }
+            SettingValueText::Shaders => {
+                let st = if shader_state.enabled { "ON" } else { "OFF" };
+                format!("{st} ({})", shader_state.profile.as_str())
+            }
+            SettingValueText::Gamma => format!("{:.2}", settings.0.gamma),
+            SettingValueText::Exposure => format!("{:+.2} EV", settings.0.bsl_exposure),
+            SettingValueText::Shadows => {
+                if settings.0.shadows_enabled {
+                    "ON".into()
+                } else {
+                    "OFF".into()
                 }
-                SettingValueText::Shaders => {
-                    let st = if shader_state.enabled { "ON" } else { "OFF" };
-                    format!("{st} ({})", shader_state.profile.as_str())
+            }
+            SettingValueText::Bloom => {
+                if settings.0.bloom_enabled {
+                    "ON".into()
+                } else {
+                    "OFF".into()
                 }
-                SettingValueText::Gamma => format!("{:.2}", settings.0.gamma),
-                SettingValueText::Exposure => format!("{:+.2} EV", settings.0.bsl_exposure),
-                SettingValueText::Shadows => {
-                    if settings.0.shadows_enabled {
-                        "ON".into()
-                    } else {
-                        "OFF".into()
-                    }
+            }
+            SettingValueText::Saturation => format!("{:.2}", settings.0.saturation),
+            SettingValueText::Sharpness => format!("{:.2}", settings.0.cas_strength),
+            SettingValueText::Resolution => settings.0.resolution_label(),
+            SettingValueText::DisplayMode => {
+                if settings.0.fullscreen {
+                    "Fullscreen".into()
+                } else {
+                    "Windowed".into()
                 }
-                SettingValueText::Bloom => {
-                    if settings.0.bloom_enabled {
-                        "ON".into()
-                    } else {
-                        "OFF".into()
-                    }
+            }
+            SettingValueText::FrameLimit => settings.0.frame_limit_label(),
+            SettingValueText::Fsr => settings.0.fsr_mode_enum().label().into(),
+        };
+        set_text_if_changed(&mut text, &next);
+    }
+
+    if mods_page {
+        if let Ok(mut text) = mods_texts.single_mut() {
+            let next = if mods.mods.is_empty() {
+                "No mod folders discovered under ./mods".into()
+            } else {
+                let mut out = String::from("Discovered Mods (1-9 toggle):\n");
+                for (i, d) in mods.mods.iter().take(9).enumerate() {
+                    out.push_str(&format!(
+                        "{}. {} v{} [{}]\n",
+                        i + 1,
+                        d.manifest.name,
+                        d.manifest.version,
+                        if d.manifest.enabled { "ON" } else { "OFF" }
+                    ));
                 }
-                SettingValueText::Saturation => format!("{:.2}", settings.0.saturation),
-                SettingValueText::Sharpness => format!("{:.2}", settings.0.cas_strength),
-                SettingValueText::Resolution => settings.0.resolution_label(),
-                SettingValueText::DisplayMode => {
-                    if settings.0.fullscreen {
-                        "Fullscreen".into()
-                    } else {
-                        "Windowed".into()
-                    }
-                }
-                SettingValueText::FrameLimit => settings.0.frame_limit_label(),
-                SettingValueText::Fsr => settings.0.fsr_mode_enum().label().into(),
+                out
             };
             set_text_if_changed(&mut text, &next);
-        }
-
-        if menu.mods_page {
-            if let Ok(mut text) = texts.mods.single_mut() {
-                let next = if mods.mods.is_empty() {
-                    "No mod folders discovered under ./mods".into()
-                } else {
-                    let mut out = String::from("Discovered Mods (1-9 toggle):\n");
-                    for (i, d) in mods.mods.iter().take(9).enumerate() {
-                        out.push_str(&format!(
-                            "{}. {} v{} [{}]\n",
-                            i + 1,
-                            d.manifest.name,
-                            d.manifest.version,
-                            if d.manifest.enabled { "ON" } else { "OFF" }
-                        ));
-                    }
-                    out
-                };
-                set_text_if_changed(&mut text, &next);
-            }
         }
     }
 }
@@ -2164,7 +2875,7 @@ pub fn pause_menu_actions(
     mut p: PauseSaveParams,
     btns: Query<(&Interaction, &SettingBtn)>,
 ) {
-    if session.screen != AppScreen::Playing || !menu.open {
+    if !menu.open || !matches!(session.screen, AppScreen::Playing | AppScreen::MainMenu) {
         return;
     }
 
@@ -2177,41 +2888,47 @@ pub fn pause_menu_actions(
             match *action {
                 SettingBtn::Resume => {
                     menu.open = false;
-                    sync_cursor(&mut p.windows, false);
+                    menu.mods_page = false;
+                    sync_cursor(&mut p.windows, session.screen != AppScreen::Playing);
                 }
                 SettingBtn::SaveWorld => {
-                    match crate::save_current_world(
-                        &mut p.world,
-                        &mut session,
-                        &settings,
-                        &p.day_time,
-                        &p.inventory,
-                        &p.player_query,
-                    ) {
-                        Ok(()) => session.status_message = "World saved!".to_string(),
-                        Err(err) => session.status_message = format!("Save error: {err}"),
+                    if session.screen == AppScreen::Playing {
+                        match crate::save_current_world(
+                            &mut p.world,
+                            &mut session,
+                            &settings,
+                            &p.day_time,
+                            &p.inventory,
+                            &p.player_query,
+                        ) {
+                            Ok(()) => session.status_message = "World saved!".to_string(),
+                            Err(err) => session.status_message = format!("Save error: {err}"),
+                        }
                     }
                 }
                 SettingBtn::MainMenu => {
-                    let _ = crate::save_current_world(
-                        &mut p.world,
-                        &mut session,
-                        &settings,
-                        &p.day_time,
-                        &p.inventory,
-                        &p.player_query,
-                    );
-                    for e in &p.chunk_entities {
-                        p.commands.entity(e).despawn();
+                    if session.screen == AppScreen::Playing {
+                        let _ = crate::save_current_world(
+                            &mut p.world,
+                            &mut session,
+                            &settings,
+                            &p.day_time,
+                            &p.inventory,
+                            &p.player_query,
+                        );
+                        for e in &p.chunk_entities {
+                            p.commands.entity(e).despawn();
+                        }
+                        for e in &p.water_entities {
+                            p.commands.entity(e).despawn();
+                        }
+                        p.world.0.loaded.clear();
+                        p.world.0.dirty_chunks.clear();
+                        p.streamer.reset();
+                        p.entity_map.clear();
                     }
-                    for e in &p.water_entities {
-                        p.commands.entity(e).despawn();
-                    }
-                    p.world.0.loaded.clear();
-                    p.world.0.dirty_chunks.clear();
-                    p.streamer.reset();
-                    p.entity_map.clear();
                     session.screen = AppScreen::MainMenu;
+                    session.menu_page = MainMenuPage::Title;
                     session.worlds_cache = save_load::list_worlds();
                     if session.selected_world_id.is_none() {
                         session.selected_world_id = session.worlds_cache.first().map(|w| w.id.clone());
@@ -2438,7 +3155,7 @@ pub fn main_menu_actions(
     mut exit: MessageWriter<AppExit>,
     btns: Query<(&Interaction, &MainMenuBtn)>,
 ) {
-    if session.screen != AppScreen::MainMenu {
+    if session.screen != AppScreen::MainMenu || menu.open {
         return;
     }
 
@@ -2455,6 +3172,28 @@ pub fn main_menu_actions(
             continue;
         }
         match *action {
+            MainMenuBtn::OpenSingleplayer => {
+                session.worlds_cache = save_load::list_worlds();
+                if session.selected_world_id.is_none() {
+                    session.selected_world_id = session.worlds_cache.first().map(|w| w.id.clone());
+                }
+                session.menu_page = MainMenuPage::Singleplayer;
+            }
+            MainMenuBtn::OpenMultiplayer => {
+                session.menu_page = MainMenuPage::Multiplayer;
+            }
+            MainMenuBtn::OpenRealms => {
+                session.menu_page = MainMenuPage::Realms;
+            }
+            MainMenuBtn::OpenOptions => {
+                menu.open = true;
+                menu.mods_page = false;
+            }
+            MainMenuBtn::BackToTitle => {
+                session.editing_name = false;
+                session.editing_seed = false;
+                session.menu_page = MainMenuPage::Title;
+            }
             MainMenuBtn::EditName => {
                 session.editing_name = !session.editing_name;
                 session.editing_seed = false;
@@ -2708,28 +3447,298 @@ fn interactive_button() -> impl Bundle {
     (Button, Interaction::None, bevy::ui::FocusPolicy::Block)
 }
 
+/// Advances the startup loading screen showcasing PalmBeach Engine capabilities.
+pub fn update_loading_screen(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut session: ResMut<GameSession>,
+    mut fill_q: Query<
+        &mut Node,
+        (
+            With<LoadingBarFill>,
+            Without<LoadingModal>,
+            Without<MainMenuModal>,
+            Without<MainMenuTitlePage>,
+            Without<MainMenuSingleplayerPage>,
+            Without<MainMenuNoticePage>,
+            Without<GameplayHud>,
+            Without<InventoryModal>,
+            Without<SettingsModal>,
+            Without<ModsSection>,
+            Without<InWorldOnlyBtn>,
+            Without<MiningBarBg>,
+            Without<MiningBarFill>,
+            Without<SurvivalBarsRoot>,
+            Without<SlotIcon>,
+        ),
+    >,
+    mut text_q: Query<
+        &mut Text,
+        (
+            With<LoadingPhaseText>,
+            Without<HudInfoText>,
+            Without<HotbarItemLabel>,
+            Without<HeldItemText>,
+            Without<ModsListText>,
+            Without<SlotCount>,
+            Without<QuickCraftLabel>,
+            Without<SettingValueText>,
+            Without<MainMenuField>,
+        ),
+    >,
+) {
+    if session.screen != AppScreen::Loading {
+        return;
+    }
+
+    const LOADING_DURATION: f32 = 3.2;
+    session.loading_timer += time.delta_secs();
+
+    let skip_pressed = session.loading_timer >= 0.35
+        && (keys.just_pressed(KeyCode::Space)
+            || keys.just_pressed(KeyCode::Enter)
+            || keys.just_pressed(KeyCode::Escape)
+            || mouse.just_pressed(MouseButton::Left));
+    if skip_pressed {
+        session.loading_timer = LOADING_DURATION;
+    }
+
+    let progress = (session.loading_timer / LOADING_DURATION).clamp(0.0, 1.0);
+    if let Ok(mut fill) = fill_q.single_mut() {
+        fill.width = Val::Percent(progress * 100.0);
+    }
+    if let Ok(mut phase) = text_q.single_mut() {
+        let next = if progress < 0.25 {
+            "PalmBeach Engine: Initializing PBR voxel atlas & normal/ORM pipeline..."
+        } else if progress < 0.52 {
+            if crate::render_engine::rt_active() {
+                "PalmBeach Engine: Enabling Solari hardware Raytracing & ReSTIR GI Pathtracing..."
+            } else {
+                "PalmBeach Engine: Configuring Raytracing/Pathtracing & BSL shader passes..."
+            }
+        } else if progress < 0.80 {
+            "PalmBeach Engine: Calibrating PalmBeachFSR temporal super-resolution pass..."
+        } else {
+            "PalmBeach Engine: Preparing 12-biome generator & chunk streamer..."
+        };
+        set_text_if_changed(&mut phase, next);
+    }
+
+    if session.loading_timer >= LOADING_DURATION {
+        session.screen = AppScreen::MainMenu;
+        session.menu_page = MainMenuPage::Title;
+    }
+}
+
+/// Animates the tilted yellow "Made in Rust!" splash pulse and scales the title layout with window height.
+pub fn update_title_effects(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut transforms: Query<
+        (
+            &mut UiTransform,
+            Option<&TitleLayoutGroup>,
+            Option<&TitleSplashNode>,
+        ),
+        Or<(With<TitleLayoutGroup>, With<TitleSplashNode>)>,
+    >,
+) {
+    if session.screen != AppScreen::MainMenu || session.menu_page != MainMenuPage::Title {
+        return;
+    }
+    let scale = windows
+        .single()
+        .map(|w| (w.height() / 720.0).clamp(0.75, 1.85))
+        .unwrap_or(1.0);
+    let pulse = 1.0 + (time.elapsed_secs() * 6.0).sin().abs() * 0.08;
+
+    for (mut tr, layout, splash) in &mut transforms {
+        if layout.is_some() {
+            tr.scale = Vec2::splat(scale);
+        } else if splash.is_some() {
+            tr.scale = Vec2::splat(pulse);
+        }
+    }
+}
+
+/// Updates Minecraft-style beveled stone button hover colors and text tinting.
+pub fn update_stone_buttons(
+    session: Res<GameSession>,
+    buttons: Query<&Interaction, With<StoneButton>>,
+    mut parts: Query<
+        (&StonePart, Option<&mut BackgroundColor>, Option<&mut TextColor>),
+        (
+            Without<HotbarSlotUi>,
+            Without<QuickCraftBtn>,
+            Without<HeartPip>,
+            Without<HungerPip>,
+        ),
+    >,
+) {
+    if session.screen != AppScreen::MainMenu {
+        return;
+    }
+    for (part, bg, text_col) in &mut parts {
+        let hovered = buttons
+            .get(part.owner)
+            .is_ok_and(|interaction| *interaction != Interaction::None);
+        match part.role {
+            StonePartRole::Body => {
+                if let Some(mut bg) = bg {
+                    let next = if hovered {
+                        rgb_u8(112, 124, 160)
+                    } else {
+                        rgb_u8(111, 111, 111)
+                    };
+                    set_bg_if_changed(&mut bg, next);
+                }
+            }
+            StonePartRole::Highlight => {
+                if let Some(mut bg) = bg {
+                    let next = if hovered {
+                        rgb_u8(170, 180, 215)
+                    } else {
+                        rgb_u8(180, 180, 180)
+                    };
+                    set_bg_if_changed(&mut bg, next);
+                }
+            }
+            StonePartRole::Shadow => {
+                if let Some(mut bg) = bg {
+                    let next = if hovered {
+                        rgb_u8(52, 58, 86)
+                    } else {
+                        rgb_u8(50, 50, 50)
+                    };
+                    set_bg_if_changed(&mut bg, next);
+                }
+            }
+            StonePartRole::TextShadow => {
+                if let Some(mut col) = text_col {
+                    let next = if hovered {
+                        rgb_u8(63, 63, 40)
+                    } else {
+                        rgb_u8(63, 63, 63)
+                    };
+                    if col.0 != next {
+                        col.0 = next;
+                    }
+                }
+            }
+            StonePartRole::TextMain => {
+                if let Some(mut col) = text_col {
+                    let next = if hovered {
+                        rgb_u8(255, 255, 160)
+                    } else {
+                        Color::WHITE
+                    };
+                    if col.0 != next {
+                        col.0 = next;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// UI screen state must not depend on the player query used by refresh_hud.
 pub fn sync_menu_visibility(
     session: Res<GameSession>,
     menu: Res<MenuState>,
     inventory: Res<InventoryState>,
-    mut nodes: Query<(
-        &mut Node, &mut Visibility,
-        Option<&MainMenuModal>, Option<&GameplayHud>,
-        Option<&InventoryModal>, Option<&SettingsModal>, Option<&ModsSection>,
-    ), Or<(With<MainMenuModal>, With<GameplayHud>, With<InventoryModal>,
-        With<SettingsModal>, With<ModsSection>)>>,
+    mut nodes: Query<
+        (
+            &mut Node,
+            &mut Visibility,
+            Option<&LoadingModal>,
+            Option<&MainMenuModal>,
+            Option<&MainMenuTitlePage>,
+            Option<&MainMenuSingleplayerPage>,
+            Option<&MainMenuNoticePage>,
+            Option<&GameplayHud>,
+            Option<&InventoryModal>,
+            Option<&SettingsModal>,
+            Option<&ModsSection>,
+            Option<&InWorldOnlyBtn>,
+        ),
+        (
+            Or<(
+                With<LoadingModal>,
+                With<MainMenuModal>,
+                With<MainMenuTitlePage>,
+                With<MainMenuSingleplayerPage>,
+                With<MainMenuNoticePage>,
+                With<GameplayHud>,
+                With<InventoryModal>,
+                With<SettingsModal>,
+                With<ModsSection>,
+                With<InWorldOnlyBtn>,
+            )>,
+            Without<LoadingBarFill>,
+            Without<MiningBarBg>,
+            Without<MiningBarFill>,
+            Without<SurvivalBarsRoot>,
+            Without<SlotIcon>,
+        ),
+    >,
 ) {
+    let loading = session.screen == AppScreen::Loading;
+    let main_menu = session.screen == AppScreen::MainMenu;
     let playing = session.screen == AppScreen::Playing;
-    for (mut node, mut visibility, main, hud, inv, settings, mods) in &mut nodes {
-        let show = if main.is_some() { !playing }
-            else if hud.is_some() { playing }
-            else if inv.is_some() { playing && inventory.open && !menu.open }
-            else if settings.is_some() { playing && menu.open }
-            else { mods.is_some() && playing && menu.open && menu.mods_page };
+    for (
+        mut node,
+        mut visibility,
+        load_m,
+        main_m,
+        title_p,
+        sp_p,
+        notice_p,
+        hud,
+        inv,
+        settings,
+        mods,
+        in_world_btn,
+    ) in &mut nodes
+    {
+        let show = if load_m.is_some() {
+            loading
+        } else if main_m.is_some() {
+            main_menu && !menu.open
+        } else if title_p.is_some() {
+            main_menu && !menu.open && session.menu_page == MainMenuPage::Title
+        } else if sp_p.is_some() {
+            main_menu && !menu.open && session.menu_page == MainMenuPage::Singleplayer
+        } else if notice_p.is_some() {
+            main_menu
+                && !menu.open
+                && matches!(session.menu_page, MainMenuPage::Multiplayer | MainMenuPage::Realms)
+        } else if hud.is_some() {
+            playing
+        } else if inv.is_some() {
+            playing && inventory.open && !menu.open
+        } else if settings.is_some() {
+            menu.open && matches!(session.screen, AppScreen::Playing | AppScreen::MainMenu)
+        } else if in_world_btn.is_some() {
+            playing
+        } else {
+            mods.is_some()
+                && menu.open
+                && menu.mods_page
+                && matches!(session.screen, AppScreen::Playing | AppScreen::MainMenu)
+        };
         let display = if show { Display::Flex } else { Display::None };
-        let visible = if show { Visibility::Inherited } else { Visibility::Hidden };
-        if node.display != display { node.display = display; }
-        if *visibility != visible { *visibility = visible; }
+        let visible = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if *visibility != visible {
+            *visibility = visible;
+        }
     }
 }

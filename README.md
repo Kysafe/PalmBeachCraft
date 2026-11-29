@@ -1,8 +1,8 @@
-# Voxel Foundry (Rust / Bevy)
+# PalmBeachCraft — PalmBeach Engine (Rust / Bevy)
 
-An executable, modular voxel-sandbox prototype built with **Bevy 0.20.1**. It includes smoothly blended seeded biomes and terrain, greedy-meshed chunk geometry with cross-boundary culling and vertex AO, background multi-threaded chunk streaming around the player, axis-separated AABB collision with water swimming and shore-exit jumping, DDA block mining/placement with tool-tier progression, a 3x3 crafting grid and quick-craft recipes, two-channel sky + torch flood-fill lighting with cross-chunk border propagation, chunk-delta world saving under `saves/`, custom PBR + BSL post-processing shaders, mod manifest discovery, and synthesized PCM cue buffers.
+An executable, modular voxel-sandbox game built on the **PalmBeach Engine** (**Bevy 0.20.1**). It includes 12 smoothly blended seeded biomes (`Plains`, `Oak Forest`, `Birch Forest`, `Desert`, `Snowy Taiga`, `Mountains`, `Savanna`, `Badlands`, `Jungle`, `Cherry Grove`, `Swamp`, `Ice Spikes`), greedy-meshed chunk geometry with cross-boundary culling and vertex AO, background multi-threaded chunk streaming around the player, axis-separated AABB collision with water swimming and shore-exit jumping, DDA block mining/placement with tool-tier progression, a 3x3 crafting grid and quick-craft recipes, two-channel sky + torch flood-fill lighting with cross-chunk border propagation, chunk-delta world saving under `saves/`, custom PBR + BSL post-processing shaders, optional Solari hardware raytracing/pathtracing (`VOXEL_RT=1`), **PalmBeachFSR** temporal super-resolution upscaling, configurable resolution / fullscreen / FPS frame limiter (`60` FPS to `VSync` / `Unlimited`), mod manifest discovery, and synthesized PCM cue buffers.
 
-> Scope note: this is a playable prototype and systems foundation, **not a 1:1 Minecraft clone**. Networking, entities/mobs, full vanilla block/item parity, native execution of OptiFine/Iris GLSL packs (`resourcepacks/Shader.zip`), and OS audio-device playback (currently `AudioState` holds synthesized PCM buffers without a playback backend dependency) are not implemented.
+> Scope note: this is a playable sandbox and engine foundation, **not a 1:1 Minecraft clone**. Networking (Multiplayer / Realms screens are placeholders), entities/mobs, full vanilla block/item parity, native execution of OptiFine/Iris GLSL packs (`resourcepacks/Shader.zip`), and OS audio-device playback (currently `AudioState` holds synthesized PCM buffers without a playback backend dependency) are not implemented.
 
 ## Build and run
 
@@ -30,7 +30,7 @@ Directories `mods/`, `resourcepacks/`, and `saves/` are created/used relative to
 
 ## Resource packs
 
-The loader accepts an unpacked Java resource pack directory or `.zip`, selected via `selected_pack` in `settings.json`, under `resourcepacks/`. Startup decodes block and item textures and builds a **6x6** nearest-filtered albedo atlas plus companion tangent-space normal/height and ORM (AO, roughness, metallic) atlases. It searches `assets/minecraft/textures/{block,item}/...png` and legacy plural `blocks/` / `items/` fallbacks, decodes PNG/JPEG, reports missing files, and uses synthesized fallback tiles when needed. Alpha inspection separates opaque, cutout, and translucent textures (`VoxelMaterial` handles opaque/cutout terrain and translucent animated water).
+The loader accepts an unpacked Java resource pack directory or `.zip`, selected via `selected_pack` in `settings.json`, under `resourcepacks/`. Startup decodes block and item textures and builds an **8x8** nearest-filtered albedo atlas plus companion tangent-space normal/height and ORM (AO, roughness, metallic) atlases. It searches `assets/minecraft/textures/{block,item}/...png` and legacy plural `blocks/` / `items/` fallbacks, decodes PNG/JPEG, reports missing files, and uses synthesized fallback tiles when needed. Alpha inspection separates opaque, cutout, and translucent textures (`VoxelMaterial` handles opaque/cutout terrain and translucent animated water).
 
 Minimal directory layout:
 

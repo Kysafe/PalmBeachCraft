@@ -94,7 +94,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     }
 
     if aa == "taa" && !rt_active() {
-        warn!("TAA needs Solari; using SMAA / FSR temporal reconstruction for the raster material.");
+        warn!("TAA needs Solari; using SMAA / PalmBeachFSR temporal reconstruction for the raster material.");
     }
     if aa != "off" && !(rt_active() && aa == "taa") {
         camera.insert(Smaa::default());

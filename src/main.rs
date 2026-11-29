@@ -67,13 +67,25 @@ pub struct WorldState(pub VoxelWorld);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AppScreen {
     #[default]
+    Loading,
     MainMenu,
     Playing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MainMenuPage {
+    #[default]
+    Title,
+    Singleplayer,
+    Multiplayer,
+    Realms,
 }
 
 #[derive(Resource)]
 pub struct GameSession {
     pub screen: AppScreen,
+    pub menu_page: MainMenuPage,
+    pub loading_timer: f32,
     pub active_world: Option<save_load::WorldMetadata>,
     pub new_world_name: String,
     pub new_world_seed: String,
@@ -100,7 +112,9 @@ impl Default for GameSession {
             .wrapping_add(1442695040888963407);
         let initial_seed = ((seed_counter >> 24) % 99_999_999).to_string();
         Self {
-            screen: AppScreen::MainMenu,
+            screen: AppScreen::Loading,
+            menu_page: MainMenuPage::Title,
+            loading_timer: 0.0,
             active_world: None,
             new_world_name: format!("World {next_num}"),
             new_world_seed: initial_seed,
@@ -433,7 +447,7 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Voxel Foundry — Rust voxel sandbox".into(),
+                        title: "PalmBeachCraft — PalmBeach Engine".into(),
                         resolution: WindowResolution::new(init_w, init_h),
                         mode: init_mode,
                         present_mode: init_present,
@@ -449,12 +463,16 @@ fn main() {
         .add_systems(
             Update,
             (
+                ui_hud::update_loading_screen,
                 ui_hud::main_menu_actions,
                 ui_hud::toggle_pause,
                 ui_hud::handle_hotbar,
                 ui_hud::inventory_interactions,
                 ui_hud::refresh_hud,
+                ui_hud::update_title_effects,
+                ui_hud::update_stone_buttons,
                 ui_hud::sync_menu_visibility
+                    .after(ui_hud::update_loading_screen)
                     .after(ui_hud::main_menu_actions)
                     .after(ui_hud::pause_menu_actions)
                     .after(ui_hud::toggle_pause)
@@ -729,6 +747,11 @@ pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
                         && blk != world::Block::LEAVES
                         && blk != world::Block::SPRUCE_LEAVES
                         && blk != world::Block::BIRCH_LEAVES
+                        && blk != world::Block::ACACIA_LEAVES
+                        && blk != world::Block::JUNGLE_LEAVES
+                        && blk != world::Block::CHERRY_LEAVES
+                        && blk != world::Block::DARK_OAK_LEAVES
+                        && blk != world::Block::CACTUS
                         && chunk.get(x as i32, y as i32 + 1, z as i32) == world::Block::AIR
                         && chunk.get(x as i32, y as i32 + 2, z as i32) == world::Block::AIR
                     {
