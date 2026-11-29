@@ -17,7 +17,7 @@ use bevy::{
 use std::{fs, path::Path, process::Command};
 
 use crate::{
-    audio::AudioState,
+    audio::{AudioState, Cue},
     inventory_crafting::{all_creative_items, display_name, is_tool, match_grid, ItemStack},
     modding::ModManager,
     player::Player,
@@ -284,6 +284,7 @@ pub enum LabelKey {
     OptionsTitle,
     OptionsGraphicsHeader,
     OptionsPacksHeader,
+    OptionsAudioHeader,
     PauseTitle,
     ModsTitle,
     InventoryCraftingHeader,
@@ -374,7 +375,15 @@ pub enum OptionId {
     GameMode,
     Language,
     DaySpeed,
+    Gamma,
     Sound,
+    MasterVolume,
+    MusicEnabled,
+    MusicVolume,
+    SfxVolume,
+    AmbientVolume,
+    MusicAlbum,
+    NextTrack,
 }
 
 #[derive(Resource, Default)]
@@ -1092,7 +1101,7 @@ pub fn setup_ui(
             });
         });
 
-    // 7. Options Modal (image-3.png layout: centered title, translucent band with top/bottom dividers, underlined section headers, 2-col stone buttons, bottom Apply/Cancel)
+    // 7. Options Modal (centered title, translucent band with top/bottom dividers, underlined section headers, 2-col stone buttons, bottom Apply/Cancel)
     commands
         .spawn((
             OptionsModal,
@@ -1103,7 +1112,7 @@ pub fn setup_ui(
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(12.0),
+                row_gap: Val::Px(8.0),
                 display: Display::None,
                 ..default()
             },
@@ -1114,7 +1123,7 @@ pub fn setup_ui(
                 DynamicText::TranslatedLabel(LabelKey::OptionsTitle),
                 Text::new("Options"),
                 TextFont {
-                    font_size: FontSize::Px(24.0),
+                    font_size: FontSize::Px(22.0),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -1124,10 +1133,10 @@ pub fn setup_ui(
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    padding: UiRect::axes(Val::Px(24.0), Val::Px(14.0)),
+                    padding: UiRect::axes(Val::Px(24.0), Val::Px(8.0)),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    row_gap: Val::Px(10.0),
+                    row_gap: Val::Px(5.0),
                     border: UiRect::vertical(Val::Px(1.5)),
                     ..default()
                 },
@@ -1143,9 +1152,9 @@ pub fn setup_ui(
 
                 // 2-column grid of stone option buttons
                 band.spawn(Node {
-                    width: Val::Px(740.0),
+                    width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
+                    row_gap: Val::Px(4.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -1177,9 +1186,9 @@ pub fn setup_ui(
                 );
 
                 band.spawn(Node {
-                    width: Val::Px(740.0),
+                    width: Val::Px(760.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
+                    row_gap: Val::Px(4.0),
                     ..default()
                 })
                 .with_children(|grid| {
@@ -1187,9 +1196,42 @@ pub fn setup_ui(
                         (OptionId::ResourcePack, OptionId::ShaderPack),
                         (OptionId::RenderDistance, OptionId::Fov),
                         (OptionId::GameMode, OptionId::Language),
-                        (OptionId::DaySpeed, OptionId::Sound),
+                        (OptionId::DaySpeed, OptionId::Gamma),
                     ];
                     for &(left, right) in w_rows {
+                        grid.spawn(Node {
+                            width: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(10.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            spawn_stone_option_btn(row, left);
+                            spawn_stone_option_btn(row, right);
+                        });
+                    }
+                });
+
+                spawn_underlined_header(
+                    band,
+                    LabelKey::OptionsAudioHeader,
+                    "Audio & Sound Settings",
+                );
+
+                band.spawn(Node {
+                    width: Val::Px(760.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|grid| {
+                    let a_rows: &[(OptionId, OptionId)] = &[
+                        (OptionId::Sound, OptionId::MasterVolume),
+                        (OptionId::MusicEnabled, OptionId::MusicVolume),
+                        (OptionId::SfxVolume, OptionId::AmbientVolume),
+                        (OptionId::MusicAlbum, OptionId::NextTrack),
+                    ];
+                    for &(left, right) in a_rows {
                         grid.spawn(Node {
                             width: Val::Percent(100.0),
                             flex_direction: FlexDirection::Row,
@@ -1207,16 +1249,16 @@ pub fn setup_ui(
                     DynamicText::OptionsRestartNotice,
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(12.0),
+                        font_size: FontSize::Px(11.5),
                         ..default()
                     },
                     TextColor(rgb_u8(255, 224, 120)),
                 ));
             });
 
-            // Bottom Apply Changes + Cancel buttons (matching image-3.png)
+            // Bottom Apply Changes + Cancel buttons
             root.spawn(Node {
-                width: Val::Px(740.0),
+                width: Val::Px(760.0),
                 flex_direction: FlexDirection::Row,
                 justify_content: JustifyContent::Center,
                 column_gap: Val::Px(14.0),
@@ -1229,7 +1271,7 @@ pub fn setup_ui(
                     "Apply Changes",
                     OptionAction::Apply,
                     Val::Px(320.0),
-                    40.0,
+                    34.0,
                 );
                 spawn_stone_action_btn(
                     footer,
@@ -1237,7 +1279,7 @@ pub fn setup_ui(
                     "Cancel",
                     OptionAction::Cancel,
                     Val::Px(320.0),
-                    40.0,
+                    34.0,
                 );
             });
         });
@@ -2001,8 +2043,8 @@ fn spawn_underlined_header(parent: &mut ChildSpawnerCommands, key: LabelKey, ini
         .spawn(Node {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            row_gap: Val::Px(3.0),
-            margin: UiRect::top(Val::Px(2.0)),
+            row_gap: Val::Px(2.0),
+            margin: UiRect::top(Val::Px(1.0)),
             ..default()
         })
         .with_children(|col| {
@@ -2010,7 +2052,7 @@ fn spawn_underlined_header(parent: &mut ChildSpawnerCommands, key: LabelKey, ini
                 DynamicText::TranslatedLabel(key),
                 Text::new(initial),
                 TextFont {
-                    font_size: FontSize::Px(16.0),
+                    font_size: FontSize::Px(14.5),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -2108,7 +2150,7 @@ fn spawn_stone_option_btn(parent: &mut ChildSpawnerCommands, id: OptionId) {
         OptionAction::Cycle(id),
         Node {
             width: Val::Percent(50.0),
-            height: Val::Px(34.0),
+            height: Val::Px(28.0),
             border: UiRect::all(Val::Px(2.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -2133,7 +2175,7 @@ fn spawn_stone_option_btn(parent: &mut ChildSpawnerCommands, id: OptionId) {
             DynamicText::OptionValue(id),
             Text::new("..."),
             TextFont {
-                font_size: FontSize::Px(14.0),
+                font_size: FontSize::Px(13.5),
                 ..default()
             },
             TextLayout::no_wrap(),
@@ -2499,6 +2541,7 @@ pub fn inventory_interactions(
     settings: Res<RuntimeSettings>,
     mut inv_state: ResMut<InventoryState>,
     mut hover_state: ResMut<CreativeHoverState>,
+    mut audio: ResMut<AudioState>,
     inv_btns: Query<(&Interaction, &InventorySlotBtn)>,
     craft_btns: Query<(&Interaction, &CraftGridBtn)>,
     output_btn: Query<&Interaction, With<CraftOutputBtn>>,
@@ -2517,7 +2560,9 @@ pub fn inventory_interactions(
         let r_click = *interaction == Interaction::Hovered && right_click;
         if left_click || r_click {
             let mut held = inv_state.held.take();
+            let mut changed = false;
             if let Some(slot) = inv_state.inventory.slots.get_mut(btn.0) {
+                changed = slot.is_some() || held.is_some();
                 if left_click {
                     handle_slot_left_click(slot, &mut held);
                 } else {
@@ -2525,6 +2570,9 @@ pub fn inventory_interactions(
                 }
             }
             inv_state.held = held;
+            if changed {
+                audio.play(Cue::UiClick);
+            }
         }
     }
 
@@ -2534,7 +2582,9 @@ pub fn inventory_interactions(
         let r_click = *interaction == Interaction::Hovered && right_click;
         if left_click || r_click {
             let mut held = inv_state.held.take();
+            let mut changed = false;
             if let Some(slot) = inv_state.crafting_grid.get_mut(btn.0) {
+                changed = slot.is_some() || held.is_some();
                 if left_click {
                     handle_slot_left_click(slot, &mut held);
                 } else {
@@ -2542,6 +2592,9 @@ pub fn inventory_interactions(
                 }
             }
             inv_state.held = held;
+            if changed {
+                audio.play(Cue::UiClick);
+            }
         }
     }
 
@@ -2553,6 +2606,7 @@ pub fn inventory_interactions(
                 let mut grid = std::mem::take(&mut inv_state.crafting_grid);
                 inv_state.inventory.craft_grid(&mut grid, 3, &recipe);
                 inv_state.crafting_grid = grid;
+                audio.play(Cue::UiWoodClick);
             }
         }
     }
@@ -2561,7 +2615,10 @@ pub fn inventory_interactions(
     for (interaction, btn) in &quick_btns {
         if *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left) {
             if let Some(recipe) = inv_state.recipes.get(btn.0).cloned() {
-                inv_state.inventory.craft_from_inventory(&recipe);
+                if inv_state.inventory.can_craft_from_inventory(&recipe) {
+                    inv_state.inventory.craft_from_inventory(&recipe);
+                    audio.play(Cue::UiWoodClick);
+                }
             }
         }
     }
@@ -2586,6 +2643,7 @@ pub fn inventory_interactions(
                     id: item_id.to_string(),
                     count,
                 });
+                audio.play(Cue::UiClick);
             } else if r_click {
                 match &mut inv_state.held {
                     Some(h) if h.id == item_id && !is_tool(item_id) && h.count < 64 => {
@@ -2598,6 +2656,7 @@ pub fn inventory_interactions(
                         });
                     }
                 }
+                audio.play(Cue::UiClick);
             }
         }
         hover_state.hovered_item = hovered;
@@ -2791,6 +2850,7 @@ pub struct HudReadContext<'w, 's> {
     pack: Res<'w, ResourcePack>,
     mods: Res<'w, ModManager>,
     inv_state: Res<'w, InventoryState>,
+    audio: Res<'w, AudioState>,
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
 }
 
@@ -2829,6 +2889,7 @@ pub fn refresh_hud(
         pack,
         mods,
         inv_state,
+        audio,
         player_query,
     } = ctx;
     fps_tracker.elapsed += time.delta_secs();
@@ -3407,7 +3468,7 @@ pub fn refresh_hud(
                 if !menu.options_open {
                     continue;
                 }
-                let next = format_option_label(id, opt_view, &pack, &shader_state, &day_time);
+                let next = format_option_label(id, opt_view, &pack, &shader_state, &day_time, &audio);
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::TranslatedLabel(key) => {
@@ -3550,6 +3611,7 @@ fn format_option_label(
     pack: &ResourcePack,
     shader_state: &ShaderPackState,
     day_time: &DayTime,
+    audio: &AudioState,
 ) -> String {
     let lang = s.ui_language();
     match id {
@@ -3661,9 +3723,75 @@ fn format_option_label(
                 )
             }
         }
+        OptionId::Gamma => {
+            format!("{}: {:.1}", tr(lang, "Brightness", "Jasnosc"), s.gamma)
+        }
         OptionId::Sound => {
             let st = if s.muted { "MUTED" } else { "ON" };
             format!("{}: {st}", tr(lang, "Sound", "Dzwiek"))
+        }
+        OptionId::MasterVolume => {
+            format!(
+                "{}: {:.0}%",
+                tr(lang, "Master Vol", "Glosnosc"),
+                s.master_volume * 100.0
+            )
+        }
+        OptionId::MusicEnabled => {
+            let st = if s.music_enabled { "ON" } else { "OFF" };
+            format!("{}: {st}", tr(lang, "Music", "Muzyka"))
+        }
+        OptionId::MusicVolume => {
+            if s.music_volume <= 0.001 {
+                format!("{}: OFF", tr(lang, "Music Vol", "Gl. Muzyki"))
+            } else {
+                format!(
+                    "{}: {:.0}%",
+                    tr(lang, "Music Vol", "Gl. Muzyki"),
+                    s.music_volume * 100.0
+                )
+            }
+        }
+        OptionId::SfxVolume => {
+            if s.sfx_volume <= 0.001 {
+                format!("{}: OFF", tr(lang, "SFX Vol", "Gl. Efektow"))
+            } else {
+                format!(
+                    "{}: {:.0}%",
+                    tr(lang, "SFX Vol", "Gl. Efektow"),
+                    s.sfx_volume * 100.0
+                )
+            }
+        }
+        OptionId::AmbientVolume => {
+            if s.ambient_volume <= 0.001 {
+                format!("{}: OFF", tr(lang, "Ambient Vol", "Gl. Otoczenia"))
+            } else {
+                format!(
+                    "{}: {:.0}%",
+                    tr(lang, "Ambient Vol", "Gl. Otoczenia"),
+                    s.ambient_volume * 100.0
+                )
+            }
+        }
+        OptionId::MusicAlbum => {
+            let album = sanitize_ascii(&s.music_album, 14);
+            format!("Album: {album}")
+        }
+        OptionId::NextTrack => {
+            if let Some(ref title) = audio.current_track_title {
+                format!(
+                    "{}: {} [>>]",
+                    tr(lang, "Track", "Utwor"),
+                    sanitize_ascii(title, 15)
+                )
+            } else {
+                format!(
+                    "{}: {} [Play]",
+                    tr(lang, "Track", "Utwor"),
+                    tr(lang, "Silent", "Cisza")
+                )
+            }
         }
     }
 }
@@ -3678,6 +3806,9 @@ fn translate_label(key: LabelKey, lang: UiLanguage) -> &'static str {
         }
         LabelKey::OptionsPacksHeader => {
             tr(lang, "Packs & World Settings", "Paczki i Ustawienia Swiata")
+        }
+        LabelKey::OptionsAudioHeader => {
+            tr(lang, "Audio & Sound Settings", "Ustawienia Dzwieku i Muzyki")
         }
         LabelKey::PauseTitle => tr(lang, "Game Menu", "Menu Gry"),
         LabelKey::ModsTitle => tr(lang, "Mods", "Mody"),
@@ -3754,6 +3885,8 @@ pub struct OptionsAssetParams<'w, 's> {
     render_assets: ResMut<'w, ChunkRenderAssets>,
     images: ResMut<'w, Assets<Image>>,
     materials: ResMut<'w, Assets<crate::shader_pack::VoxelMaterial>>,
+    std_materials: ResMut<'w, Assets<StandardMaterial>>,
+    music_library: Res<'w, crate::audio::MusicLibrary>,
     windows: Query<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
 }
 
@@ -3763,6 +3896,7 @@ pub fn pause_menu_actions(
     mut menu: ResMut<MenuState>,
     mut settings: ResMut<RuntimeSettings>,
     mut session: ResMut<GameSession>,
+    mut audio: ResMut<AudioState>,
     mut exit: MessageWriter<AppExit>,
     mut p: WorldMenuParams,
     btns: Query<(&Interaction, &PauseBtn)>,
@@ -3778,6 +3912,7 @@ pub fn pause_menu_actions(
         if *interaction != Interaction::Pressed {
             continue;
         }
+        audio.play(Cue::UiClick);
         match *action {
             PauseBtn::BackToGame => {
                 menu.open = false;
@@ -3951,8 +4086,30 @@ pub fn options_actions(
                         };
                         draft.day_speed = speeds[next];
                     }
+                    OptionId::Gamma => draft.step_gamma(forward),
                     OptionId::Sound => draft.muted = !draft.muted,
+                    OptionId::MasterVolume => {
+                        draft.master_volume = GameSettings::step_volume(draft.master_volume, forward);
+                    }
+                    OptionId::MusicEnabled => draft.music_enabled = !draft.music_enabled,
+                    OptionId::MusicVolume => {
+                        draft.music_volume = GameSettings::step_volume(draft.music_volume, forward);
+                    }
+                    OptionId::SfxVolume => {
+                        draft.sfx_volume = GameSettings::step_volume(draft.sfx_volume, forward);
+                    }
+                    OptionId::AmbientVolume => {
+                        draft.ambient_volume = GameSettings::step_volume(draft.ambient_volume, forward);
+                    }
+                    OptionId::MusicAlbum => {
+                        let albums = assets.music_library.album_names();
+                        draft.step_music_album(&albums, forward);
+                    }
+                    OptionId::NextTrack => {
+                        audio.request_next_track(Some(draft.music_album.clone()));
+                    }
                 }
+                audio.play(Cue::UiClick);
             }
             OptionAction::Apply => {
                 if let Some(draft) = menu.draft_settings.take() {
@@ -3969,6 +4126,7 @@ pub fn options_actions(
                     shader_state.profile =
                         crate::shader_pack::ShaderProfile::from_str(&settings.0.shader_profile);
                     audio.muted = settings.0.muted;
+                    audio.clear_album_override();
 
                     if pack_changed {
                         crate::reload_resource_pack_assets(
@@ -3979,14 +4137,18 @@ pub fn options_actions(
                             &mut assets.render_assets,
                             &mut assets.images,
                             &mut assets.materials,
+                            &mut assets.std_materials,
                         );
                     }
                 }
+                audio.play(Cue::UiClick);
                 menu.options_open = false;
                 sync_cursor(&mut assets.windows, session.screen != AppScreen::Playing || menu.open);
                 return;
             }
             OptionAction::Cancel => {
+                audio.clear_album_override();
+                audio.play(Cue::UiClick);
                 menu.draft_settings = None;
                 menu.options_open = false;
                 sync_cursor(&mut assets.windows, session.screen != AppScreen::Playing || menu.open);
@@ -4004,6 +4166,7 @@ pub fn main_menu_actions(
     mut settings: ResMut<RuntimeSettings>,
     mut mods: ResMut<ModManager>,
     mut menu: ResMut<MenuState>,
+    mut audio: ResMut<AudioState>,
     mut p: WorldMenuParams,
     mut exit: MessageWriter<AppExit>,
     btns: Query<(&Interaction, &MainMenuBtn)>,
@@ -4024,6 +4187,7 @@ pub fn main_menu_actions(
         if *interaction != Interaction::Pressed {
             continue;
         }
+        audio.play(Cue::UiClick);
         match *action {
             MainMenuBtn::OpenSingleplayer => {
                 session.worlds_cache = save_load::list_worlds();

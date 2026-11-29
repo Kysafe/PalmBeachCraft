@@ -357,6 +357,13 @@ impl ChunkData {
         self.blocks[Self::idx(x as usize, y as usize, z as usize)]
     }
 
+    pub fn get_sky(&self, x: i32, y: i32, z: i32) -> u8 {
+        if x < 0 || y < 0 || z < 0 || x >= W as i32 || y >= H as i32 || z >= D as i32 {
+            return 15;
+        }
+        self.sky[Self::idx(x as usize, y as usize, z as usize)]
+    }
+
     pub fn set(&mut self, x: usize, y: usize, z: usize, block: Block) {
         self.blocks[Self::idx(x, y, z)] = block;
     }
@@ -486,6 +493,23 @@ impl VoxelWorld {
             .get(&(cx, cz))
             .map(|chunk| chunk.get(local_x, y, local_z))
             .unwrap_or(Block::AIR)
+    }
+
+    pub fn sky_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y < 0 {
+            return 0;
+        }
+        if y >= H as i32 {
+            return 15;
+        }
+        let cx = x.div_euclid(W as i32);
+        let cz = z.div_euclid(D as i32);
+        let local_x = x.rem_euclid(W as i32);
+        let local_z = z.rem_euclid(D as i32);
+        self.loaded
+            .get(&(cx, cz))
+            .map(|chunk| chunk.get_sky(local_x, y, local_z))
+            .unwrap_or(15)
     }
 
     pub fn set_block_world(&mut self, x: i32, y: i32, z: i32, block: Block) -> bool {

@@ -316,6 +316,12 @@ pub struct GameSettings {
     pub creative: bool,
     pub drop_rate: f32,
     pub muted: bool,
+    pub master_volume: f32,
+    pub music_volume: f32,
+    pub sfx_volume: f32,
+    pub ambient_volume: f32,
+    pub music_enabled: bool,
+    pub music_album: String,
     pub resource_pack: Option<String>,
     pub selected_pack: Option<String>,
     pub shaders_enabled: bool,
@@ -354,6 +360,12 @@ impl Default for GameSettings {
             creative: false,
             drop_rate: 1.0,
             muted: false,
+            master_volume: 1.0,
+            music_volume: 0.7,
+            sfx_volume: 1.0,
+            ambient_volume: 1.0,
+            music_enabled: true,
+            music_album: "All".into(),
             resource_pack: Some("resourcepacks".into()),
             selected_pack: Some("Faithful 64x - Release 15.zip".into()),
             shaders_enabled: true,
@@ -401,6 +413,13 @@ impl GameSettings {
         }
         if !settings.cas_strength.is_finite() {
             settings.cas_strength = 0.3;
+        }
+        settings.master_volume = sanitize_volume(settings.master_volume, 1.0);
+        settings.music_volume = sanitize_volume(settings.music_volume, 0.7);
+        settings.sfx_volume = sanitize_volume(settings.sfx_volume, 1.0);
+        settings.ambient_volume = sanitize_volume(settings.ambient_volume, 1.0);
+        if settings.music_album.trim().is_empty() {
+            settings.music_album = "All".into();
         }
         settings.window_width = settings.window_width.clamp(640, 7680);
         settings.window_height = settings.window_height.clamp(480, 4320);
@@ -529,6 +548,76 @@ impl GameSettings {
     pub fn toggle_language(&mut self) {
         self.language = self.ui_language().toggle().as_str().into();
     }
+
+    pub fn step_volume(current: f32, forward: bool) -> f32 {
+        let cur_idx = if current.is_finite() {
+            (current.clamp(0.0, 1.0) * 10.0).round() as usize
+        } else {
+            10
+        }
+        .min(10);
+        let next_idx = if forward {
+            (cur_idx + 1) % 11
+        } else {
+            (cur_idx + 10) % 11
+        };
+        (next_idx as f32) * 0.1
+    }
+
+    pub fn step_gamma(&mut self, forward: bool) {
+        const PRESETS: &[f32] = &[0.6, 0.8, 1.0, 1.2, 1.4, 1.6];
+        let idx = PRESETS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a - self.gamma)
+                    .abs()
+                    .partial_cmp(&(*b - self.gamma).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(2);
+        let len = PRESETS.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        self.gamma = PRESETS[next];
+    }
+
+    pub fn step_music_album(&mut self, albums: &[String], forward: bool) {
+        let mut options = Vec::with_capacity(albums.len() + 1);
+        options.push("All".to_string());
+        for a in albums {
+            if !a.eq_ignore_ascii_case("All") && !options.iter().any(|x| x == a) {
+                options.push(a.clone());
+            }
+        }
+        if options.len() <= 1 {
+            self.music_album = "All".into();
+            return;
+        }
+        let idx = options
+            .iter()
+            .position(|x| x.eq_ignore_ascii_case(&self.music_album))
+            .unwrap_or(0);
+        let len = options.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        self.music_album = options[next].clone();
+    }
+}
+
+fn sanitize_volume(val: f32, default: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(0.0, 1.0)
+    } else {
+        default
+    }
 }
 
 #[cfg(test)]
@@ -570,5 +659,23 @@ mod tests {
         assert_eq!(s.ui_language(), UiLanguage::Pl);
         s.step_graphics_api(true);
         assert!(!s.graphics_api.is_empty());
+    }
+
+    #[test]
+    fn audio_settings_and_gamma_cycle() {
+        assert!((GameSettings::step_volume(1.0, true) - 0.0).abs() < 1e-5);
+        assert!((GameSettings::step_volume(0.0, false) - 1.0).abs() < 1e-5);
+        assert!((GameSettings::step_volume(0.7, true) - 0.8).abs() < 1e-5);
+
+        let mut s = GameSettings::default();
+        s.step_gamma(true);
+        assert!((s.gamma - 1.2).abs() < 1e-5);
+        let albums = vec!["VolumeAlpha".to_string(), "Nether".to_string()];
+        s.step_music_album(&albums, true);
+        assert_eq!(s.music_album, "VolumeAlpha");
+        s.step_music_album(&albums, true);
+        assert_eq!(s.music_album, "Nether");
+        s.step_music_album(&albums, true);
+        assert_eq!(s.music_album, "All");
     }
 }

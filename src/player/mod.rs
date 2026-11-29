@@ -18,6 +18,8 @@ pub struct Player {
     pub on_ground: bool,
     pub mining: f32,
     pub selected_slot: u8,
+    pub step_dist: f32,
+    pub was_in_water: bool,
 }
 
 impl Default for Player {
@@ -33,6 +35,8 @@ impl Default for Player {
             on_ground: false,
             mining: 0.0,
             selected_slot: 0,
+            step_dist: 0.0,
+            was_in_water: false,
         }
     }
 }
@@ -195,18 +199,73 @@ pub fn move_player(
         dt,
         |cell| world.0.block_at_world(cell.x, cell.y, cell.z).solid(),
     );
+    if in_water && !player.was_in_water {
+        if pre_vy.abs() > 2.2 {
+            audio.play(crate::audio::Cue::Splash);
+        } else {
+            audio.play(crate::audio::Cue::Swim);
+        }
+    }
+    player.was_in_water = in_water;
+
     let landed = falling && resolved_velocity.y == 0.0;
-    if landed && !in_water && pre_vy < -13.0 {
-        let fall_dist = (pre_vy * pre_vy) / (2.0 * 24.0);
-        let dmg = (fall_dist - 3.0).floor();
-        if dmg >= 1.0 {
-            player.health = (player.health - dmg).max(0.0);
-            audio.play(crate::audio::Cue::FallDamage);
+    if landed && !in_water {
+        if pre_vy < -13.0 {
+            let fall_dist = (pre_vy * pre_vy) / (2.0 * 24.0);
+            let dmg = (fall_dist - 3.0).floor();
+            if dmg >= 1.0 {
+                player.health = (player.health - dmg).max(0.0);
+                if dmg >= 4.0 {
+                    audio.play(crate::audio::Cue::FallBig);
+                } else {
+                    audio.play(crate::audio::Cue::FallSmall);
+                }
+                audio.play(crate::audio::Cue::Hurt);
+            }
+        } else if pre_vy < -8.0 {
+            let ux = resolved_center.x.floor() as i32;
+            let uy = (resolved_center.y - 0.92).floor() as i32;
+            let uz = resolved_center.z.floor() as i32;
+            let gb = world.0.block_at_world(ux, uy, uz);
+            if gb != crate::world::Block::AIR {
+                audio.play(crate::audio::Cue::Step(
+                    crate::audio::SoundMaterial::from_block(gb),
+                ));
+            }
         }
     }
     player.on_ground = landed && !in_water;
     player.velocity = resolved_velocity;
     transform.translation = resolved_center + Vec3::Y * 0.9;
+
+    let horiz_dist = Vec2::new(
+        resolved_center.x - body_center.x,
+        resolved_center.z - body_center.z,
+    )
+    .length();
+    if in_water && horiz_dist > 0.0001 {
+        player.step_dist += horiz_dist;
+        if player.step_dist >= 2.2 {
+            player.step_dist = 0.0;
+            audio.play(crate::audio::Cue::Swim);
+        }
+    } else if player.on_ground && horiz_dist > 0.0001 {
+        player.step_dist += horiz_dist;
+        if player.step_dist >= 1.85 {
+            player.step_dist = 0.0;
+            let ux = resolved_center.x.floor() as i32;
+            let uy = (resolved_center.y - 0.92).floor() as i32;
+            let uz = resolved_center.z.floor() as i32;
+            let gb = world.0.block_at_world(ux, uy, uz);
+            if gb != crate::world::Block::AIR {
+                audio.play(crate::audio::Cue::Step(
+                    crate::audio::SoundMaterial::from_block(gb),
+                ));
+            }
+        }
+    } else if !player.on_ground && !in_water {
+        player.step_dist = player.step_dist.min(1.5);
+    }
 
     if player.health > 0.0 && player.health < 20.0 && player.hunger >= 14.0 {
         player.health = (player.health + dt * 0.4).min(20.0);
@@ -237,7 +296,11 @@ pub fn move_player(
 #[derive(Resource, Default)]
 pub struct MiningState {
     pub target: Option<IVec3>,
+    pub dig_sound_timer: f32,
 }
+
+#[derive(Component)]
+pub struct BlockCrackOverlay;
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ChunkMeshQueries<'w, 's> {
@@ -278,6 +341,7 @@ pub fn block_interaction(
     if ctx.session.screen != crate::AppScreen::Playing || ctx.menu.open || ctx.inventory_ui.open {
         player.mining = 0.0;
         ctx.mining_state.target = None;
+        ctx.mining_state.dig_sound_timer = 0.0;
         return;
     }
 
@@ -290,6 +354,7 @@ pub fn block_interaction(
     let Some(hit) = hit else {
         player.mining = 0.0;
         ctx.mining_state.target = None;
+        ctx.mining_state.dig_sound_timer = 0.0;
         return;
     };
 
@@ -332,12 +397,22 @@ pub fn block_interaction(
 
     // Mining (Left Click)
     if mouse.pressed(MouseButton::Left) && target_block.targetable() {
+        let mat = crate::audio::SoundMaterial::from_block(target_block);
         let should_break = if settings.0.creative {
             mouse.just_pressed(MouseButton::Left)
         } else {
+            let dt = time.delta_secs().min(0.05);
             if ctx.mining_state.target != Some(hit.block) {
                 ctx.mining_state.target = Some(hit.block);
+                ctx.mining_state.dig_sound_timer = 0.24;
                 player.mining = 0.0;
+                ctx.audio.play(crate::audio::Cue::Dig(mat));
+            } else {
+                ctx.mining_state.dig_sound_timer -= dt;
+                if ctx.mining_state.dig_sound_timer <= 0.0 {
+                    ctx.mining_state.dig_sound_timer = 0.24;
+                    ctx.audio.play(crate::audio::Cue::Dig(mat));
+                }
             }
             let tool_mult = match ctx
                 .inventory_ui
@@ -359,7 +434,6 @@ pub fn block_interaction(
                 Some("wooden_shovel") if target_block.is_dirt_like() => 2.5,
                 _ => 1.0,
             };
-            let dt = time.delta_secs().min(0.05);
             player.mining += dt * tool_mult / target_block.hardness().max(0.1);
             player.mining >= 1.0
         };
@@ -381,7 +455,13 @@ pub fn block_interaction(
                         _ if target_block.is_wood_like() => 0.5,
                         _ => 0.15,
                     };
+                    let prev_level = player.xp_level;
                     player.award_xp(xp);
+                    if player.xp_level > prev_level {
+                        ctx.audio.play(crate::audio::Cue::LevelUp);
+                    } else if xp >= 2.0 {
+                        ctx.audio.play(crate::audio::Cue::XpOrb);
+                    }
                 }
                 clear_unsupported_above(
                     hit.block,
@@ -404,14 +484,16 @@ pub fn block_interaction(
                     &chunk_queries.water,
                     &mut ctx.entity_map,
                 );
-                ctx.audio.play(crate::audio::Cue::Break);
+                ctx.audio.play(crate::audio::Cue::Break(mat));
             }
             player.mining = 0.0;
             ctx.mining_state.target = None;
+            ctx.mining_state.dig_sound_timer = 0.0;
         }
     } else {
         player.mining = 0.0;
         ctx.mining_state.target = None;
+        ctx.mining_state.dig_sound_timer = 0.0;
     }
 
     // Placing / Interacting (Right Click)
@@ -474,7 +556,9 @@ pub fn block_interaction(
                                 &chunk_queries.water,
                                 &mut ctx.entity_map,
                             );
-                            ctx.audio.play(crate::audio::Cue::Place);
+                            ctx.audio.play(crate::audio::Cue::Place(
+                                crate::audio::SoundMaterial::from_block(place_block),
+                            ));
                         }
                     }
                 }
@@ -704,4 +788,83 @@ pub fn update_held_torch_light(
         *vis = Visibility::Inherited;
     }
 }
+
+pub fn sync_block_crack_overlay(
+    mining_state: Res<MiningState>,
+    session: Res<crate::GameSession>,
+    settings: Res<crate::RuntimeSettings>,
+    world: Res<crate::WorldState>,
+    render_assets: Res<crate::ChunkRenderAssets>,
+    player_query: Query<&Player>,
+    mut overlay_query: Query<
+        (
+            &mut Transform,
+            &mut MeshMaterial3d<StandardMaterial>,
+            &mut Visibility,
+        ),
+        With<BlockCrackOverlay>,
+    >,
+) {
+    let Ok((mut tf, mut mat, mut vis)) = overlay_query.single_mut() else {
+        return;
+    };
+    let Ok(player) = player_query.single() else {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    let target = if session.screen == crate::AppScreen::Playing
+        && !settings.0.creative
+        && player.mining > 0.0
+    {
+        mining_state.target
+    } else {
+        None
+    };
+
+    let Some(pos) = target else {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    let block = world.0.block_at_world(pos.x, pos.y, pos.z);
+    if !block.targetable() || block.is_decoration() {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    }
+
+    let stage = ((player.mining.clamp(0.0, 0.999) * 10.0).floor() as usize).min(9);
+    if let Some(stage_mat) = render_assets.crack_materials.get(stage) {
+        if mat.0 != *stage_mat {
+            mat.0 = stage_mat.clone();
+        }
+    }
+
+    let base = pos.as_vec3();
+    match block {
+        crate::world::Block::CACTUS => {
+            tf.translation = base + Vec3::splat(0.5);
+            tf.scale = Vec3::new(0.882, 1.004, 0.882);
+        }
+        crate::world::Block::TORCH => {
+            tf.translation = base + Vec3::new(0.5, 0.3125, 0.5);
+            tf.scale = Vec3::new(0.132, 0.630, 0.132);
+        }
+        _ => {
+            tf.translation = base + Vec3::splat(0.5);
+            tf.scale = Vec3::splat(1.004);
+        }
+    }
+
+    if *vis != Visibility::Inherited {
+        *vis = Visibility::Inherited;
+    }
+}
+
 

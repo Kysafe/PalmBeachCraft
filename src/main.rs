@@ -187,6 +187,7 @@ pub struct ChunkRenderAssets {
     pub material: Handle<shader_pack::VoxelMaterial>,
     pub water_material: Handle<shader_pack::VoxelMaterial>,
     pub tile_size: u32,
+    pub crack_materials: Vec<Handle<StandardMaterial>>,
 }
 
 #[derive(Resource)]
@@ -419,7 +420,12 @@ fn main() {
         settings.graphics_api_enum().as_str(),
         rt_config.enabled
     );
-    let _pcm = audio::AudioBank::synthesize();
+    let music_library = audio::MusicLibrary::discover("assets/music");
+    info!(
+        "Music library: {} album(s) discovered",
+        music_library.albums.len()
+    );
+    let initial_muted = settings.muted;
 
     let streamer_threads = thread::available_parallelism()
         .map(|n| n.get().saturating_sub(2).clamp(2, 8))
@@ -472,7 +478,13 @@ fn main() {
         .insert_resource(mod_registry)
         .insert_resource(pack)
         .insert_resource(shader_state)
-        .insert_resource(audio::AudioState::default())
+        .insert_resource(music_library)
+        .insert_resource(audio::AudioState {
+            muted: initial_muted,
+            ..default()
+        })
+        .insert_resource(audio::MusicPlayerState::default())
+        .insert_resource(audio::AmbientSoundState::default())
         .add_plugins(
             DefaultPlugins
                 .set(RenderPlugin {
@@ -534,10 +546,21 @@ fn main() {
                 player::mouse_look,
                 player::move_player,
                 player::block_interaction,
+                player::sync_block_crack_overlay.after(player::block_interaction),
                 player::update_held_torch_light
                     .after(player::mouse_look)
                     .after(player::move_player)
                     .after(ui_hud::handle_hotbar),
+                audio::update_ambient_sounds
+                    .after(player::move_player),
+                audio::update_audio_and_music
+                    .after(player::move_player)
+                    .after(player::block_interaction)
+                    .after(audio::update_ambient_sounds)
+                    .after(ui_hud::main_menu_actions)
+                    .after(ui_hud::pause_menu_actions)
+                    .after(ui_hud::options_actions)
+                    .after(ui_hud::inventory_interactions),
                 update_day_night,
                 sky::update_sky_dome,
                 update_shader_uniforms,
@@ -574,8 +597,10 @@ fn render_backends(settings: &GameSettings) -> Backends {
 
 fn setup(
     mut commands: Commands,
+    asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
+    mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut sky_materials: ResMut<Assets<sky::SkyMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut world: ResMut<WorldState>,
@@ -723,6 +748,20 @@ fn setup(
     commands.insert_resource(item_icons);
     let hud_sprites = pack.build_hud_sprites(&mut images);
     commands.insert_resource(hud_sprites);
+    let crack_assets = pack.build_block_cracks(&mut images);
+    let mut crack_materials = Vec::with_capacity(crack_assets.stages.len());
+    for tex in &crack_assets.stages {
+        crack_materials.push(std_materials.add(StandardMaterial {
+            base_color: Color::srgba(0.62, 0.62, 0.62, 0.90),
+            base_color_texture: Some(tex.clone()),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.95,
+            reflectance: 0.05,
+            ..default()
+        }));
+    }
+    commands.insert_resource(crack_assets);
+    commands.insert_resource(audio::AudioBank::load(&asset_server));
 
     let atlas = pack.build_block_atlas();
     let atlas_cell = atlas.tile_size;
@@ -791,7 +830,19 @@ fn setup(
         material: material.clone(),
         water_material: water_material.clone(),
         tile_size: atlas_cell,
+        crack_materials: crack_materials.clone(),
     });
+
+    if let Some(first_crack) = crack_materials.first() {
+        commands.spawn((
+            player::BlockCrackOverlay,
+            Mesh3d(meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)))),
+            MeshMaterial3d(first_crack.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            NotShadowCaster,
+        ));
+    }
 
     commands.spawn((
         player::HeldTorchLight,
@@ -1027,6 +1078,7 @@ pub fn reload_resource_pack_assets(
     render_assets: &mut ChunkRenderAssets,
     images: &mut Assets<Image>,
     materials: &mut Assets<shader_pack::VoxelMaterial>,
+    std_materials: &mut Assets<StandardMaterial>,
 ) {
     let pack_dir = settings
         .resource_pack
@@ -1051,6 +1103,16 @@ pub fn reload_resource_pack_assets(
 
     *item_icons = pack.build_item_icons(images);
     *hud_sprites = pack.build_hud_sprites(images);
+    let crack_assets = pack.build_block_cracks(images);
+    for (mat_handle, tex) in render_assets
+        .crack_materials
+        .iter()
+        .zip(crack_assets.stages.iter())
+    {
+        if let Some(mut mat) = std_materials.get_mut(mat_handle) {
+            mat.base_color_texture = Some(tex.clone());
+        }
+    }
 }
 
 pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
@@ -1201,6 +1263,8 @@ pub fn enter_world(
         player.xp_level = meta.xp_level;
         player.xp_progress = meta.xp_progress;
         player.mining = 0.0;
+        player.step_dist = 0.0;
+        player.was_in_water = false;
     }
 
     if is_new_world {

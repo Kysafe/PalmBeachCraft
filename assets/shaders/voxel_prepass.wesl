@@ -2,13 +2,16 @@ import bevy_pbr::prepass::io::{Vertex, VertexOutput, FragmentOutput, decompress_
 import bevy_pbr::render::{
     mesh_bindings::mesh,
     mesh_functions,
-    mesh_view_bindings::{globals, view},
+    mesh_view_bindings::view,
     pbr_bindings,
     pbr_functions,
     pbr_prepass_functions,
     pbr_types,
     view_transformations::position_world_to_clip,
 };
+import bevy_render::globals::Globals;
+
+@group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 @if(BINDLESS)
 import bevy_pbr::render::pbr_bindings::material_indices;
@@ -43,7 +46,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     @if(VERTEX_UVS_B) {
         if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
-            world_pos = sway_plant_pos(world_pos, vertex.position.y, globals.time);
+            world_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
         }
     }
 
@@ -88,7 +91,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         );
         @if(VERTEX_UVS_B) {
             if vertex.uv_b.y > 1.5 && vertex.uv_b.y < 3.5 {
-                prev_world = sway_plant_pos(prev_world, vertex.position.y, globals.time - 0.016);
+                prev_world = sway_plant_pos(
+                    prev_world,
+                    vertex.position.y,
+                    prepass_globals.time - prepass_globals.delta_time,
+                );
             }
         }
         out.previous_world_position = prev_world;

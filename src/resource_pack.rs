@@ -51,6 +51,11 @@ pub struct HudSpriteAssets {
     pub xp_fill: Handle<Image>,
 }
 
+#[derive(Resource, Default, Clone)]
+pub struct BlockCrackAssets {
+    pub stages: Vec<Handle<Image>>,
+}
+
 #[derive(Resource, Default)]
 pub struct ResourcePack {
     pub root: Option<PathBuf>,
@@ -618,6 +623,18 @@ impl ResourcePack {
         }
     }
 
+    pub fn build_block_cracks(&self, images: &mut Assets<Image>) -> BlockCrackAssets {
+        let mut stages = Vec::with_capacity(10);
+        for stage in 0..10 {
+            let logical = format!("block/destroy_stage_{stage}");
+            let rgba = self
+                .load_square_rgba(&logical)
+                .unwrap_or_else(|| fallback_destroy_stage_rgba(stage, 32));
+            stages.push(rgba_to_bevy_image(rgba, images));
+        }
+        BlockCrackAssets { stages }
+    }
+
     pub fn nearest_sampler() -> ImageSamplerDescriptor {
         ImageSamplerDescriptor {
             mag_filter: ImageFilterMode::Nearest,
@@ -1083,5 +1100,42 @@ fn fallback_xp_rgba(filled: bool) -> RgbaImage {
         }
     }
     img
+}
+
+fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
+    const CRACKS: &[&[(i32, i32, i32, i32)]] = &[
+        &[(7, 7, 9, 8)],
+        &[(8, 8, 5, 6), (8, 8, 11, 10)],
+        &[(7, 7, 4, 4), (9, 8, 12, 11)],
+        &[(8, 7, 6, 3), (8, 9, 10, 13), (5, 6, 3, 9)],
+        &[(7, 8, 2, 10), (10, 10, 14, 12), (9, 6, 13, 3)],
+        &[(6, 3, 2, 2), (10, 13, 14, 15), (6, 10, 4, 14)],
+        &[(12, 11, 15, 7), (4, 4, 1, 6), (11, 5, 15, 1)],
+        &[(4, 14, 1, 15), (7, 4, 9, 1), (13, 9, 15, 14)],
+        &[(2, 6, 0, 3), (3, 12, 0, 13), (9, 12, 6, 15)],
+        &[(1, 1, 5, 2), (12, 2, 15, 5), (5, 13, 11, 15), (14, 13, 15, 15)],
+    ];
+
+    let mut base = RgbaImage::new(16, 16);
+    let max_stage = stage.min(CRACKS.len() - 1);
+    for (s, segs) in CRACKS.iter().take(max_stage + 1).enumerate() {
+        let alpha = if s == max_stage { 220 } else { 245 };
+        for &(x0, y0, x1, y1) in *segs {
+            let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let px = (x0 as f32 + (x1 - x0) as f32 * t).round() as i32;
+                let py = (y0 as f32 + (y1 - y0) as f32 * t).round() as i32;
+                if (0..16).contains(&px) && (0..16).contains(&py) {
+                    base.put_pixel(px as u32, py as u32, image::Rgba([28, 28, 28, alpha]));
+                }
+            }
+        }
+    }
+    if size == 16 {
+        base
+    } else {
+        image::imageops::resize(&base, size, size, image::imageops::FilterType::Nearest)
+    }
 }
 
