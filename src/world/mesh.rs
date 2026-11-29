@@ -6,9 +6,9 @@ use bevy::{
 
 use crate::resource_pack::ATLAS_COLS;
 
-use super::chunk::{
-    Block, ChunkData, D, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, H, W,
-};
+use super::chunk::{Block, ChunkData, D, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, H, W};
+use super::visuals::generated_block_index;
+use super::BlockTextureLayout;
 
 #[derive(Component)]
 pub struct ChunkMesh {
@@ -66,6 +66,36 @@ impl BuiltMesh {
                     .map(|i| base + *i - first as u32));
                 continue;
             }
+            let quad_uvs = &self.uvs[first..first + 4];
+            let uv_varies = quad_uvs.iter().skip(1).any(|uv| {
+                (uv[0] - quad_uvs[0][0]).abs() > 1e-5
+                    || (uv[1] - quad_uvs[0][1]).abs() > 1e-5
+            });
+            let span = 1.0 / ATLAS_COLS as f32;
+            // Keep a 2% gutter inside each atlas tile to prevent neighboring tiles bleeding.
+            let inset = span * 0.02;
+            if uv_varies {
+                let min_uv = Vec2::new(
+                    quad_uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min),
+                    quad_uvs.iter().map(|uv| uv[1]).fold(f32::INFINITY, f32::min),
+                );
+                let tile = (min_uv - Vec2::splat(10.0)).floor();
+                let base = positions.len() as u32;
+                positions.extend_from_slice(&self.positions[first..first + 4]);
+                normals.extend_from_slice(&self.normals[first..first + 4]);
+                for uv in quad_uvs {
+                    let local = (Vec2::from_array(*uv) - Vec2::splat(10.0) - tile)
+                        .clamp(Vec2::ZERO, Vec2::ONE);
+                    uvs.push(
+                        (tile * span + Vec2::splat(inset) + local * (span - 2.0 * inset))
+                            .to_array(),
+                    );
+                }
+                indices.extend(self.indices[q * 6..q * 6 + 6].iter()
+                    .map(|i| base + *i - first as u32));
+                continue;
+            }
+
             let p = Vec3::from_array(self.positions[first]);
             let edge_u = Vec3::from_array(self.positions[first + 1]) - p;
             let edge_v = Vec3::from_array(self.positions[first + 3]) - p;
@@ -752,22 +782,25 @@ pub fn build_chunk_mesh(
     chunk: &ChunkData,
     world: &super::chunk::VoxelWorld,
     tile_size: u32,
+    texture_layout: &BlockTextureLayout,
 ) -> ChunkMeshes {
-    build_chunk_mesh_impl(chunk, world, tile_size)
+    build_chunk_mesh_impl(chunk, world, tile_size, texture_layout)
 }
 
 pub fn build_chunk_mesh_with_borders(
     chunk: &ChunkData,
     borders: &ChunkBorders,
     tile_size: u32,
+    texture_layout: &BlockTextureLayout,
 ) -> ChunkMeshes {
-    build_chunk_mesh_impl(chunk, borders, tile_size)
+    build_chunk_mesh_impl(chunk, borders, tile_size, texture_layout)
 }
 
 fn build_chunk_mesh_impl<S: MeshVoxelSource>(
     chunk: &ChunkData,
     source: &S,
     tile_size: u32,
+    texture_layout: &BlockTextureLayout,
 ) -> ChunkMeshes {
     let mut opaque = empty_built();
     let mut water = empty_built();
@@ -782,7 +815,11 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                 if max_non_air_y.is_none() {
                     max_non_air_y = Some(y);
                 }
-                if b == Block::TORCH || b == Block::CACTUS || b.is_decoration() {
+                if b == Block::TORCH
+                    || b == Block::CACTUS
+                    || b.is_decoration()
+                    || generated_geometry(b).is_some()
+                {
                     has_special = true;
                 }
             }
@@ -818,6 +855,24 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
             for z in 0..D as i32 {
                 for x in 0..W as i32 {
                     let block = chunk.get(x, y, z);
+                    if let Some(shape) = generated_geometry(block) {
+                        let (sky, blk) = source.light_at(chunk, x, y, z);
+                        emit_generated_shape(
+                            &mut opaque,
+                            block,
+                            shape,
+                            x as f32,
+                            y as f32,
+                            z as f32,
+                            tile_size,
+                            sky,
+                            blk,
+                            chunk,
+                            source,
+                            texture_layout,
+                        );
+                        continue;
+                    }
                     if block.is_decoration() {
                         let (sky, blk) = source.light_at(chunk, x, y, z);
                         if block == Block::PEBBLES || block == Block::SMALL_ROCK {
@@ -831,6 +886,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                                 &face_normals,
                                 sky,
                                 blk,
+                                texture_layout,
                             );
                         } else {
                             emit_cross_quad(
@@ -842,6 +898,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                                 tile_size,
                                 sky,
                                 blk,
+                                texture_layout,
                             );
                         }
                         continue;
@@ -913,7 +970,10 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         opaque.positions.extend(positions);
                         opaque.normals.extend([face_normals[face]; 4]);
                         opaque.colors.extend([face_color(face, 3); 4]);
-                        opaque.uvs.extend(uv_quad(texture_slot(block, face), tile_size));
+                        opaque.uvs.extend(uv_quad(
+                            texture_slot(block, face, texture_layout),
+                            tile_size,
+                        ));
                         opaque.light_uvs.extend([luv; 4]);
                         opaque
                             .indices
@@ -929,7 +989,10 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             ];
                             opaque.normals.extend([back_normal; 4]);
                             opaque.colors.extend([face_color(face, 3); 4]);
-                            opaque.uvs.extend(uv_quad(texture_slot(block, face), tile_size));
+                            opaque.uvs.extend(uv_quad(
+                                texture_slot(block, face, texture_layout),
+                                tile_size,
+                            ));
                             opaque.light_uvs.extend([luv; 4]);
                             opaque.indices.extend([
                                 back_base + 2,
@@ -970,17 +1033,18 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         || block == Block::TORCH
                         || block == Block::CACTUS
                         || block.is_decoration()
+                        || generated_geometry(block).is_some()
                     {
                         continue;
                     }
                     let is_trans = block.is_translucent();
                     let is_leaves = block.is_leaves();
                     let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
+                    let neighbour_occludes = neighbour.is_some_and(occludes_full_cube_face);
                     let should_cull = if is_trans || !block.is_opaque() {
-                        neighbour
-                            .is_some_and(|other| other.is_opaque_for_culling() || other == block)
+                        neighbour_occludes || neighbour.is_some_and(|other| other == block)
                     } else {
-                        neighbour.is_some_and(|other| other.is_opaque_for_culling())
+                        neighbour_occludes
                     };
                     if should_cull {
                         continue;
@@ -998,7 +1062,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         compute_face_smooth_light(chunk, source, x, y, z, face);
 
                     mask[v * u_len + u] = Some(MaskCell {
-                        slot: texture_slot(block, face) as u16,
+                        slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
                         lowered_water,
@@ -1160,16 +1224,104 @@ fn emit_cross_quad(
     tile_size: u32,
     sky: u8,
     blk: u8,
+    texture_layout: &BlockTextureLayout,
 ) {
-    let slot = texture_slot(block, 2);
-    let uvs = uv_quad(slot, tile_size);
+    let id = generated_item_id(block).unwrap_or("");
     let normal_a = [0.707f32, 0.0, 0.707];
     let normal_b = [-0.707f32, 0.0, 0.707];
-
     let col_top = [1.0f32, 1.0, 1.0, 1.0];
     let col_bot = [0.85f32, 0.85, 0.85, 1.0];
     let luv_veg = [sky as f32 / 15.0, 2.0 + blk as f32 / 15.0];
 
+    let top_slot = texture_slot(block, 2, texture_layout);
+    let bottom_slot = texture_slot(block, 3, texture_layout);
+    if is_two_block_plant(id) && top_slot != bottom_slot {
+        let lower_front = bottom_slot;
+        let lower_back = bottom_slot;
+        let upper_front = top_slot;
+        let upper_back = top_slot;
+        let lower_front_uv = uv_quad(lower_front, tile_size);
+        let lower_back_uv = uv_quad(lower_back, tile_size);
+        let upper_front_uv = uv_quad(upper_front, tile_size);
+        let upper_back_uv = uv_quad(upper_back, tile_size);
+        for base_y in [fy, fy + 1.0] {
+            let (front_uv, back_uv) = if base_y == fy {
+                (&lower_front_uv, &lower_back_uv)
+            } else {
+                (&upper_front_uv, &upper_back_uv)
+            };
+            emit_cross_plane(
+                mesh,
+                fx,
+                base_y,
+                fz,
+                1.0,
+                0.76,
+                true,
+                front_uv,
+                back_uv,
+                normal_a,
+                col_top,
+                col_bot,
+                luv_veg,
+            );
+            emit_cross_plane(
+                mesh,
+                fx,
+                base_y,
+                fz,
+                1.0,
+                0.76,
+                false,
+                front_uv,
+                back_uv,
+                normal_b,
+                col_top,
+                col_bot,
+                luv_veg,
+            );
+        }
+        if id == "sunflower" {
+            let front_uv = uv_quad(top_slot, tile_size);
+            let back_uv = uv_quad(top_slot, tile_size);
+            emit_cross_plane(
+                mesh,
+                fx,
+                fy + 1.28,
+                fz,
+                0.58,
+                0.50,
+                true,
+                &front_uv,
+                &back_uv,
+                normal_a,
+                col_top,
+                col_bot,
+                luv_veg,
+            );
+            emit_cross_plane(
+                mesh,
+                fx,
+                fy + 1.28,
+                fz,
+                0.58,
+                0.50,
+                false,
+                &front_uv,
+                &back_uv,
+                normal_b,
+                col_top,
+                col_bot,
+                luv_veg,
+            );
+        }
+        return;
+    }
+
+    let front_slot = texture_slot(block, 4, texture_layout);
+    let back_slot = texture_slot(block, 5, texture_layout);
+    let front_uvs = uv_quad(front_slot, tile_size);
+    let back_uvs = uv_quad(back_slot, tile_size);
     let h = match block {
         Block::TALL_GRASS | Block::FERN => 0.92,
         Block::BUSH => 0.95,
@@ -1177,8 +1329,50 @@ fn emit_cross_quad(
         _ => 0.82,
     };
 
-    emit_cross_plane(mesh, fx, fy, fz, h, true, &uvs, normal_a, col_top, col_bot, luv_veg);
-    emit_cross_plane(mesh, fx, fy, fz, h, false, &uvs, normal_b, col_top, col_bot, luv_veg);
+    emit_cross_plane(
+        mesh,
+        fx,
+        fy,
+        fz,
+        h,
+        0.76,
+        true,
+        &front_uvs,
+        &back_uvs,
+        normal_a,
+        col_top,
+        col_bot,
+        luv_veg,
+    );
+    emit_cross_plane(
+        mesh,
+        fx,
+        fy,
+        fz,
+        h,
+        0.76,
+        false,
+        &front_uvs,
+        &back_uvs,
+        normal_b,
+        col_top,
+        col_bot,
+        luv_veg,
+    );
+}
+
+fn is_two_block_plant(id: &str) -> bool {
+    matches!(
+        id,
+        "large_fern"
+            | "lilac"
+            | "peony"
+            | "rose_bush"
+            | "sunflower"
+            | "pitcher_plant"
+            | "tall_grass"
+            | "tall_dry_grass"
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1188,17 +1382,20 @@ fn emit_cross_plane(
     fy: f32,
     fz: f32,
     height: f32,
+    width: f32,
     diag_a: bool,
-    uvs: &[[f32; 2]; 4],
+    front_uvs: &[[f32; 2]; 4],
+    back_texture_uvs: &[[f32; 2]; 4],
     normal: [f32; 3],
     col_top: [f32; 4],
     col_bot: [f32; 4],
     luv_veg: [f32; 2],
 ) {
+    let margin = (1.0 - width) * 0.5;
     let (x0, z0, x1, z1) = if diag_a {
-        (fx + 0.12, fz + 0.12, fx + 0.88, fz + 0.88)
+        (fx + margin, fz + margin, fx + 1.0 - margin, fz + 1.0 - margin)
     } else {
-        (fx + 0.88, fz + 0.12, fx + 0.12, fz + 0.88)
+        (fx + 1.0 - margin, fz + margin, fx + margin, fz + 1.0 - margin)
     };
 
     // Tiny micro-offset separates front and back faces along the plane normal to prevent
@@ -1221,13 +1418,18 @@ fn emit_cross_plane(
         [x0 - ox, fy + height, z0 - oz],
         [x0 - ox, fy, z0 - oz],
     ];
-    let back_uvs = [uvs[3], uvs[2], uvs[1], uvs[0]];
+    let back_uvs = [
+        back_texture_uvs[3],
+        back_texture_uvs[2],
+        back_texture_uvs[1],
+        back_texture_uvs[0],
+    ];
 
     let base_front = mesh.positions.len() as u32;
     mesh.positions.extend(front_positions);
     mesh.normals.extend([foliage_normal; 4]);
     mesh.colors.extend([col_bot, col_top, col_top, col_bot]);
-    mesh.uvs.extend(uvs);
+    mesh.uvs.extend(front_uvs);
     mesh.light_uvs.extend([luv_veg; 4]);
     mesh.indices.extend([
         base_front,
@@ -1265,8 +1467,9 @@ fn emit_flat_deco(
     face_normals: &[[f32; 3]; 6],
     sky: u8,
     blk: u8,
+    texture_layout: &BlockTextureLayout,
 ) {
-    let slot = texture_slot(block, 2);
+    let slot = texture_slot(block, 2, texture_layout);
     let uvs = uv_quad(slot, tile_size);
     let h_val = ((fx as i32).wrapping_mul(73856093) ^ (fz as i32).wrapping_mul(19349663)).unsigned_abs();
     let jx = ((h_val % 5) as f32 - 2.0) * 0.03;
@@ -1340,15 +1543,15 @@ fn block_for_mesh(
         .map(|neighbour| neighbour.get(local_x, y, local_z))
 }
 
-fn texture_slot(block: Block, face: usize) -> usize {
-    if let Some(index) = block
-        .0
-        .checked_sub(GENERATED_BLOCK_START_ID)
-        .map(usize::from)
-    {
-        if index < GENERATED_BLOCKS.len() {
-            return 59 + index;
-        }
+fn generated_item_id(block: Block) -> Option<&'static str> {
+    generated_block_index(block.0).and_then(|index| GENERATED_BLOCKS.get(index).map(|info| info.item_id))
+}
+
+fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) -> usize {
+    if let Some(index) = generated_block_index(block.0) {
+        return texture_layout
+            .generated_face_slot(index, face)
+            .unwrap_or(59 + index);
     }
 
     match block {
@@ -1420,17 +1623,376 @@ fn texture_slot(block: Block, face: usize) -> usize {
     }
 }
 
-fn uv_quad(slot: usize, tile_size: u32) -> [[f32; 2]; 4] {
-    let cols = ATLAS_COLS as f32;
-    let atlas_size = (tile_size * ATLAS_COLS) as f32;
-    let inset = 1.5 / atlas_size;
-    let col = (slot % ATLAS_COLS as usize) as f32;
-    let row = (slot / ATLAS_COLS as usize) as f32;
-    let u0 = col / cols + inset;
-    let v0 = row / cols + inset;
-    let u1 = (col + 1.0) / cols - inset;
-    let v1 = (row + 1.0) / cols - inset;
-    [[u0, v1], [u0, v0], [u1, v0], [u1, v1]]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GeneratedGeometry {
+    EnchantingTable,
+    Slab,
+    Stairs,
+    PressurePlate,
+    Trapdoor,
+    Door,
+    Button,
+    Rail,
+    Fence,
+    FenceGate,
+    Wall,
+    Pane,
+    Sign,
+    HangingSign,
+    Carpet,
+    Bed,
+    Cake,
+    Farmland,
+    Anvil,
+}
+
+fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
+    let id = generated_item_id(block)?;
+    Some(if id == "enchanting_table" {
+        GeneratedGeometry::EnchantingTable
+    } else if id.ends_with("_slab") {
+        GeneratedGeometry::Slab
+    } else if id.ends_with("_stairs") {
+        GeneratedGeometry::Stairs
+    } else if id.ends_with("_pressure_plate") {
+        GeneratedGeometry::PressurePlate
+    } else if id.ends_with("_trapdoor") {
+        GeneratedGeometry::Trapdoor
+    } else if id.ends_with("_door") {
+        GeneratedGeometry::Door
+    } else if id.ends_with("_button") {
+        GeneratedGeometry::Button
+    } else if id == "rail" || id.ends_with("_rail") {
+        GeneratedGeometry::Rail
+    } else if id.ends_with("_fence_gate") {
+        GeneratedGeometry::FenceGate
+    } else if id.ends_with("_fence") {
+        GeneratedGeometry::Fence
+    } else if id.ends_with("_wall") {
+        GeneratedGeometry::Wall
+    } else if id == "iron_bars" || id.ends_with("_pane") {
+        GeneratedGeometry::Pane
+    } else if id.ends_with("_hanging_sign") {
+        GeneratedGeometry::HangingSign
+    } else if id.ends_with("_sign") {
+        GeneratedGeometry::Sign
+    } else if id.ends_with("_carpet") {
+        GeneratedGeometry::Carpet
+    } else if id.ends_with("_bed") {
+        GeneratedGeometry::Bed
+    } else if id == "cake" {
+        GeneratedGeometry::Cake
+    } else if id == "farmland" || id == "dirt_path" {
+        GeneratedGeometry::Farmland
+    } else if id == "anvil" || id.ends_with("_anvil") {
+        GeneratedGeometry::Anvil
+    } else {
+        return None;
+    })
+}
+
+fn occludes_full_cube_face(block: Block) -> bool {
+    block.is_opaque_for_culling() && generated_geometry(block).is_none()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_generated_shape<S: MeshVoxelSource>(
+    mesh: &mut BuiltMesh,
+    block: Block,
+    shape: GeneratedGeometry,
+    fx: f32,
+    fy: f32,
+    fz: f32,
+    tile_size: u32,
+    sky: u8,
+    blk: u8,
+    chunk: &ChunkData,
+    source: &S,
+    texture_layout: &BlockTextureLayout,
+) {
+    let normals = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let light = [sky as f32 / 15.0, blk as f32 / 15.0];
+    let (ix, iy, iz) = (fx as i32, fy as i32, fz as i32);
+    macro_rules! add_box {
+        ($x0:expr, $y0:expr, $z0:expr, $x1:expr, $y1:expr, $z1:expr) => {
+            emit_shape_box(
+                mesh,
+                block,
+                fx,
+                fy,
+                fz,
+                $x0,
+                $y0,
+                $z0,
+                $x1,
+                $y1,
+                $z1,
+                tile_size,
+                ix,
+                iy,
+                iz,
+                light,
+                chunk,
+                source,
+                texture_layout,
+                &normals,
+            )
+        };
+    }
+
+    match shape {
+        GeneratedGeometry::EnchantingTable => {
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.75, 1.0);
+            emit_enchanting_table_book(
+                mesh,
+                fx,
+                fy,
+                fz,
+                texture_layout.enchanting_table_book_slot(),
+                light,
+                &normals,
+                tile_size,
+            );
+        }
+        GeneratedGeometry::Slab => add_box!(0.0, 0.0, 0.0, 1.0, 0.5, 1.0),
+        GeneratedGeometry::Stairs => {
+            // A default-facing stair: a lower half-block plus a raised rear half.
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.5, 1.0);
+            add_box!(0.0, 0.5, 0.0, 1.0, 1.0, 0.5);
+        }
+        GeneratedGeometry::PressurePlate => {
+            add_box!(0.0625, 0.0, 0.0625, 0.9375, 0.0625, 0.9375)
+        }
+        GeneratedGeometry::Trapdoor => add_box!(0.0, 0.0, 0.0, 1.0, 0.1875, 1.0),
+        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625),
+        GeneratedGeometry::Button => {
+            add_box!(0.3125, 0.3125, 0.8125, 0.6875, 0.6875, 0.9375)
+        }
+        GeneratedGeometry::Rail => {
+            for x in [0.08, 0.32, 0.56, 0.80] {
+                add_box!(x, 0.0, 0.16, x + 0.12, 0.055, 0.84);
+            }
+            add_box!(0.0, 0.045, 0.19, 1.0, 0.13, 0.29);
+            add_box!(0.0, 0.045, 0.71, 1.0, 0.13, 0.81);
+        }
+        GeneratedGeometry::Fence => {
+            add_box!(0.375, 0.0, 0.375, 0.625, 1.0, 0.625);
+            add_box!(0.0, 0.35, 0.40, 1.0, 0.48, 0.60);
+            add_box!(0.0, 0.72, 0.40, 1.0, 0.85, 0.60);
+            add_box!(0.40, 0.35, 0.0, 0.60, 0.48, 1.0);
+            add_box!(0.40, 0.72, 0.0, 0.60, 0.85, 1.0);
+        }
+        GeneratedGeometry::FenceGate => {
+            add_box!(0.06, 0.0, 0.375, 0.20, 1.0, 0.625);
+            add_box!(0.80, 0.0, 0.375, 0.94, 1.0, 0.625);
+            add_box!(0.20, 0.30, 0.40, 0.80, 0.43, 0.60);
+            add_box!(0.20, 0.67, 0.40, 0.80, 0.80, 0.60);
+        }
+        GeneratedGeometry::Wall => {
+            add_box!(0.25, 0.0, 0.25, 0.75, 0.875, 0.75);
+            add_box!(0.0, 0.0, 0.40, 1.0, 0.75, 0.60);
+            add_box!(0.40, 0.0, 0.0, 0.60, 0.75, 1.0);
+        }
+        GeneratedGeometry::Pane => {
+            add_box!(0.4375, 0.0, 0.0, 0.5625, 1.0, 1.0);
+            add_box!(0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625);
+        }
+        GeneratedGeometry::Sign => {
+            add_box!(0.10, 0.30, 0.4375, 0.90, 0.90, 0.5625);
+            add_box!(0.4375, 0.0, 0.4375, 0.5625, 0.34, 0.5625);
+        }
+        GeneratedGeometry::HangingSign => {
+            add_box!(0.30, 0.68, 0.40, 0.36, 1.0, 0.46);
+            add_box!(0.64, 0.68, 0.54, 0.70, 1.0, 0.60);
+            add_box!(0.10, 0.30, 0.375, 0.90, 0.72, 0.625);
+        }
+        GeneratedGeometry::Carpet => add_box!(0.0, 0.0, 0.0, 1.0, 0.0625, 1.0),
+        GeneratedGeometry::Bed => {
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.5, 1.0);
+            add_box!(0.0, 0.5, 0.0, 0.5, 0.625, 0.35);
+        }
+        GeneratedGeometry::Cake => add_box!(0.0625, 0.0, 0.0625, 0.9375, 0.5, 0.9375),
+        GeneratedGeometry::Farmland => add_box!(0.0, 0.0, 0.0, 1.0, 0.9375, 1.0),
+        GeneratedGeometry::Anvil => {
+            add_box!(0.25, 0.0, 0.25, 0.75, 0.125, 0.75);
+            add_box!(0.3125, 0.125, 0.3125, 0.6875, 0.625, 0.6875);
+            add_box!(0.125, 0.625, 0.1875, 0.875, 0.8125, 0.8125);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_shape_box<S: MeshVoxelSource>(
+    mesh: &mut BuiltMesh,
+    block: Block,
+    fx: f32,
+    fy: f32,
+    fz: f32,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+    tile_size: u32,
+    ix: i32,
+    iy: i32,
+    iz: i32,
+    light: [f32; 2],
+    chunk: &ChunkData,
+    source: &S,
+    texture_layout: &BlockTextureLayout,
+    normals: &[[f32; 3]; 6],
+) {
+    if x1 <= x0 || y1 <= y0 || z1 <= z0 {
+        return;
+    }
+    let directions = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+    for face in 0..6 {
+        let touches_cell_border = match face {
+            0 => x1 >= 1.0,
+            1 => x0 <= 0.0,
+            2 => y1 >= 1.0,
+            3 => y0 <= 0.0,
+            4 => z1 >= 1.0,
+            _ => z0 <= 0.0,
+        };
+        let (dx, dy, dz) = directions[face];
+        if touches_cell_border
+            && source
+                .block_at(chunk, ix + dx, iy + dy, iz + dz)
+                .is_some_and(occludes_full_cube_face)
+        {
+            continue;
+        }
+        let positions = box_quad(fx + x0, fy + y0, fz + z0, fx + x1, fy + y1, fz + z1, face);
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend(positions);
+        mesh.normals.extend([normals[face]; 4]);
+        mesh.colors.extend([face_color(face, 3); 4]);
+        mesh.uvs.extend(uv_quad(texture_slot(block, face, texture_layout), tile_size));
+        mesh.light_uvs.extend([light; 4]);
+        mesh.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_enchanting_table_book(
+    mesh: &mut BuiltMesh,
+    fx: f32,
+    fy: f32,
+    fz: f32,
+    texture_slot: usize,
+    light: [f32; 2],
+    normals: &[[f32; 3]; 6],
+    tile_size: u32,
+) {
+    // A small raised spine and two pitched page leaves give the block its recognizable
+    // floating open-book silhouette without changing its persisted block representation.
+    emit_uniform_box(
+        mesh,
+        texture_slot,
+        fx + 0.465,
+        fy + 0.79,
+        fz + 0.25,
+        fx + 0.535,
+        fy + 1.02,
+        fz + 0.75,
+        light,
+        normals,
+        tile_size,
+    );
+    let left = [
+        [fx + 0.18, fy + 0.87, fz + 0.25],
+        [fx + 0.18, fy + 0.87, fz + 0.75],
+        [fx + 0.50, fy + 1.04, fz + 0.75],
+        [fx + 0.50, fy + 1.04, fz + 0.25],
+    ];
+    let right = [
+        [fx + 0.50, fy + 1.04, fz + 0.25],
+        [fx + 0.50, fy + 1.04, fz + 0.75],
+        [fx + 0.82, fy + 0.87, fz + 0.75],
+        [fx + 0.82, fy + 0.87, fz + 0.25],
+    ];
+    emit_double_sided_panel(mesh, left, texture_slot, light, tile_size);
+    emit_double_sided_panel(mesh, right, texture_slot, light, tile_size);
+}
+
+fn emit_uniform_box(
+    mesh: &mut BuiltMesh,
+    texture_slot: usize,
+    x0: f32,
+    y0: f32,
+    z0: f32,
+    x1: f32,
+    y1: f32,
+    z1: f32,
+    light: [f32; 2],
+    normals: &[[f32; 3]; 6],
+    tile_size: u32,
+) {
+    for face in 0..6 {
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend(box_quad(x0, y0, z0, x1, y1, z1, face));
+        mesh.normals.extend([normals[face]; 4]);
+        mesh.colors.extend([face_color(face, 3); 4]);
+        mesh.uvs.extend(uv_quad(texture_slot, tile_size));
+        mesh.light_uvs.extend([light; 4]);
+        mesh.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+fn emit_double_sided_panel(
+    mesh: &mut BuiltMesh,
+    positions: [[f32; 3]; 4],
+    texture_slot: usize,
+    light: [f32; 2],
+    tile_size: u32,
+) {
+    let edge_a = Vec3::from_array(positions[1]) - Vec3::from_array(positions[0]);
+    let edge_b = Vec3::from_array(positions[3]) - Vec3::from_array(positions[0]);
+    let normal = edge_a.cross(edge_b).normalize_or_zero();
+    let uvs = uv_quad(texture_slot, tile_size);
+    let front = mesh.positions.len() as u32;
+    mesh.positions.extend(positions);
+    mesh.normals.extend([normal.to_array(); 4]);
+    mesh.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
+    mesh.uvs.extend(uvs);
+    mesh.light_uvs.extend([light; 4]);
+    mesh.indices.extend([front, front + 1, front + 2, front, front + 2, front + 3]);
+
+    let back_positions = [positions[0], positions[3], positions[2], positions[1]];
+    let back_uvs = [uvs[0], uvs[3], uvs[2], uvs[1]];
+    let back = mesh.positions.len() as u32;
+    mesh.positions.extend(back_positions);
+    mesh.normals.extend([(-normal).to_array(); 4]);
+    mesh.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
+    mesh.uvs.extend(back_uvs);
+    mesh.light_uvs.extend([light; 4]);
+    mesh.indices.extend([back, back + 1, back + 2, back, back + 2, back + 3]);
+}
+
+fn uv_quad(slot: usize, _tile_size: u32) -> [[f32; 2]; 4] {
+    // UVs >= 10 encode atlas tile coordinates in their integer part and the
+    // per-vertex in-tile UV in their fractional part. The shader can then animate
+    // any face, including plants and custom non-cube meshes, without CPU re-meshing.
+    let col = (slot % ATLAS_COLS as usize) as f32 + 10.0;
+    let row = (slot / ATLAS_COLS as usize) as f32 + 10.0;
+    [
+        [col, row + 1.0],
+        [col, row],
+        [col + 1.0, row],
+        [col + 1.0, row + 1.0],
+    ]
 }
 
 fn greedy_uv_quad(slot: usize) -> [[f32; 2]; 4] {
@@ -1439,26 +2001,22 @@ fn greedy_uv_quad(slot: usize) -> [[f32; 2]; 4] {
     [[col, row]; 4]
 }
 
-fn torch_uv_quad(slot: usize, face: usize, tile_size: u32) -> [[f32; 2]; 4] {
-    let cols = ATLAS_COLS as f32;
-    let atlas_size = (tile_size * ATLAS_COLS) as f32;
-    let inset = 0.5 / atlas_size;
-    let col = (slot % ATLAS_COLS as usize) as f32;
-    let row = (slot / ATLAS_COLS as usize) as f32;
-    let u0 = col / cols + (7.0 / 16.0) / cols + inset;
-    let u1 = col / cols + (9.0 / 16.0) / cols - inset;
+fn torch_uv_quad(slot: usize, face: usize, _tile_size: u32) -> [[f32; 2]; 4] {
+    let col = (slot % ATLAS_COLS as usize) as f32 + 10.0;
+    let row = (slot / ATLAS_COLS as usize) as f32 + 10.0;
+    let u0 = 7.0 / 16.0;
+    let u1 = 9.0 / 16.0;
     let (v0, v1) = if face == 2 {
-        (
-            row / cols + (6.0 / 16.0) / cols + inset,
-            row / cols + (8.0 / 16.0) / cols - inset,
-        )
+        (6.0 / 16.0, 8.0 / 16.0)
     } else {
-        (
-            row / cols + (6.0 / 16.0) / cols + inset,
-            (row + 1.0) / cols - inset,
-        )
+        (6.0 / 16.0, 1.0)
     };
-    [[u0, v1], [u0, v0], [u1, v0], [u1, v1]]
+    [
+        [col + u0, row + v1],
+        [col + u0, row + v0],
+        [col + u1, row + v0],
+        [col + u1, row + v1],
+    ]
 }
 
 fn box_quad(
@@ -1489,8 +2047,9 @@ mod rt_tests {
     fn generated_block_textures_use_unique_slots_inside_the_expanded_atlas() {
         let first = Block::from_item_id("acacia_button").unwrap();
         let last = Block::from_item_id("zombie_head").unwrap();
-        let first_slot = texture_slot(first, 0);
-        let last_slot = texture_slot(last, 0);
+        let layout = BlockTextureLayout::default();
+        let first_slot = texture_slot(first, 0, &layout);
+        let last_slot = texture_slot(last, 0, &layout);
         assert_eq!(first_slot, 59);
         assert_eq!(last_slot, 59 + GENERATED_BLOCKS.len() - 1);
         assert!(last_slot < (ATLAS_COLS * ATLAS_COLS) as usize);
@@ -1508,7 +2067,8 @@ mod rt_tests {
         chunk.set(1, 1, 1, flower);
         chunk.set(3, 1, 1, stone);
         let world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
-        let mesh = build_chunk_mesh(&chunk, &world, 64);
+        let layout = BlockTextureLayout::default();
+        let mesh = build_chunk_mesh(&chunk, &world, 64, &layout);
         // Two crossed, double-sided quads for the flower and six faces for the cube.
         assert_eq!(mesh.opaque.positions.len(), 40);
         assert!(!mesh.opaque.indices.is_empty());
@@ -1575,9 +2135,10 @@ mod rt_tests {
         }
         crate::lighting::propagate_world(&mut world.loaded);
         let center = world.loaded.get(&(0, 0)).unwrap();
-        let m_world = build_chunk_mesh(center, &world, 64);
+        let layout = BlockTextureLayout::default();
+        let m_world = build_chunk_mesh(center, &world, 64, &layout);
         let borders = ChunkBorders::from_world(&world, 0, 0);
-        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64);
+        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64, &layout);
         assert_eq!(m_world.opaque.positions, m_borders.opaque.positions);
         assert_eq!(m_world.opaque.light_uvs, m_borders.opaque.light_uvs);
         assert_eq!(m_world.water.positions, m_borders.water.positions);

@@ -12,9 +12,14 @@ use std::{
 };
 use zip::ZipArchive;
 
-/// The 34x34 atlas holds 59 existing texture slots plus all 1,083 new block textures
-/// in 64px tiles while keeping the GPU texture footprint modest.
-pub const ATLAS_COLS: u32 = 34;
+use crate::world::{
+    BlockTextureLayout, GENERATED_BLOCK_TEXTURE_PATHS, LEGACY_TEXTURE_COUNT,
+};
+
+/// Fixed square atlas for legacy slots, Java 26.3 model textures, and animated frames.
+/// Forty-two columns leave room for the resolved default-model face textures and animations
+/// while keeping the three GPU atlases within ~87 MiB.
+pub const ATLAS_COLS: u32 = 42;
 const BLOCK_ATLAS_TILE_SIZE: u32 = 64;
 
 // Compiled into the application so every catalog item has an offline icon fallback.
@@ -37,7 +42,34 @@ pub struct BlockAtlas {
     pub image: Image,
     pub normal_height_image: Image,
     pub orm_image: Image,
+    pub animation_image: Image,
     pub tile_size: u32,
+    pub texture_layout: BlockTextureLayout,
+}
+
+#[derive(Clone)]
+struct LoadedTexture {
+    image: RgbaImage,
+    animation: Option<LoadedAnimation>,
+}
+
+#[derive(Clone)]
+struct LoadedAnimationFrame {
+    image: RgbaImage,
+    frame_time_ticks: u32,
+}
+
+#[derive(Clone)]
+struct LoadedAnimation {
+    frames: Vec<LoadedAnimationFrame>,
+    interpolate: bool,
+}
+
+struct PendingAnimation {
+    base_slot: usize,
+    frames: Vec<LoadedAnimationFrame>,
+    interpolate: bool,
+    texture_path: String,
 }
 
 #[derive(Resource, Default)]
@@ -304,16 +336,18 @@ impl ResourcePack {
         let mut bundled_icons = ZipArchive::new(Cursor::new(BUNDLED_CREATIVE_ICONS)).ok();
         let load_pack_texture = |logical: &str, archive: &mut Option<ZipArchive<fs::File>>| {
             if selected_pack_is_directory {
-                self.load_square_rgba(logical)
+                self.root
+                    .as_deref()
+                    .and_then(|root| load_texture_from_directory(root, logical))
             } else {
                 archive
                     .as_mut()
-                    .and_then(|archive| load_square_rgba_from_archive(archive, logical))
+                    .and_then(|archive| load_texture_from_archive(archive, logical))
             }
         };
-        let resize_tile = |image: RgbaImage| {
+        let resize_tile = |image: &RgbaImage| {
             image::imageops::resize(
-                &image,
+                image,
                 BLOCK_ATLAS_TILE_SIZE,
                 BLOCK_ATLAS_TILE_SIZE,
                 image::imageops::FilterType::Nearest,
@@ -321,10 +355,13 @@ impl ResourcePack {
         };
 
         let texture_count = PATHS.len() + crate::world::GENERATED_BLOCKS.len();
-        let mut paths = Vec::with_capacity(texture_count);
-        let mut decoded = Vec::with_capacity(texture_count);
+        debug_assert_eq!(PATHS.len(), LEGACY_TEXTURE_COUNT);
+        let capacity = (ATLAS_COLS * ATLAS_COLS) as usize;
+        let mut paths = Vec::with_capacity(texture_count + 320);
+        let mut decoded = Vec::with_capacity(texture_count + 320);
+
         for path in PATHS {
-            let img = if path == "block/short_grass" {
+            let texture = if path == "block/short_grass" {
                 load_pack_texture("block/short_grass", &mut selected_pack_zip)
                     .or_else(|| load_pack_texture("block/grass", &mut selected_pack_zip))
                     .or_else(|| load_pack_texture("block/tall_grass", &mut selected_pack_zip))
@@ -332,8 +369,9 @@ impl ResourcePack {
                 load_pack_texture(path, &mut selected_pack_zip)
             };
             paths.push(path.to_string());
-            decoded.push(img.map(|image| resize_tile(image)));
+            decoded.push(texture);
         }
+
         for block in crate::world::GENERATED_BLOCKS {
             let block_path = format!("block/{}", block.item_id);
             let item_path = format!("item/{}", block.item_id);
@@ -344,88 +382,129 @@ impl ResourcePack {
             if texture.is_none() {
                 texture = bundled_icons
                     .as_mut()
-                    .and_then(|archive| load_bundled_item_icon(archive, block.item_id));
+                    .and_then(|archive| load_bundled_item_icon(archive, block.item_id))
+                    .map(|image| LoadedTexture {
+                        image,
+                        animation: None,
+                    });
             }
             paths.push(block_path);
-            decoded.push(texture.map(|image| resize_tile(image)));
+            decoded.push(texture);
         }
-        let cell = BLOCK_ATLAS_TILE_SIZE;
-        let overlay = load_pack_texture("block/grass_block_side_overlay", &mut selected_pack_zip)
-            .map(resize_tile);
-        // Keep atlas square (ATLAS_COLS x ATLAS_COLS) so UV tile_span = 1.0 / ATLAS_COLS matches everywhere.
-        let atlas_rows = ATLAS_COLS;
-        let mut atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
-        let mut normal_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
-        let mut orm_atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
-        for (i, source) in decoded.into_iter().enumerate() {
-            let mut tile = match source {
-                Some(image) => {
-                    image::imageops::resize(&image, cell, cell, image::imageops::FilterType::Nearest)
-                }
-                None => fallback_tile(&paths[i], cell),
+
+        // Reuse the atlas slots for resolved vanilla model texture paths wherever possible.
+        // This mapping was generated from Java 26.3 blockstates/models, not guessed from
+        // filename suffixes; missing custom-pack textures fall back to the item's base slot.
+        let mut texture_slots_by_path = HashMap::<String, u16>::with_capacity(paths.len() + 512);
+        for (slot, path) in paths.iter().enumerate() {
+            texture_slots_by_path
+                .entry(path.clone())
+                .or_insert(slot as u16);
+        }
+
+        let mut model_texture_slot = |logical: &str, fallback_slot: u16| -> u16 {
+            if let Some(slot) = texture_slots_by_path.get(logical) {
+                return *slot;
+            }
+            // Keep the enchanting-book slot available even when a custom pack has a
+            // particularly large set of model-specific textures.
+            if paths.len() + 1 >= capacity {
+                return fallback_slot;
+            }
+            let Some(texture) = load_pack_texture(logical, &mut selected_pack_zip) else {
+                return fallback_slot;
             };
-            match i {
-                0 => tint_rgb(&mut tile, [0.58, 0.85, 0.34]),
-                1 => {
-                    if let Some(ref overlay_tile) = overlay {
-                        composite_tinted(&mut tile, overlay_tile, [0.58, 0.85, 0.34]);
+            let slot = paths.len() as u16;
+            paths.push(logical.to_string());
+            decoded.push(Some(texture));
+            texture_slots_by_path.insert(logical.to_string(), slot);
+            slot
+        };
+
+        let mut generated_face_slots = Vec::with_capacity(crate::world::GENERATED_BLOCKS.len());
+        for (index, block) in crate::world::GENERATED_BLOCKS.iter().enumerate() {
+            let base_slot = (LEGACY_TEXTURE_COUNT + index) as u16;
+            let model_paths = GENERATED_BLOCK_TEXTURE_PATHS
+                .get(index)
+                .filter(|entry| entry.item_id == block.item_id);
+            let mut slots = [base_slot; 6];
+            if let Some(model_paths) = model_paths {
+                for (face, logical) in model_paths.faces.iter().enumerate() {
+                    if !logical.is_empty() {
+                        slots[face] = model_texture_slot(logical, base_slot);
                     }
                 }
-                5 => {
-                    // oak leaves — preserve transparent cutouts
-                    tint_rgb(&mut tile, [0.42, 0.78, 0.25]);
+                if !model_paths.plant_top.is_empty() {
+                    slots[2] = model_texture_slot(model_paths.plant_top, base_slot);
                 }
-                6 => tint_rgb(&mut tile, [0.36, 0.68, 1.31]),
-                13 => {
-                    // spruce leaves — preserve transparent cutouts
-                    tint_rgb(&mut tile, [0.32, 0.56, 0.36]);
+                if !model_paths.plant_bottom.is_empty() {
+                    slots[3] = model_texture_slot(model_paths.plant_bottom, base_slot);
                 }
-                15 => {
-                    // birch leaves — preserve transparent cutouts
-                    tint_rgb(&mut tile, [0.52, 0.82, 0.34]);
-                }
-                26 => {
-                    // tall grass — green tint, KEEP alpha cutout intact (do NOT fill alpha!)
-                    tint_rgb(&mut tile, [0.58, 0.88, 0.34]);
-                }
-                29 => {
-                    // bush (oak_leaves) — darker green tint, KEEP alpha cutout intact
-                    tint_rgb(&mut tile, [0.38, 0.72, 0.22]);
-                }
-                38 => {
-                    // acacia leaves — warm savanna olive-green tint, keep cutouts
-                    tint_rgb(&mut tile, [0.56, 0.74, 0.24]);
-                }
-                41 => {
-                    // jungle leaves — vibrant tropical green tint, keep cutouts
-                    tint_rgb(&mut tile, [0.32, 0.82, 0.20]);
-                }
-                44 => {
-                    // cherry leaves — already pink in resource packs, keep cutouts intact
-                }
-                47 => {
-                    // dark oak leaves — deep forest green tint, keep cutouts
-                    tint_rgb(&mut tile, [0.34, 0.62, 0.22]);
-                }
-                55 => {
-                    // fern — green tint, keep alpha cutout
-                    tint_rgb(&mut tile, [0.46, 0.82, 0.28]);
-                }
-                _ => {}
             }
+            generated_face_slots.push(slots);
+        }
+        drop(model_texture_slot);
 
-            // Normal + height tile: use resource pack `<path>_n` if present, else Sobel from albedo luminance
-            let normal_name = format!("{}_n", paths[i]);
+        let mut book_texture = load_pack_texture(
+            "entity/enchantment/enchanting_table_book",
+            &mut selected_pack_zip,
+        )
+        .or_else(|| load_pack_texture("item/book", &mut selected_pack_zip))
+        .unwrap_or_else(|| LoadedTexture {
+            image: fallback_enchantment_book_tile(BLOCK_ATLAS_TILE_SIZE),
+            animation: None,
+        });
+        book_texture.image = make_enchantment_book_tile(&book_texture.image);
+        if let Some(animation) = &mut book_texture.animation {
+            for frame in &mut animation.frames {
+                frame.image = make_enchantment_book_tile(&frame.image);
+            }
+        }
+        let enchanting_table_book_slot = paths.len() as u16;
+        paths.push("entity/enchantment/enchanting_table_book".to_string());
+        decoded.push(Some(book_texture));
+        let texture_layout = BlockTextureLayout::new(
+            generated_face_slots,
+            enchanting_table_book_slot,
+        );
+
+        let cell = BLOCK_ATLAS_TILE_SIZE;
+        let overlay = load_pack_texture("block/grass_block_side_overlay", &mut selected_pack_zip)
+            .map(|texture| resize_tile(&texture.image));
+        let atlas_size = cell * ATLAS_COLS;
+        let mut atlas = RgbaImage::new(atlas_size, atlas_size);
+        let mut normal_atlas = RgbaImage::new(atlas_size, atlas_size);
+        let mut orm_atlas = RgbaImage::new(atlas_size, atlas_size);
+        let mut pending_animations = Vec::new();
+        let base_tile_count = decoded.len();
+
+        for (slot, source) in decoded.into_iter().enumerate() {
+            let mut source = source.unwrap_or_else(|| LoadedTexture {
+                image: fallback_tile(&paths[slot], cell),
+                animation: None,
+            });
+            let mut tile = resize_tile(&source.image);
+            let animation = source.animation.take();
+            let mut animation_frames = animation.as_ref().map(|animation| {
+                animation
+                    .frames
+                    .iter()
+                    .map(|frame| LoadedAnimationFrame {
+                        image: resize_tile(&frame.image),
+                        frame_time_ticks: frame.frame_time_ticks,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            apply_builtin_tint(slot, &mut tile, animation_frames.as_mut(), overlay.as_ref());
+
+            let normal_name = format!("{}_n", paths[slot]);
             let normal_tile = match load_pack_texture(&normal_name, &mut selected_pack_zip) {
-                Some(nimg) => resize_tile(nimg),
-                None => generate_normal_height_tile(&tile, &paths[i]),
+                Some(normal) => resize_tile(&normal.image),
+                None => generate_normal_height_tile(&tile, &paths[slot]),
             };
-
-            // ORM tile (R = AO, G = Roughness, B = Metallic, A = 255)
-            let orm_tile = generate_orm_tile(&tile, &paths[i]);
-
-            let col = (i as u32 % ATLAS_COLS) as i64;
-            let row = (i as u32 / ATLAS_COLS) as i64;
+            let orm_tile = generate_orm_tile(&tile, &paths[slot]);
+            let col = (slot as u32 % ATLAS_COLS) as i64;
+            let row = (slot as u32 / ATLAS_COLS) as i64;
             image::imageops::replace(&mut atlas, &tile, col * cell as i64, row * cell as i64);
             image::imageops::replace(
                 &mut normal_atlas,
@@ -439,9 +518,90 @@ impl ResourcePack {
                 col * cell as i64,
                 row * cell as i64,
             );
+
+            if let (Some(animation), Some(frames)) = (animation, animation_frames) {
+                if frames.len() > 1 {
+                    pending_animations.push(PendingAnimation {
+                        base_slot: slot,
+                        frames,
+                        interpolate: animation.interpolate,
+                        texture_path: paths[slot].clone(),
+                    });
+                }
+            }
         }
-        let atlas_h = cell * atlas_rows;
+
+        let mut animation_metadata = RgbaImage::new(ATLAS_COLS, ATLAS_COLS * 2);
+        let mut next_animation_slot = base_tile_count;
+        for animation in pending_animations {
+            let frame_count = animation.frames.len();
+            let remaining = capacity.saturating_sub(next_animation_slot);
+            if frame_count < 2 {
+                continue;
+            }
+            if frame_count > u8::MAX as usize {
+                eprintln!(
+                    "resource pack warning: animation {} has {frame_count} frames; atlas metadata supports at most 255",
+                    animation.texture_path
+                );
+                continue;
+            }
+            if frame_count > remaining {
+                eprintln!(
+                    "resource pack warning: animation {} needs {frame_count} atlas slots, only {remaining} remain",
+                    animation.texture_path
+                );
+                continue;
+            }
+            let start_slot = next_animation_slot;
+            for frame in animation.frames {
+                let tile = frame.image;
+                let normal_tile = generate_normal_height_tile(&tile, &animation.texture_path);
+                let orm_tile = generate_orm_tile(&tile, &animation.texture_path);
+                let col = (next_animation_slot as u32 % ATLAS_COLS) as i64;
+                let row = (next_animation_slot as u32 / ATLAS_COLS) as i64;
+                image::imageops::replace(&mut atlas, &tile, col * cell as i64, row * cell as i64);
+                image::imageops::replace(
+                    &mut normal_atlas,
+                    &normal_tile,
+                    col * cell as i64,
+                    row * cell as i64,
+                );
+                image::imageops::replace(
+                    &mut orm_atlas,
+                    &orm_tile,
+                    col * cell as i64,
+                    row * cell as i64,
+                );
+                let frame_time = frame.frame_time_ticks.clamp(1, u16::MAX as u32) as u16;
+                let metadata_x = (next_animation_slot as u32 % ATLAS_COLS) as u32;
+                let metadata_y = (next_animation_slot as u32 / ATLAS_COLS) as u32;
+                animation_metadata.put_pixel(
+                    metadata_x,
+                    metadata_y + ATLAS_COLS,
+                    image::Rgba([
+                        (frame_time & 0xff) as u8,
+                        ((frame_time >> 8) & 0xff) as u8,
+                        0,
+                        0,
+                    ]),
+                );
+                next_animation_slot += 1;
+            }
+
+            let descriptor = image::Rgba([
+                (start_slot & 0xff) as u8,
+                ((start_slot >> 8) & 0xff) as u8,
+                frame_count as u8,
+                u8::from(animation.interpolate),
+            ]);
+            let x = (animation.base_slot as u32 % ATLAS_COLS) as u32;
+            let y = (animation.base_slot as u32 / ATLAS_COLS) as u32;
+            animation_metadata.put_pixel(x, y, descriptor);
+        }
+
         let atlas_w = cell * ATLAS_COLS;
+        let atlas_h = atlas_w;
         let mut image = Image::new(
             Extent3d {
                 width: atlas_w,
@@ -481,11 +641,26 @@ impl ResourcePack {
         );
         orm_image.sampler = ImageSampler::Descriptor(Self::nearest_sampler());
 
+        let mut animation_image = Image::new(
+            Extent3d {
+                width: ATLAS_COLS,
+                height: ATLAS_COLS * 2,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            animation_metadata.into_raw(),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        animation_image.sampler = ImageSampler::Descriptor(Self::nearest_sampler());
+
         BlockAtlas {
             image,
             normal_height_image,
             orm_image,
+            animation_image,
             tile_size: cell,
+            texture_layout,
         }
     }
 
@@ -730,6 +905,235 @@ impl ResourcePack {
             AlphaClass::Opaque
         }
     }
+}
+
+fn load_texture_from_directory(root: &Path, logical: &str) -> Option<LoadedTexture> {
+    for relative in texture_resource_paths(logical) {
+        let image_path = root.join(&relative);
+        let Ok(bytes) = fs::read(&image_path) else {
+            continue;
+        };
+        let metadata = fs::read(root.join(format!("{relative}.mcmeta"))).ok();
+        if let Some(texture) = decode_loaded_texture(&bytes, metadata.as_deref()) {
+            return Some(texture);
+        }
+    }
+    None
+}
+
+fn load_texture_from_archive<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    logical: &str,
+) -> Option<LoadedTexture> {
+    for relative in texture_resource_paths(logical) {
+        let bytes = {
+            let Ok(mut entry) = archive.by_name(&relative) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if entry.read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            bytes
+        };
+        let metadata = {
+            let mut metadata = Vec::new();
+            archive
+                .by_name(&format!("{relative}.mcmeta"))
+                .ok()
+                .and_then(|mut entry| entry.read_to_end(&mut metadata).ok())
+                .map(|_| metadata)
+        };
+        if let Some(texture) = decode_loaded_texture(&bytes, metadata.as_deref()) {
+            return Some(texture);
+        }
+    }
+    None
+}
+
+fn decode_loaded_texture(bytes: &[u8], metadata: Option<&[u8]>) -> Option<LoadedTexture> {
+    let source = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let metadata: serde_json::Value = metadata
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let Some(animation) = metadata.get("animation").and_then(serde_json::Value::as_object) else {
+        return Some(LoadedTexture {
+            image: square_rgba(DynamicImage::ImageRgba8(source)),
+            animation: None,
+        });
+    };
+
+    let source_width = source.width();
+    let source_height = source.height();
+    let default_frame_size = source_width.min(source_height);
+    let frame_width = animation
+        .get("width")
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value as u32)
+        .unwrap_or(default_frame_size);
+    let frame_height = animation
+        .get("height")
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value as u32)
+        .unwrap_or(default_frame_size);
+    if frame_width == 0
+        || frame_height == 0
+        || source_width % frame_width != 0
+        || source_height % frame_height != 0
+    {
+        return Some(LoadedTexture {
+            image: square_rgba(DynamicImage::ImageRgba8(source)),
+            animation: None,
+        });
+    }
+
+    let frames_per_row = source_width / frame_width;
+    let available_frames = frames_per_row * (source_height / frame_height);
+    let default_frame_time = animation
+        .get("frametime")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, u32::MAX as u64) as u32;
+    let specified_frames = animation
+        .get("frames")
+        .and_then(serde_json::Value::as_array)
+        .map(|frames| {
+            frames
+                .iter()
+                .filter_map(|frame| {
+                    let (index, frame_time_ticks) = if let Some(index) = frame.as_u64() {
+                        (index, default_frame_time)
+                    } else {
+                        let object = frame.as_object()?;
+                        let index = object.get("index")?.as_u64()?;
+                        let frame_time_ticks = object
+                            .get("time")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(default_frame_time as u64)
+                            .clamp(1, u32::MAX as u64) as u32;
+                        (index, frame_time_ticks)
+                    };
+                    (index < available_frames as u64)
+                        .then_some((index as u32, frame_time_ticks))
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|frames| !frames.is_empty());
+    let frame_specs = specified_frames.unwrap_or_else(|| {
+        (0..available_frames)
+            .map(|index| (index, default_frame_time))
+            .collect::<Vec<_>>()
+    });
+    let mut frames = Vec::with_capacity(frame_specs.len());
+    for (index, frame_time_ticks) in frame_specs {
+        let x = (index % frames_per_row) * frame_width;
+        let y = (index / frames_per_row) * frame_height;
+        frames.push(LoadedAnimationFrame {
+            image: image::imageops::crop_imm(&source, x, y, frame_width, frame_height).to_image(),
+            frame_time_ticks,
+        });
+    }
+
+    let Some(first) = frames.first().map(|frame| frame.image.clone()) else {
+        return Some(LoadedTexture {
+            image: square_rgba(DynamicImage::ImageRgba8(source)),
+            animation: None,
+        });
+    };
+    let texture_animation = (frames.len() > 1).then(|| LoadedAnimation {
+        frames,
+        interpolate: animation
+            .get("interpolate")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    });
+    Some(LoadedTexture {
+        image: first,
+        animation: texture_animation,
+    })
+}
+
+fn apply_builtin_tint(
+    slot: usize,
+    tile: &mut RgbaImage,
+    animation_frames: Option<&mut Vec<LoadedAnimationFrame>>,
+    overlay: Option<&RgbaImage>,
+) {
+    fn apply(slot: usize, tile: &mut RgbaImage, overlay: Option<&RgbaImage>) {
+        match slot {
+            0 => tint_rgb(tile, [0.58, 0.85, 0.34]),
+            1 => {
+                if let Some(overlay) = overlay {
+                    composite_tinted(tile, overlay, [0.58, 0.85, 0.34]);
+                }
+            }
+            5 => tint_rgb(tile, [0.42, 0.78, 0.25]),
+            6 => tint_rgb(tile, [0.36, 0.68, 1.31]),
+            13 => tint_rgb(tile, [0.32, 0.56, 0.36]),
+            15 => tint_rgb(tile, [0.52, 0.82, 0.34]),
+            26 => tint_rgb(tile, [0.58, 0.88, 0.34]),
+            29 => tint_rgb(tile, [0.38, 0.72, 0.22]),
+            38 => tint_rgb(tile, [0.56, 0.74, 0.24]),
+            41 => tint_rgb(tile, [0.32, 0.82, 0.20]),
+            47 => tint_rgb(tile, [0.34, 0.62, 0.22]),
+            55 => tint_rgb(tile, [0.46, 0.82, 0.28]),
+            _ => {}
+        }
+    }
+    apply(slot, tile, overlay);
+    if let Some(frames) = animation_frames {
+        for frame in frames {
+            apply(slot, &mut frame.image, overlay);
+        }
+    }
+}
+
+fn make_enchantment_book_tile(source: &RgbaImage) -> RgbaImage {
+    let mut output = RgbaImage::new(BLOCK_ATLAS_TILE_SIZE, BLOCK_ATLAS_TILE_SIZE);
+    let (width, height) = (source.width(), source.height());
+    if width < 4 || height < 4 {
+        return fallback_enchantment_book_tile(BLOCK_ATLAS_TILE_SIZE);
+    }
+    let crop_width = (width / 4).max(1).min(width);
+    let crop_height = (height / 4).max(1).min(height);
+    let cover = image::imageops::crop_imm(source, 0, 0, crop_width, crop_height).to_image();
+    let page_y = (height / 2).min(height - crop_height);
+    let pages = image::imageops::crop_imm(source, 0, page_y, crop_width, crop_height).to_image();
+    let cover = image::imageops::resize(
+        &cover,
+        BLOCK_ATLAS_TILE_SIZE,
+        BLOCK_ATLAS_TILE_SIZE / 2,
+        image::imageops::FilterType::Nearest,
+    );
+    let pages = image::imageops::resize(
+        &pages,
+        BLOCK_ATLAS_TILE_SIZE,
+        BLOCK_ATLAS_TILE_SIZE / 2,
+        image::imageops::FilterType::Nearest,
+    );
+    image::imageops::replace(&mut output, &cover, 0, 0);
+    image::imageops::replace(&mut output, &pages, 0, (BLOCK_ATLAS_TILE_SIZE / 2) as i64);
+    output
+}
+
+fn fallback_enchantment_book_tile(size: u32) -> RgbaImage {
+    let half = size / 2;
+    let mut tile = RgbaImage::new(size, size);
+    for (x, y, pixel) in tile.enumerate_pixels_mut() {
+        let is_cover = y < half;
+        let edge = x < (size / 12).max(1)
+            || x >= size - (size / 12).max(1)
+            || y < (size / 12).max(1);
+        let base = if is_cover {
+            if edge { [224, 174, 48, 255] } else { [108, 61, 31, 255] }
+        } else if (x / 4 + y / 4) % 2 == 0 {
+            [232, 220, 174, 255]
+        } else {
+            [211, 196, 149, 255]
+        };
+        *pixel = image::Rgba(base);
+    }
+    tile
 }
 
 fn texture_resource_paths(logical: &str) -> Vec<String> {
@@ -1324,9 +1728,10 @@ fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::{
-        item_icon_texture, load_bundled_item_icon, BUNDLED_CREATIVE_ICONS,
+        decode_loaded_texture, item_icon_texture, load_bundled_item_icon, BUNDLED_CREATIVE_ICONS,
     };
-    use std::io::Read;
+    use image::{DynamicImage, Rgba, RgbaImage};
+    use std::io::{Cursor, Read};
 
     #[test]
     fn animated_and_component_textures_resolve_to_one_icon_per_item() {
@@ -1366,10 +1771,39 @@ mod tests {
     }
 
     #[test]
-    fn expanded_block_atlas_fits_all_placeable_textures() {
+    fn animation_metadata_keeps_per_frame_durations_and_interpolation() {
+        let mut source = RgbaImage::new(2, 4);
+        source.put_pixel(0, 0, Rgba([10, 20, 30, 255]));
+        source.put_pixel(0, 2, Rgba([40, 50, 60, 255]));
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(source)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let metadata = br#"{
+            "animation": {
+                "frametime": 3,
+                "frames": [0, {"index": 1, "time": 7}, 0],
+                "interpolate": true
+            }
+        }"#;
+
+        let loaded = decode_loaded_texture(&encoded.into_inner(), Some(metadata)).unwrap();
+        let animation = loaded.animation.unwrap();
+        assert_eq!(animation.frames.len(), 3);
+        assert_eq!(animation.frames[0].frame_time_ticks, 3);
+        assert_eq!(animation.frames[1].frame_time_ticks, 7);
+        assert_eq!(animation.frames[2].frame_time_ticks, 3);
+        assert!(animation.interpolate);
+        assert_eq!(animation.frames[0].image.get_pixel(0, 0).0, [10, 20, 30, 255]);
+        assert_eq!(animation.frames[1].image.get_pixel(0, 0).0, [40, 50, 60, 255]);
+    }
+
+    #[test]
+    fn expanded_block_atlas_fits_base_slots_and_book_texture() {
         let texture_count = 59 + crate::world::GENERATED_BLOCKS.len();
         assert_eq!(texture_count, 1142);
-        assert!(texture_count <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
+        assert_eq!(super::ATLAS_COLS, 42);
+        assert!(texture_count + 1 <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
         assert_eq!(super::BLOCK_ATLAS_TILE_SIZE, 64);
     }
 }

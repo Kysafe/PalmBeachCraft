@@ -18,6 +18,66 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(DEFERRED_PREPASS)
 import bevy_pbr::render::rgb9e5;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var animation_metadata_atlas: texture_2d<f32>;
+
+struct PrepassFrameSelection {
+    current: vec2<f32>,
+    next: vec2<f32>,
+    blend: f32,
+}
+
+fn animated_frame_tiles(base_tile: vec2<f32>, time_seconds: f32) -> PrepassFrameSelection {
+    var selection = PrepassFrameSelection(base_tile, base_tile, 0.0);
+    let descriptor = vec4<u32>(round(
+        textureLoad(animation_metadata_atlas, vec2<i32>(base_tile), 0) * 255.0,
+    ));
+    if descriptor.b == 0u {
+        return selection;
+    }
+    let first_frame = descriptor.r + (descriptor.g << 8u);
+    let frame_count = descriptor.b;
+    var total_ticks = 0u;
+    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+        let frame_slot = first_frame + frame_scan;
+        let frame_time = vec4<u32>(round(textureLoad(
+            animation_metadata_atlas,
+            vec2<i32>(i32(frame_slot % 42u), i32(frame_slot / 42u + 42u)),
+            0,
+        ) * 255.0));
+        total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
+    }
+    let cycle_ticks = max(total_ticks, 1u);
+    let elapsed_ticks = max(time_seconds, 0.0) * 20.0;
+    var frame_elapsed = elapsed_ticks
+        - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
+    var frame_index = 0u;
+    var frame_duration = 1u;
+    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+        let frame_slot = first_frame + frame_scan;
+        let frame_time = vec4<u32>(round(textureLoad(
+            animation_metadata_atlas,
+            vec2<i32>(i32(frame_slot % 42u), i32(frame_slot / 42u + 42u)),
+            0,
+        ) * 255.0));
+        let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
+        if frame_elapsed < f32(duration) {
+            frame_index = frame_scan;
+            frame_duration = duration;
+            break;
+        }
+        frame_elapsed = frame_elapsed - f32(duration);
+    }
+    let current_frame = first_frame + frame_index;
+    let next_frame = first_frame + ((frame_index + 1u) % frame_count);
+    selection.current = vec2<f32>(f32(current_frame % 42u), f32(current_frame / 42u));
+    selection.next = vec2<f32>(f32(next_frame % 42u), f32(next_frame / 42u));
+    if descriptor.a > 0u {
+        selection.blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
+    }
+    return selection;
+}
+
 @group(0) @binding(1) var<uniform> prepass_globals: Globals;
 
 fn sway_plant_pos(world_pos: vec4<f32>, local_y: f32, t: f32) -> vec4<f32> {
@@ -156,21 +216,27 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
         let wp_ddy = dpdy(wp);
 
         @if(VERTEX_UVS_A) {
-            // Greedy-meshed quads encode tile coordinates as `10.0 + tile_xy` (>= 5.0).
-            // Tree canopy leaves (uv_b.y > 3.5) have alpha cutouts and need exact atlas
-            // sampling so sunlight casts dappled foliage shadows, while solid opaque blocks
-            // fast-path to a solid pixel.
+            // The atlas is alpha-masked in the main material, so shadow silhouettes must
+            // sample the same tile. This covers foliage, panes, doors, and generated sprites;
+            // frame interpolation blends alpha here and full color in the main pass.
             var sample_uv = in.uv;
+            var next_sample_uv = in.uv;
+            var animation_blend = 0.0;
             if in.uv.x >= 5.0 {
-                var is_leaves = false;
-                @if(VERTEX_UVS_B) {
-                    is_leaves = in.uv_b.y > 3.5;
-                }
-                if is_leaves {
-                    let tile = floor(in.uv - vec2<f32>(10.0));
-                    let cols = 34.0;
-                    let tile_span = 1.0 / cols;
-                    let inset = tile_span * 0.02;
+                let source_uv_ddx = dpdx(in.uv);
+                let source_uv_ddy = dpdy(in.uv);
+                let uv_is_explicit = dot(source_uv_ddx, source_uv_ddx)
+                    + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
+                let base_tile = floor(in.uv - vec2<f32>(10.0));
+                let selection = animated_frame_tiles(base_tile, prepass_globals.time);
+                animation_blend = selection.blend;
+                let cols = 42.0;
+                let tile_span = 1.0 / cols;
+                let inset = tile_span * 0.02;
+                var local_uv: vec2<f32>;
+                if uv_is_explicit {
+                    local_uv = fract(in.uv - vec2<f32>(10.0));
+                } else {
                     let face_n = abs(cross(wp_ddx, wp_ddy));
                     var deriv_pos: vec2<f32>;
                     if face_n.y >= face_n.x && face_n.y >= face_n.z {
@@ -180,13 +246,11 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
                     } else {
                         deriv_pos = vec2<f32>(wp.x, -wp.y);
                     }
-                    let local_uv = fract(deriv_pos);
-                    let uv_min = tile * tile_span + vec2<f32>(inset);
-                    let uv_size = tile_span - 2.0 * inset;
-                    sample_uv = uv_min + local_uv * uv_size;
-                } else {
-                    sample_uv = vec2<f32>(0.0625, 0.0625);
+                    local_uv = fract(deriv_pos);
                 }
+                let uv_size = tile_span - 2.0 * inset;
+                sample_uv = selection.current * tile_span + vec2<f32>(inset) + local_uv * uv_size;
+                next_sample_uv = selection.next * tile_span + vec2<f32>(inset) + local_uv * uv_size;
             }
             if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
                 @if(BINDLESS)
@@ -197,12 +261,22 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
                 let sampler_ = bindless_samplers_filtering[material_indices[slot].base_color_sampler];
                 @else
                 let sampler_ = pbr_bindings::base_color_sampler;
-                output_color = output_color * textureSampleLevel(
+                var atlas_color = textureSampleLevel(
                     texture,
                     sampler_,
                     sample_uv,
                     0.0,
                 );
+                if animation_blend > 0.0 {
+                    let next_color = textureSampleLevel(
+                        texture,
+                        sampler_,
+                        next_sample_uv,
+                        0.0,
+                    );
+                    atlas_color = mix(atlas_color, next_color, animation_blend);
+                }
+                output_color = output_color * atlas_color;
             }
         }
 

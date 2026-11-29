@@ -36,6 +36,8 @@ var normal_height_sampler: sampler;
 var orm_atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
 var orm_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var animation_metadata_atlas: texture_2d<f32>;
 
 fn adjust_saturation(color: vec3<f32>, sat: f32) -> vec3<f32> {
     let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
@@ -132,41 +134,112 @@ fn fragment(
     var grad_ddy = dpdy(in.uv);
 
     if in.uv.x >= 5.0 {
-        let tile = floor(in.uv - vec2<f32>(10.0));
-        let cols = 34.0;
+        let source_uv = in.uv;
+        let source_uv_ddx = dpdx(source_uv);
+        let source_uv_ddy = dpdy(source_uv);
+        let uv_is_explicit = dot(source_uv_ddx, source_uv_ddx)
+            + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
+        var tile = floor(source_uv - vec2<f32>(10.0));
+        let cols = 42.0;
         let tile_span = 1.0 / cols;
         let inset = tile_span * 0.02;
-        let n = abs(in.world_normal);
-        var deriv_pos: vec2<f32>;
+
+        let descriptor = vec4<u32>(round(
+            textureLoad(animation_metadata_atlas, vec2<i32>(tile), 0) * 255.0,
+        ));
+        var next_tile = tile;
+        var animation_blend = 0.0;
+        if descriptor.b > 0u {
+            let first_frame = descriptor.r + (descriptor.g << 8u);
+            let frame_count = descriptor.b;
+            var total_ticks = 0u;
+            for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+                let frame_slot = first_frame + frame_scan;
+                let frame_time = vec4<u32>(round(textureLoad(
+                    animation_metadata_atlas,
+                    vec2<i32>(i32(frame_slot % 42u), i32(frame_slot / 42u + 42u)),
+                    0,
+                ) * 255.0));
+                total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
+            }
+            let cycle_ticks = max(total_ticks, 1u);
+            let elapsed_ticks = max(shader_cfg.time, 0.0) * 20.0;
+            var frame_elapsed = elapsed_ticks
+                - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
+            var frame_index = 0u;
+            var frame_duration = 1u;
+            for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
+                let frame_slot = first_frame + frame_scan;
+                let frame_time = vec4<u32>(round(textureLoad(
+                    animation_metadata_atlas,
+                    vec2<i32>(i32(frame_slot % 42u), i32(frame_slot / 42u + 42u)),
+                    0,
+                ) * 255.0));
+                let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
+                if frame_elapsed < f32(duration) {
+                    frame_index = frame_scan;
+                    frame_duration = duration;
+                    break;
+                }
+                frame_elapsed = frame_elapsed - f32(duration);
+            }
+            let current_frame = first_frame + frame_index;
+            let next_frame = first_frame + ((frame_index + 1u) % frame_count);
+            tile = vec2<f32>(f32(current_frame % 42u), f32(current_frame / 42u));
+            next_tile = vec2<f32>(f32(next_frame % 42u), f32(next_frame / 42u));
+            if descriptor.a > 0u {
+                animation_blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
+            }
+        }
+
+        var local_uv: vec2<f32>;
         var deriv_ddx: vec2<f32>;
         var deriv_ddy: vec2<f32>;
-        if n.y > 0.5 {
-            deriv_pos = wp.xz;
-            deriv_ddx = wp_ddx.xz;
-            deriv_ddy = wp_ddy.xz;
-        } else if n.x > 0.5 {
-            deriv_pos = vec2<f32>(wp.z, -wp.y);
-            deriv_ddx = vec2<f32>(wp_ddx.z, -wp_ddx.y);
-            deriv_ddy = vec2<f32>(wp_ddy.z, -wp_ddy.y);
+        if uv_is_explicit {
+            local_uv = fract(source_uv - vec2<f32>(10.0));
+            deriv_ddx = source_uv_ddx;
+            deriv_ddy = source_uv_ddy;
         } else {
-            deriv_pos = vec2<f32>(wp.x, -wp.y);
-            deriv_ddx = vec2<f32>(wp_ddx.x, -wp_ddx.y);
-            deriv_ddy = vec2<f32>(wp_ddy.x, -wp_ddy.y);
+            let n = abs(in.world_normal);
+            var deriv_pos: vec2<f32>;
+            if n.y > 0.5 {
+                deriv_pos = wp.xz;
+                deriv_ddx = wp_ddx.xz;
+                deriv_ddy = wp_ddy.xz;
+            } else if n.x > 0.5 {
+                deriv_pos = vec2<f32>(wp.z, -wp.y);
+                deriv_ddx = vec2<f32>(wp_ddx.z, -wp_ddx.y);
+                deriv_ddy = vec2<f32>(wp_ddy.z, -wp_ddy.y);
+            } else {
+                deriv_pos = vec2<f32>(wp.x, -wp.y);
+                deriv_ddx = vec2<f32>(wp_ddx.x, -wp_ddx.y);
+                deriv_ddy = vec2<f32>(wp_ddy.x, -wp_ddy.y);
+            }
+            local_uv = fract(deriv_pos);
         }
-        let local_uv = fract(deriv_pos);
         let uv_min = tile * tile_span + vec2<f32>(inset);
         let uv_size = tile_span - 2.0 * inset;
         grad_ddx = deriv_ddx * uv_size;
         grad_ddy = deriv_ddy * uv_size;
-
         atlas_uv = uv_min + local_uv * uv_size;
-        let tex_color = textureSampleGrad(
+        var tex_color = textureSampleGrad(
             pbr_bindings::base_color_texture,
             pbr_bindings::base_color_sampler,
             atlas_uv,
             grad_ddx,
             grad_ddy,
         );
+        if animation_blend > 0.0 {
+            let next_uv = next_tile * tile_span + vec2<f32>(inset) + local_uv * uv_size;
+            let next_color = textureSampleGrad(
+                pbr_bindings::base_color_texture,
+                pbr_bindings::base_color_sampler,
+                next_uv,
+                grad_ddx,
+                grad_ddy,
+            );
+            tex_color = mix(tex_color, next_color, animation_blend);
+        }
         pbr_input.material.base_color = tex_color * in.color;
     }
 
