@@ -168,9 +168,9 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
                 }
                 if is_leaves {
                     let tile = floor(in.uv - vec2<f32>(10.0));
-                    let cols = 8.0;
+                    let cols = 34.0;
                     let tile_span = 1.0 / cols;
-                    let inset = 0.004;
+                    let inset = tile_span * 0.02;
                     let face_n = abs(cross(wp_ddx, wp_ddy));
                     var deriv_pos: vec2<f32>;
                     if face_n.y >= face_n.x && face_n.y >= face_n.z {

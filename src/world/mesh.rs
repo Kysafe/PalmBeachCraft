@@ -6,7 +6,9 @@ use bevy::{
 
 use crate::resource_pack::ATLAS_COLS;
 
-use super::chunk::{Block, ChunkData, D, H, W};
+use super::chunk::{
+    Block, ChunkData, D, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, H, W,
+};
 
 #[derive(Component)]
 pub struct ChunkMesh {
@@ -77,9 +79,9 @@ impl BuiltMesh {
                 else { Vec2::new(p.x, -p.y) }
             };
             let tile = Vec2::from_array(self.uvs[first]) - Vec2::splat(10.0);
-            // Matches the custom fragment shader's inset exactly.
-            let inset = 0.004;
             let span = 1.0 / ATLAS_COLS as f32;
+            // Keep a 2% gutter inside each atlas tile to prevent neighboring tiles bleeding.
+            let inset = span * 0.02;
             for v in 0..nv {
                 for u in 0..nu {
                     let origin = p + du * u as f32 + dv * v as f32;
@@ -816,41 +818,32 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
             for z in 0..D as i32 {
                 for x in 0..W as i32 {
                     let block = chunk.get(x, y, z);
-                    if block == Block::TALL_GRASS
-                        || block == Block::FLOWER_RED
-                        || block == Block::FLOWER_YELLOW
-                        || block == Block::BUSH
-                        || block == Block::FERN
-                        || block == Block::PINK_TULIP
-                        || block == Block::BLUE_ORCHID
-                        || block == Block::DEAD_BUSH
-                    {
+                    if block.is_decoration() {
                         let (sky, blk) = source.light_at(chunk, x, y, z);
-                        emit_cross_quad(
-                            &mut opaque,
-                            block,
-                            x as f32,
-                            y as f32,
-                            z as f32,
-                            tile_size,
-                            sky,
-                            blk,
-                        );
-                        continue;
-                    }
-                    if block == Block::PEBBLES || block == Block::SMALL_ROCK {
-                        let (sky, blk) = source.light_at(chunk, x, y, z);
-                        emit_flat_deco(
-                            &mut opaque,
-                            block,
-                            x as f32,
-                            y as f32,
-                            z as f32,
-                            tile_size,
-                            &face_normals,
-                            sky,
-                            blk,
-                        );
+                        if block == Block::PEBBLES || block == Block::SMALL_ROCK {
+                            emit_flat_deco(
+                                &mut opaque,
+                                block,
+                                x as f32,
+                                y as f32,
+                                z as f32,
+                                tile_size,
+                                &face_normals,
+                                sky,
+                                blk,
+                            );
+                        } else {
+                            emit_cross_quad(
+                                &mut opaque,
+                                block,
+                                x as f32,
+                                y as f32,
+                                z as f32,
+                                tile_size,
+                                sky,
+                                blk,
+                            );
+                        }
                         continue;
                     }
                     if block != Block::TORCH && block != Block::CACTUS {
@@ -983,7 +976,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let is_trans = block.is_translucent();
                     let is_leaves = block.is_leaves();
                     let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
-                    let should_cull = if is_trans {
+                    let should_cull = if is_trans || !block.is_opaque() {
                         neighbour
                             .is_some_and(|other| other.is_opaque_for_culling() || other == block)
                     } else {
@@ -1348,6 +1341,16 @@ fn block_for_mesh(
 }
 
 fn texture_slot(block: Block, face: usize) -> usize {
+    if let Some(index) = block
+        .0
+        .checked_sub(GENERATED_BLOCK_START_ID)
+        .map(usize::from)
+    {
+        if index < GENERATED_BLOCKS.len() {
+            return 59 + index;
+        }
+    }
+
     match block {
         Block::GRASS if face == 2 => 0,
         Block::GRASS if face == 3 => 2,
@@ -1483,6 +1486,35 @@ mod rt_tests {
     use bevy::mesh::VertexAttributeValues;
 
     #[test]
+    fn generated_block_textures_use_unique_slots_inside_the_expanded_atlas() {
+        let first = Block::from_item_id("acacia_button").unwrap();
+        let last = Block::from_item_id("zombie_head").unwrap();
+        let first_slot = texture_slot(first, 0);
+        let last_slot = texture_slot(last, 0);
+        assert_eq!(first_slot, 59);
+        assert_eq!(last_slot, 59 + GENERATED_BLOCKS.len() - 1);
+        assert!(last_slot < (ATLAS_COLS * ATLAS_COLS) as usize);
+        assert_ne!(first_slot, last_slot);
+    }
+
+    #[test]
+    fn generated_full_blocks_and_noncolliding_decorations_both_mesh() {
+        let flower = Block::from_item_id("dandelion").unwrap();
+        let stone = Block::from_item_id("deepslate").unwrap();
+        assert!(flower.is_decoration());
+        assert!(stone.solid());
+
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(1, 1, 1, flower);
+        chunk.set(3, 1, 1, stone);
+        let world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
+        let mesh = build_chunk_mesh(&chunk, &world, 64);
+        // Two crossed, double-sided quads for the flower and six faces for the cube.
+        assert_eq!(mesh.opaque.positions.len(), 40);
+        assert!(!mesh.opaque.indices.is_empty());
+    }
+
+    #[test]
     fn solari_tiles_preserve_area_winding_and_atlas_bounds_on_all_faces() {
         let normals = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
         for (face, normal) in normals.into_iter().enumerate() {
@@ -1514,8 +1546,9 @@ mod rt_tests {
                 for (axis, cell_idx) in [(0, expected_col), (1, expected_row)] {
                     let min = quad.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
                     let max = quad.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
-                    assert!((min - (cell_idx / cols + 0.004)).abs() < 1e-5);
-                    assert!((max - ((cell_idx + 1.0) / cols - 0.004)).abs() < 1e-5);
+                    let inset = (1.0 / cols) * 0.02;
+                    assert!((min - (cell_idx / cols + inset)).abs() < 1e-5);
+                    assert!((max - ((cell_idx + 1.0) / cols - inset)).abs() < 1e-5);
                 }
             }
             assert_eq!(mesh.attributes().count(), 4);

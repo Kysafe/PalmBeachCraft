@@ -12,7 +12,7 @@ pub const SEA_LEVEL: usize = 58;
 /// The hexadecimal bytes spell `PBCDEBUG`, making the seed easy to identify in F3.
 pub const DEBUG_SHOWCASE_SEED: u64 = 0x5042_4344_4542_5547;
 pub const DEBUG_SHOWCASE_FLOOR_Y: usize = 63;
-pub const DEBUG_SHOWCASE_COLUMNS: usize = 7;
+pub const DEBUG_SHOWCASE_COLUMNS: usize = 32;
 pub const DEBUG_SHOWCASE_SPAWN: [f32; 3] = [
     0.5,
     DEBUG_SHOWCASE_FLOOR_Y as f32 + 2.8,
@@ -21,7 +21,7 @@ pub const DEBUG_SHOWCASE_SPAWN: [f32; 3] = [
 pub const DEBUG_SHOWCASE_YAW: f32 = std::f32::consts::PI;
 pub const DEBUG_SHOWCASE_PITCH: f32 = -0.12;
 
-const DEBUG_SHOWCASE_START_X: i32 = -6;
+const DEBUG_SHOWCASE_START_X: i32 = -31;
 const DEBUG_SHOWCASE_START_Z: i32 = 16;
 const DEBUG_SHOWCASE_SPACING: i32 = 2;
 
@@ -62,6 +62,23 @@ impl Biome {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Block(pub u16);
+
+#[derive(Clone, Copy, Debug)]
+pub struct GeneratedBlockInfo {
+    pub item_id: &'static str,
+    pub solid: bool,
+    pub opaque: bool,
+    pub leaves: bool,
+    pub decoration: bool,
+}
+
+/// IDs 0..=50 are the original persisted block values. New catalog entries are
+/// append-only so existing world deltas keep their meaning.
+pub const GENERATED_BLOCK_START_ID: u16 = 51;
+
+#[path = "generated_block_catalog.rs"]
+mod generated_block_catalog;
+pub use generated_block_catalog::{GENERATED_BLOCKS, PLACEABLE_BLOCK_ITEMS};
 
 impl Block {
     pub const AIR: Self = Self(0);
@@ -118,7 +135,15 @@ impl Block {
     pub const BLUE_ORCHID: Self = Self(49);
     pub const DEAD_BUSH: Self = Self(50);
 
+    fn generated_info(self) -> Option<&'static GeneratedBlockInfo> {
+        let index = self.0.checked_sub(GENERATED_BLOCK_START_ID)? as usize;
+        GENERATED_BLOCKS.get(index)
+    }
+
     pub fn solid(self) -> bool {
+        if let Some(info) = self.generated_info() {
+            return info.solid;
+        }
         !matches!(
             self.0,
             0 | 4 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
@@ -126,13 +151,16 @@ impl Block {
     }
 
     pub fn is_leaves(self) -> bool {
-        matches!(
-            self.0,
-            6 | 12 | 14 | 34 | 36 | 38 | 40
-        )
+        if self.generated_info().is_some_and(|info| info.leaves) {
+            return true;
+        }
+        matches!(self.0, 6 | 12 | 14 | 34 | 36 | 38 | 40)
     }
 
     pub fn is_opaque(self) -> bool {
+        if let Some(info) = self.generated_info() {
+            return info.opaque;
+        }
         !matches!(
             self.0,
             0 | 4 | 10 | 15 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
@@ -152,6 +180,9 @@ impl Block {
     }
 
     pub fn is_decoration(self) -> bool {
+        if let Some(info) = self.generated_info() {
+            return info.decoration;
+        }
         matches!(self.0, 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50)
     }
 
@@ -306,70 +337,14 @@ impl Block {
     }
 
     pub fn from_item_id(id: &str) -> Option<Self> {
-        for &(item_id, block) in PLACEABLE_BLOCK_ITEMS {
-            if item_id == id {
-                return Some(block);
-            }
-        }
-        None
+        let id = id.rsplit(':').next().unwrap_or(id);
+        PLACEABLE_BLOCK_ITEMS
+            .iter()
+            .find_map(|&(item_id, block)| (item_id == id).then_some(block))
     }
 }
 
-/// Every block currently placeable by a player, paired with its inventory ID.
-/// Air and generated water are intentionally not items.
-pub const PLACEABLE_BLOCK_ITEMS: &[(&str, Block)] = &[
-    ("grass_block", Block::GRASS),
-    ("dirt", Block::DIRT),
-    ("stone", Block::STONE),
-    ("oak_log", Block::LOG),
-    ("oak_leaves", Block::LEAVES),
-    ("sand", Block::SAND),
-    ("sandstone", Block::SANDSTONE),
-    ("snow", Block::SNOW),
-    ("ice", Block::ICE),
-    ("spruce_log", Block::SPRUCE_LOG),
-    ("spruce_leaves", Block::SPRUCE_LEAVES),
-    ("birch_log", Block::BIRCH_LOG),
-    ("birch_leaves", Block::BIRCH_LEAVES),
-    ("cactus", Block::CACTUS),
-    ("coal_ore", Block::COAL_ORE),
-    ("iron_ore", Block::IRON_ORE),
-    ("cobblestone", Block::COBBLESTONE),
-    ("oak_planks", Block::OAK_PLANKS),
-    ("crafting_table", Block::CRAFTING_TABLE),
-    ("torch", Block::TORCH),
-    ("diamond_ore", Block::DIAMOND_ORE),
-    ("tall_grass", Block::TALL_GRASS),
-    ("flower_red", Block::FLOWER_RED),
-    ("flower_yellow", Block::FLOWER_YELLOW),
-    ("bush", Block::BUSH),
-    ("pebbles", Block::PEBBLES),
-    ("small_rock", Block::SMALL_ROCK),
-    ("red_sand", Block::RED_SAND),
-    ("terracotta", Block::TERRACOTTA),
-    ("red_terracotta", Block::RED_TERRACOTTA),
-    ("orange_terracotta", Block::ORANGE_TERRACOTTA),
-    ("acacia_log", Block::ACACIA_LOG),
-    ("acacia_leaves", Block::ACACIA_LEAVES),
-    ("jungle_log", Block::JUNGLE_LOG),
-    ("jungle_leaves", Block::JUNGLE_LEAVES),
-    ("cherry_log", Block::CHERRY_LOG),
-    ("cherry_leaves", Block::CHERRY_LEAVES),
-    ("dark_oak_log", Block::DARK_OAK_LOG),
-    ("dark_oak_leaves", Block::DARK_OAK_LEAVES),
-    ("mud", Block::MUD),
-    ("clay", Block::CLAY),
-    ("packed_ice", Block::PACKED_ICE),
-    ("blue_ice", Block::BLUE_ICE),
-    ("podzol", Block::PODZOL),
-    ("moss_block", Block::MOSS_BLOCK),
-    ("fern", Block::FERN),
-    ("pink_tulip", Block::PINK_TULIP),
-    ("blue_orchid", Block::BLUE_ORCHID),
-    ("dead_bush", Block::DEAD_BUSH),
-];
-
-/// Returns the world-space X/Z cell for an item in the regular 7-column debug grid.
+/// Returns the world-space X/Z cell for an item in the regular debug grid.
 pub fn debug_showcase_block_position(index: usize) -> Option<(i32, i32)> {
     if index >= PLACEABLE_BLOCK_ITEMS.len() {
         return None;
@@ -1339,49 +1314,64 @@ mod tests {
     }
 
     #[test]
-    fn placeable_block_catalog_covers_each_non_air_non_water_block_once() {
+    fn placeable_block_catalog_covers_registry_blocks_and_keeps_nonblocks_inventory_only() {
         let mut item_ids = HashSet::new();
         let mut block_ids = HashSet::new();
         let creative_items = crate::inventory_crafting::all_creative_items();
 
-        assert_eq!(PLACEABLE_BLOCK_ITEMS.len(), 49);
+        assert_eq!(GENERATED_BLOCKS.len(), 1083);
+        assert_eq!(PLACEABLE_BLOCK_ITEMS.len(), 1132);
         for &(item_id, block) in PLACEABLE_BLOCK_ITEMS {
             assert!(item_ids.insert(item_id), "duplicate item ID {item_id}");
             assert!(block_ids.insert(block.0), "duplicate block ID {}", block.0);
             assert_eq!(Block::from_item_id(item_id), Some(block));
             assert!(creative_items.contains(&item_id), "missing creative item {item_id}");
         }
-        let expected_block_ids: HashSet<_> = (1..=Block::DEAD_BUSH.0)
+        let last_generated_id = GENERATED_BLOCK_START_ID + GENERATED_BLOCKS.len() as u16 - 1;
+        let expected_block_ids: HashSet<_> = (1..=last_generated_id)
             .filter(|&block_id| block_id != Block::WATER.0)
             .collect();
         assert_eq!(block_ids, expected_block_ids);
+        for (index, info) in GENERATED_BLOCKS.iter().enumerate() {
+            assert_eq!(
+                Block::from_item_id(info.item_id),
+                Some(Block(GENERATED_BLOCK_START_ID + index as u16)),
+                "generated metadata order drifted at {}",
+                info.item_id
+            );
+        }
+        assert_eq!(Block::from_item_id("minecraft:stone"), Some(Block::STONE));
         assert_eq!(Block::from_item_id("water"), None);
+        assert_eq!(Block::from_item_id("air"), None);
+        for inventory_only in ["stick", "diamond", "oak_boat", "creeper_spawn_egg"] {
+            assert!(creative_items.contains(&inventory_only));
+            assert_eq!(Block::from_item_id(inventory_only), None);
+        }
+
+        let glass = Block::from_item_id("glass").unwrap();
+        assert!(glass.solid());
+        assert!(!glass.is_opaque());
+        let leaves = Block::from_item_id("pale_oak_leaves").unwrap();
+        assert!(leaves.is_leaves());
+        assert!(leaves.is_opaque());
+        assert!(!leaves.is_opaque_for_culling());
+        let flower = Block::from_item_id("dandelion").unwrap();
+        assert!(!flower.solid());
+        assert!(flower.is_decoration());
     }
 
     #[test]
     fn debug_seed_generates_a_flat_floor_and_every_placeable_block() {
         let world = VoxelWorld::new(DEBUG_SHOWCASE_SEED, BTreeMap::new());
-        let west = world.generate_chunk(-1, 1);
-        let east = world.generate_chunk(0, 1);
-
-        for chunk in [&west, &east] {
-            for x in 0..W {
-                for z in 0..D {
-                    assert_eq!(
-                        chunk.get(x as i32, DEBUG_SHOWCASE_FLOOR_Y as i32, z as i32),
-                        Block::STONE
-                    );
-                }
-            }
-        }
+        let mut chunks = BTreeMap::new();
 
         for (index, &(_, expected)) in PLACEABLE_BLOCK_ITEMS.iter().enumerate() {
             let (x, z) = debug_showcase_block_position(index).unwrap();
-            let chunk = if x.div_euclid(W as i32) == -1 {
-                &west
-            } else {
-                &east
-            };
+            let cx = x.div_euclid(W as i32);
+            let cz = z.div_euclid(D as i32);
+            let chunk = chunks
+                .entry((cx, cz))
+                .or_insert_with(|| world.generate_chunk(cx, cz));
             assert_eq!(
                 chunk.get(
                     x.rem_euclid(W as i32),
@@ -1391,6 +1381,17 @@ mod tests {
                 expected,
                 "showcase entry {index} at ({x}, {z})"
             );
+        }
+
+        for chunk in chunks.values() {
+            for x in 0..W {
+                for z in 0..D {
+                    assert_eq!(
+                        chunk.get(x as i32, DEBUG_SHOWCASE_FLOOR_Y as i32, z as i32),
+                        Block::STONE
+                    );
+                }
+            }
         }
         assert_eq!(
             debug_showcase_block_position(PLACEABLE_BLOCK_ITEMS.len()),

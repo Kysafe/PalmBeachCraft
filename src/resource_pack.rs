@@ -12,7 +12,10 @@ use std::{
 };
 use zip::ZipArchive;
 
-pub const ATLAS_COLS: u32 = 8;
+/// The 34x34 atlas holds 59 existing texture slots plus all 1,083 new block textures
+/// in 64px tiles while keeping the GPU texture footprint modest.
+pub const ATLAS_COLS: u32 = 34;
+const BLOCK_ATLAS_TILE_SIZE: u32 = 64;
 
 // Compiled into the application so every catalog item has an offline icon fallback.
 const BUNDLED_CREATIVE_ICONS: &[u8] = include_bytes!("../assets/creative_item_icons.zip");
@@ -291,27 +294,64 @@ impl ResourcePack {
             "block/blue_orchid",         // 57
             "block/dead_bush",           // 58
         ];
-        let mut decoded = Vec::with_capacity(PATHS.len());
+        let mut selected_pack_zip = self
+            .root
+            .as_ref()
+            .filter(|root| root.is_file())
+            .and_then(|root| fs::File::open(root).ok())
+            .and_then(|file| ZipArchive::new(file).ok());
+        let selected_pack_is_directory = self.root.as_ref().is_some_and(|root| root.is_dir());
+        let mut bundled_icons = ZipArchive::new(Cursor::new(BUNDLED_CREATIVE_ICONS)).ok();
+        let load_pack_texture = |logical: &str, archive: &mut Option<ZipArchive<fs::File>>| {
+            if selected_pack_is_directory {
+                self.load_square_rgba(logical)
+            } else {
+                archive
+                    .as_mut()
+                    .and_then(|archive| load_square_rgba_from_archive(archive, logical))
+            }
+        };
+        let resize_tile = |image: RgbaImage| {
+            image::imageops::resize(
+                &image,
+                BLOCK_ATLAS_TILE_SIZE,
+                BLOCK_ATLAS_TILE_SIZE,
+                image::imageops::FilterType::Nearest,
+            )
+        };
+
+        let texture_count = PATHS.len() + crate::world::GENERATED_BLOCKS.len();
+        let mut paths = Vec::with_capacity(texture_count);
+        let mut decoded = Vec::with_capacity(texture_count);
         for path in PATHS {
             let img = if path == "block/short_grass" {
-                self.load_square_rgba("block/short_grass")
-                    .or_else(|| self.load_square_rgba("block/grass"))
-                    .or_else(|| self.load_square_rgba("block/tall_grass"))
+                load_pack_texture("block/short_grass", &mut selected_pack_zip)
+                    .or_else(|| load_pack_texture("block/grass", &mut selected_pack_zip))
+                    .or_else(|| load_pack_texture("block/tall_grass", &mut selected_pack_zip))
             } else {
-                self.load_square_rgba(path)
+                load_pack_texture(path, &mut selected_pack_zip)
             };
-            decoded.push(img);
+            paths.push(path.to_string());
+            decoded.push(img.map(|image| resize_tile(image)));
         }
-        let cell = decoded
-            .iter()
-            .filter_map(|img| img.as_ref())
-            .map(|img| img.width().max(img.height()))
-            .max()
-            .unwrap_or(64)
-            .clamp(64, 512);
-        let overlay = self.load_square_rgba("block/grass_block_side_overlay").map(|image| {
-            image::imageops::resize(&image, cell, cell, image::imageops::FilterType::Nearest)
-        });
+        for block in crate::world::GENERATED_BLOCKS {
+            let block_path = format!("block/{}", block.item_id);
+            let item_path = format!("item/{}", block.item_id);
+            let mut texture = load_pack_texture(&block_path, &mut selected_pack_zip);
+            if texture.is_none() {
+                texture = load_pack_texture(&item_path, &mut selected_pack_zip);
+            }
+            if texture.is_none() {
+                texture = bundled_icons
+                    .as_mut()
+                    .and_then(|archive| load_bundled_item_icon(archive, block.item_id));
+            }
+            paths.push(block_path);
+            decoded.push(texture.map(|image| resize_tile(image)));
+        }
+        let cell = BLOCK_ATLAS_TILE_SIZE;
+        let overlay = load_pack_texture("block/grass_block_side_overlay", &mut selected_pack_zip)
+            .map(resize_tile);
         // Keep atlas square (ATLAS_COLS x ATLAS_COLS) so UV tile_span = 1.0 / ATLAS_COLS matches everywhere.
         let atlas_rows = ATLAS_COLS;
         let mut atlas = RgbaImage::new(cell * ATLAS_COLS, cell * atlas_rows);
@@ -322,7 +362,7 @@ impl ResourcePack {
                 Some(image) => {
                     image::imageops::resize(&image, cell, cell, image::imageops::FilterType::Nearest)
                 }
-                None => fallback_tile(PATHS[i], cell),
+                None => fallback_tile(&paths[i], cell),
             };
             match i {
                 0 => tint_rgb(&mut tile, [0.58, 0.85, 0.34]),
@@ -375,16 +415,14 @@ impl ResourcePack {
             }
 
             // Normal + height tile: use resource pack `<path>_n` if present, else Sobel from albedo luminance
-            let normal_name = format!("{}_n", PATHS[i]);
-            let normal_tile = match self.load_square_rgba(&normal_name) {
-                Some(nimg) => {
-                    image::imageops::resize(&nimg, cell, cell, image::imageops::FilterType::Nearest)
-                }
-                None => generate_normal_height_tile(&tile, PATHS[i]),
+            let normal_name = format!("{}_n", paths[i]);
+            let normal_tile = match load_pack_texture(&normal_name, &mut selected_pack_zip) {
+                Some(nimg) => resize_tile(nimg),
+                None => generate_normal_height_tile(&tile, &paths[i]),
             };
 
             // ORM tile (R = AO, G = Roughness, B = Metallic, A = 255)
-            let orm_tile = generate_orm_tile(&tile, PATHS[i]);
+            let orm_tile = generate_orm_tile(&tile, &paths[i]);
 
             let col = (i as u32 % ATLAS_COLS) as i64;
             let row = (i as u32 / ATLAS_COLS) as i64;
@@ -1325,6 +1363,14 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
         assert_eq!(manifest["minecraft_version"].as_str(), Some("Java 26.3"));
         assert_eq!(manifest["item_count"].as_u64(), Some(items.len() as u64));
+    }
+
+    #[test]
+    fn expanded_block_atlas_fits_all_placeable_textures() {
+        let texture_count = 59 + crate::world::GENERATED_BLOCKS.len();
+        assert_eq!(texture_count, 1142);
+        assert!(texture_count <= (super::ATLAS_COLS * super::ATLAS_COLS) as usize);
+        assert_eq!(super::BLOCK_ATLAS_TILE_SIZE, 64);
     }
 }
 
