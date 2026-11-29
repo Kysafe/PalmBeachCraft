@@ -461,6 +461,8 @@ pub fn propagate_local(
     changed
 }
 
+pub const DAY_LENGTH_SECS: f32 = 1440.0;
+
 pub fn day_factor(time_seconds: f32, day_length: f32) -> f32 {
     let phase = (time_seconds / day_length.max(1.0) * std::f32::consts::TAU)
         .rem_euclid(std::f32::consts::TAU);

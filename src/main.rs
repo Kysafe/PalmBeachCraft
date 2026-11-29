@@ -155,7 +155,13 @@ pub struct ChunkEntityMap {
     pub water: HashMap<(i32, i32), Entity>,
     pub rebuild_queue: VecDeque<(i32, i32)>,
     pub rebuild_set: HashSet<(i32, i32)>,
+    pub edit_revisions: HashMap<(i32, i32), u64>,
     pub last_shadow_chunk: Option<(i32, i32)>,
+    pub last_evict_chunk: Option<(i32, i32)>,
+    pub last_evict_radius: i32,
+    pub cached_spiral_radius: i32,
+    pub cached_spiral: Vec<(i32, i32)>,
+    pub all_loaded_at: Option<(i32, i32, i32)>,
     pub last_world_id: Option<String>,
 }
 
@@ -171,34 +177,75 @@ impl ChunkEntityMap {
         self.water.clear();
         self.rebuild_queue.clear();
         self.rebuild_set.clear();
+        self.edit_revisions.clear();
         self.last_shadow_chunk = None;
+        self.last_evict_chunk = None;
+        self.last_evict_radius = 0;
+        self.all_loaded_at = None;
         self.last_world_id = None;
     }
 }
 
-struct ChunkJob {
-    cx: i32,
-    cz: i32,
-    seed: u64,
-    tile_size: u32,
-    world_id: Option<String>,
-    generation: u64,
+enum ChunkJob {
+    Generate {
+        cx: i32,
+        cz: i32,
+        seed: u64,
+        tile_size: u32,
+        world_id: Option<String>,
+        generation: u64,
+    },
+    Rebuild {
+        cx: i32,
+        cz: i32,
+        tile_size: u32,
+        generation: u64,
+        revision: u64,
+        center: ChunkData,
+        borders: world::ChunkBorders,
+    },
 }
 
-struct ChunkBuildResult {
+struct GeneratedChunk {
     cx: i32,
     cz: i32,
-    generation: u64,
     data: ChunkData,
     mesh: ChunkMeshes,
+}
+
+struct RebuiltChunk {
+    cx: i32,
+    cz: i32,
+    revision: u64,
+    mesh: ChunkMeshes,
+}
+
+enum ChunkResult {
+    Generated {
+        cx: i32,
+        cz: i32,
+        generation: u64,
+        data: ChunkData,
+        mesh: ChunkMeshes,
+    },
+    Rebuilt {
+        cx: i32,
+        cz: i32,
+        generation: u64,
+        revision: u64,
+        mesh: ChunkMeshes,
+    },
 }
 
 #[derive(Resource)]
 pub struct ChunkStreamer {
     jobs: mpsc::Sender<ChunkJob>,
-    results: Mutex<mpsc::Receiver<ChunkBuildResult>>,
-    ready: Vec<ChunkBuildResult>,
+    results: Mutex<mpsc::Receiver<ChunkResult>>,
+    ready: Vec<GeneratedChunk>,
+    ready_set: HashSet<(i32, i32)>,
+    ready_rebuilds: Vec<RebuiltChunk>,
     pub pending: HashSet<(i32, i32)>,
+    pub rebuilding: HashSet<(i32, i32)>,
     pub generation: u64,
 }
 
@@ -206,7 +253,10 @@ impl ChunkStreamer {
     pub fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.pending.clear();
+        self.rebuilding.clear();
         self.ready.clear();
+        self.ready_set.clear();
+        self.ready_rebuilds.clear();
         if let Ok(receiver) = self.results.lock() {
             while receiver.try_recv().is_ok() {}
         }
@@ -214,7 +264,7 @@ impl ChunkStreamer {
 
     fn new(worker_count: usize) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<ChunkJob>();
-        let (result_tx, result_rx) = mpsc::channel::<ChunkBuildResult>();
+        let (result_tx, result_rx) = mpsc::channel::<ChunkResult>();
         let shared_jobs = Arc::new(Mutex::new(job_rx));
         for _ in 0..worker_count.max(1) {
             let jobs = Arc::clone(&shared_jobs);
@@ -225,24 +275,52 @@ impl ChunkStreamer {
                     Err(_) => return,
                 };
                 let Ok(job) = job else { return };
-                let generator = VoxelWorld::new(job.seed, Default::default());
-                let data = save_load::generate_or_load_chunk(
-                    job.world_id.as_deref(),
-                    &generator,
-                    job.cx,
-                    job.cz,
-                );
-                let mesh = world::build_chunk_mesh(&data, &generator, job.tile_size);
-                if results
-                    .send(ChunkBuildResult {
-                        cx: job.cx,
-                        cz: job.cz,
-                        generation: job.generation,
-                        data,
-                        mesh,
-                    })
-                    .is_err()
-                {
+                let out = match job {
+                    ChunkJob::Generate {
+                        cx,
+                        cz,
+                        seed,
+                        tile_size,
+                        world_id,
+                        generation,
+                    } => {
+                        let generator = VoxelWorld::new(seed, Default::default());
+                        let data = save_load::generate_or_load_chunk(
+                            world_id.as_deref(),
+                            &generator,
+                            cx,
+                            cz,
+                        );
+                        let mesh = world::build_chunk_mesh(&data, &generator, tile_size);
+                        ChunkResult::Generated {
+                            cx,
+                            cz,
+                            generation,
+                            data,
+                            mesh,
+                        }
+                    }
+                    ChunkJob::Rebuild {
+                        cx,
+                        cz,
+                        tile_size,
+                        generation,
+                        revision,
+                        center,
+                        borders,
+                    } => {
+                        let mesh =
+                            world::build_chunk_mesh_with_borders(&center, &borders, tile_size);
+                        ChunkResult::Rebuilt {
+                            cx,
+                            cz,
+                            generation,
+                            revision,
+                            mesh,
+                        }
+                    }
+                };
+                if results.send(out).is_err() {
                     return;
                 }
             });
@@ -251,7 +329,10 @@ impl ChunkStreamer {
             jobs: job_tx,
             results: Mutex::new(result_rx),
             ready: Vec::new(),
+            ready_set: HashSet::new(),
+            ready_rebuilds: Vec::new(),
             pending: HashSet::new(),
+            rebuilding: HashSet::new(),
             generation: 0,
         }
     }
@@ -289,10 +370,14 @@ fn main() {
     let _pcm = audio::AudioBank::synthesize();
 
     let streamer_threads = thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).clamp(2, 4))
-        .unwrap_or(2);
+        .map(|n| n.get().saturating_sub(2).clamp(2, 8))
+        .unwrap_or(4);
 
-    let initial_shadow_size = shader_state.profile.shadow_map_size();
+    let initial_shadow_size = if shader_state.enabled {
+        shader_state.profile.shadow_map_size()
+    } else {
+        1024
+    };
 
     App::new()
         .insert_resource(rt_config)
@@ -306,7 +391,7 @@ fn main() {
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
         .insert_resource(ui_hud::FpsTracker::default())
-        .insert_resource(DayTime(60.0))
+        .insert_resource(DayTime(240.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
         .insert_resource(ChunkEntityMap::default())
         .insert_resource(GlobalAmbientLight {
@@ -431,9 +516,15 @@ fn setup(
         Tonemapping::None,
         bevy::render::view::DebandDither::Disabled,
         bevy::camera::Hdr,
-        render_engine::bsl_post::BslPostSettings::default(),
+        render_engine::bsl_post::BslPostSettings {
+            exposure: settings.0.bsl_exposure.clamp(-6.0, 6.0),
+            gamma: settings.0.gamma.clamp(0.4, 2.5),
+            saturation: settings.0.saturation.clamp(0.3, 1.8),
+            vignette: if shader_state.enabled { 1.06 } else { 0.0 },
+            ..default()
+        },
         Bloom {
-            intensity: if shader_state.enabled {
+            intensity: if shader_state.enabled && settings.0.bloom_enabled {
                 bloom_intensity
             } else {
                 0.0
@@ -453,7 +544,11 @@ fn setup(
             },
             ..default()
         },
-        ShadowFilteringMethod::Gaussian,
+        if shader_state.enabled && profile_level >= 1 {
+            ShadowFilteringMethod::Gaussian
+        } else {
+            ShadowFilteringMethod::Hardware2x2
+        },
         Player::default(),
         PlayerInput::default(),
     ));
@@ -482,13 +577,13 @@ fn setup(
     let mut sun = commands.spawn((
         DirectionalLight {
             illuminance: 6000.0,
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: settings.0.shadows_enabled,
             ..default()
         },
         CascadeShadowConfigBuilder {
             num_cascades: 3,
             minimum_distance: 0.5,
-            maximum_distance: 150.0,
+            maximum_distance: 100.0,
             first_cascade_far_bound: 18.0,
             overlap_proportion: 0.3,
             ..default()
@@ -815,16 +910,16 @@ fn quick_save_shortcut(
         return;
     }
     if keys.just_pressed(KeyCode::F6) {
-        day_time.0 = 12.0;
+        day_time.0 = 36.0;
         session.status_message = "Time set to Dawn (F6)".to_string();
     } else if keys.just_pressed(KeyCode::F7) {
-        day_time.0 = 60.0;
+        day_time.0 = 360.0;
         session.status_message = "Time set to Noon (F7)".to_string();
     } else if keys.just_pressed(KeyCode::F8) {
-        day_time.0 = 112.0;
+        day_time.0 = 696.0;
         session.status_message = "Time set to Sunset (F8)".to_string();
     } else if keys.just_pressed(KeyCode::F9) {
-        day_time.0 = 180.0;
+        day_time.0 = 1080.0;
         session.status_message = "Time set to Night (F9)".to_string();
     } else if keys.just_pressed(KeyCode::F10) {
         settings.0.day_speed = if settings.0.day_speed > 0.01 { 0.0 } else { 1.0 };
@@ -854,38 +949,45 @@ fn update_shader_uniforms(
     time: Res<Time>,
     day_time: Res<DayTime>,
     shader_state: Res<shader_pack::ShaderPackState>,
+    settings: Res<RuntimeSettings>,
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
+    mut last_sun: Local<f32>,
 ) {
-    let sun_factor = lighting::day_factor(day_time.0, 240.0);
+    let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
         shader_state.profile.extended_params();
     let enabled = u32::from(shader_state.enabled);
-    let elapsed = time.elapsed_secs();
 
-    for handle in [&render_assets.material, &render_assets.water_material] {
-        if let Some(mut mat) = materials.get_mut(handle) {
-            mat.extension.settings.time = elapsed;
-            mat.extension.settings.enabled = enabled;
-            mat.extension.settings.sun_factor = sun_factor;
-            mat.extension.settings.water_wave_strength = wave;
-            mat.extension.settings.warmth = warmth;
-            mat.extension.settings.saturation = sat;
-            mat.extension.settings.shadow_boost = shadow;
-            mat.extension.settings.ao_strength = ao_strength;
-            mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
-            mat.extension.settings.profile_level = profile_level;
+    if shader_state.enabled || shader_state.is_changed() || (sun_factor - *last_sun).abs() >= 0.002 {
+        *last_sun = sun_factor;
+        let elapsed = time.elapsed_secs();
+        for handle in [&render_assets.material, &render_assets.water_material] {
+            if let Some(mut mat) = materials.get_mut(handle) {
+                mat.extension.settings.time = elapsed;
+                mat.extension.settings.enabled = enabled;
+                mat.extension.settings.sun_factor = sun_factor;
+                mat.extension.settings.water_wave_strength = wave;
+                mat.extension.settings.warmth = warmth;
+                mat.extension.settings.saturation = sat;
+                mat.extension.settings.shadow_boost = shadow;
+                mat.extension.settings.ao_strength = ao_strength;
+                mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
+                mat.extension.settings.profile_level = profile_level;
+            }
         }
     }
 
-    if let Ok(mut bloom) = blooms.single_mut() {
-        bloom.intensity = if shader_state.enabled {
-            bloom_intensity
-        } else {
-            0.0
-        };
+    if shader_state.is_changed() || settings.is_changed() {
+        if let Ok(mut bloom) = blooms.single_mut() {
+            bloom.intensity = if shader_state.enabled && settings.0.bloom_enabled {
+                bloom_intensity
+            } else {
+                0.0
+            };
+        }
     }
 }
 
@@ -909,7 +1011,7 @@ fn update_day_night(
     if session.screen == AppScreen::Playing && !menu.open {
         day_time.0 += time.delta_secs() * settings.0.day_speed;
     }
-    let factor = lighting::day_factor(day_time.0, 240.0);
+    let factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let sun_dir = sky::sun_direction(day_time.0);
 
     let (horizon, _zenith) = sky::sky_colors(factor);
@@ -958,14 +1060,19 @@ fn update_day_night(
 fn sync_quality_profile(
     mut commands: Commands,
     shader_state: Res<shader_pack::ShaderPackState>,
+    settings: Res<RuntimeSettings>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     cameras: Query<Entity, With<Camera3d>>,
-    suns: Query<Entity, With<DirectionalLight>>,
+    mut suns: Query<(Entity, &mut DirectionalLight)>,
 ) {
-    if !shader_state.is_changed() {
+    if !shader_state.is_changed() && !settings.is_changed() {
         return;
     }
-    shadow_map.size = shader_state.profile.shadow_map_size();
+    shadow_map.size = if shader_state.enabled {
+        shader_state.profile.shadow_map_size()
+    } else {
+        1024
+    };
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
 
     for cam_entity in &cameras {
@@ -1001,7 +1108,8 @@ fn sync_quality_profile(
         }
     }
 
-    for sun_entity in &suns {
+    for (sun_entity, mut light) in &mut suns {
+        light.shadow_maps_enabled = settings.0.shadows_enabled;
         let mut ec = commands.entity(sun_entity);
         if shader_state.enabled && shader_state.profile.use_volumetric_fog() {
             ec.insert(VolumetricLight);
@@ -1046,8 +1154,10 @@ fn stream_chunks(
         entity_map.rebuild_queue.clear();
         entity_map.rebuild_set.clear();
         entity_map.last_shadow_chunk = None;
+        entity_map.last_evict_chunk = None;
+        entity_map.all_loaded_at = None;
         if entity_map.last_world_id != active_world_id {
-            streamer.ready.clear();
+            streamer.reset();
         }
         entity_map.last_world_id = active_world_id.clone();
         for (entity, chunk) in &chunk_entities {
@@ -1078,38 +1188,46 @@ fn stream_chunks(
         }
     }
 
-    let mut removed_chunks = Vec::new();
-    for (entity, chunk) in &chunk_entities {
-        let dx = chunk.cx - player_cx;
-        let dz = chunk.cz - player_cz;
-        if dx * dx + dz * dz > retain_sq {
-            let key = (chunk.cx, chunk.cz);
-            commands.entity(entity).despawn();
-            entity_map.opaque.remove(&key);
-            if world.0.dirty_chunks.remove(&key) {
-                if let (Some(world_id), Some(data)) =
-                    (active_world_id.as_deref(), world.0.loaded.get(&key))
-                {
-                    let _ = save_load::save_chunk_delta(world_id, &world.0, data);
+    if entity_map.last_evict_chunk != Some((player_cx, player_cz))
+        || entity_map.last_evict_radius != radius
+    {
+        entity_map.last_evict_chunk = Some((player_cx, player_cz));
+        entity_map.last_evict_radius = radius;
+        entity_map.all_loaded_at = None;
+
+        let mut removed_chunks = Vec::new();
+        for (entity, chunk) in &chunk_entities {
+            let dx = chunk.cx - player_cx;
+            let dz = chunk.cz - player_cz;
+            if dx * dx + dz * dz > retain_sq {
+                let key = (chunk.cx, chunk.cz);
+                commands.entity(entity).despawn();
+                entity_map.opaque.remove(&key);
+                if world.0.dirty_chunks.remove(&key) {
+                    if let (Some(world_id), Some(data)) =
+                        (active_world_id.as_deref(), world.0.loaded.get(&key))
+                    {
+                        let _ = save_load::save_chunk_delta(world_id, &world.0, data);
+                    }
                 }
+                world.0.loaded.remove(&key);
+                removed_chunks.push(key);
             }
-            world.0.loaded.remove(&key);
-            removed_chunks.push(key);
         }
-    }
-    for (entity, water) in &water_entities {
-        let dx = water.cx - player_cx;
-        let dz = water.cz - player_cz;
-        if dx * dx + dz * dz > retain_sq {
-            commands.entity(entity).despawn();
-            entity_map.water.remove(&(water.cx, water.cz));
+        for (entity, water) in &water_entities {
+            let dx = water.cx - player_cx;
+            let dz = water.cz - player_cz;
+            if dx * dx + dz * dz > retain_sq {
+                commands.entity(entity).despawn();
+                entity_map.water.remove(&(water.cx, water.cz));
+            }
         }
-    }
-    for (cx, cz) in removed_chunks {
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            let neighbour_key = (cx + dx, cz + dz);
-            if world.0.loaded.contains_key(&neighbour_key) {
-                entity_map.queue_rebuild(neighbour_key);
+        for (cx, cz) in removed_chunks {
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let neighbour_key = (cx + dx, cz + dz);
+                if world.0.loaded.contains_key(&neighbour_key) {
+                    entity_map.queue_rebuild(neighbour_key);
+                }
             }
         }
     }
@@ -1117,46 +1235,85 @@ fn stream_chunks(
     let streamer_mut = &mut *streamer;
     if let Ok(receiver) = streamer_mut.results.lock() {
         while let Ok(result) = receiver.try_recv() {
-            if result.generation != streamer_mut.generation {
-                continue;
-            }
-            let key = (result.cx, result.cz);
-            streamer_mut.pending.remove(&key);
-            let dx = result.cx - player_cx;
-            let dz = result.cz - player_cz;
-            if !world.0.loaded.contains_key(&key) && dx * dx + dz * dz <= retain_sq {
-                streamer_mut.ready.push(result);
+            match result {
+                ChunkResult::Generated {
+                    cx,
+                    cz,
+                    generation,
+                    data,
+                    mesh,
+                } => {
+                    if generation != streamer_mut.generation {
+                        continue;
+                    }
+                    let key = (cx, cz);
+                    streamer_mut.pending.remove(&key);
+                    let dx = cx - player_cx;
+                    let dz = cz - player_cz;
+                    if !world.0.loaded.contains_key(&key)
+                        && dx * dx + dz * dz <= retain_sq
+                        && streamer_mut.ready_set.insert(key)
+                    {
+                        streamer_mut.ready.push(GeneratedChunk { cx, cz, data, mesh });
+                    }
+                }
+                ChunkResult::Rebuilt {
+                    cx,
+                    cz,
+                    generation,
+                    revision,
+                    mesh,
+                } => {
+                    if generation != streamer_mut.generation {
+                        continue;
+                    }
+                    let key = (cx, cz);
+                    streamer_mut.rebuilding.remove(&key);
+                    let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
+                    if revision == cur_rev && world.0.loaded.contains_key(&key) {
+                        streamer_mut
+                            .ready_rebuilds
+                            .push(RebuiltChunk { cx, cz, revision, mesh });
+                    }
+                }
             }
         }
     }
-    if !streamer.ready.is_empty() {
-        streamer.ready.retain(|r| {
+
+    if !streamer_mut.ready.is_empty() {
+        let ready = &mut streamer_mut.ready;
+        let ready_set = &mut streamer_mut.ready_set;
+        ready.retain(|r| {
             let dx = r.cx - player_cx;
             let dz = r.cz - player_cz;
-            !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq
+            let keep = !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq;
+            if !keep {
+                ready_set.remove(&(r.cx, r.cz));
+            }
+            keep
         });
-        streamer.ready.sort_unstable_by_key(|r| {
+        ready.sort_unstable_by_key(|r| {
             let dx = r.cx - player_cx;
             let dz = r.cz - player_cz;
             std::cmp::Reverse(dx * dx + dz * dz)
         });
     }
 
-    const MAX_SPAWNS_PER_FRAME: usize = 4;
+    const MAX_SPAWNS_PER_FRAME: usize = 6;
     for _ in 0..MAX_SPAWNS_PER_FRAME {
         let Some(result) = streamer.ready.pop() else {
             break;
         };
         let key = (result.cx, result.cz);
+        streamer.ready_set.remove(&key);
         if world.0.loaded.contains_key(&key) {
             continue;
         }
         let dx = result.cx - player_cx;
         let dz = result.cz - player_cz;
-        let ChunkBuildResult {
+        let GeneratedChunk {
             cx,
             cz,
-            generation: _,
             data,
             mesh: built,
         } = result;
@@ -1207,7 +1364,13 @@ fn stream_chunks(
         }
     }
 
-    for _ in 0..6 {
+    // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
+    let mut dispatched = 0usize;
+    let max_attempts = entity_map.rebuild_queue.len().min(16);
+    for _ in 0..max_attempts {
+        if dispatched >= 8 || streamer.rebuilding.len() >= 24 {
+            break;
+        }
         let Some(key) = entity_map.rebuild_queue.pop_front() else {
             break;
         };
@@ -1215,7 +1378,37 @@ fn stream_chunks(
         let Some(data) = world.0.loaded.get(&key) else {
             continue;
         };
-        let rebuilt = world::build_chunk_mesh(data, &world.0, render_assets.tile_size);
+        if streamer.rebuilding.contains(&key) {
+            entity_map.queue_rebuild(key);
+            continue;
+        }
+        let revision = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
+        let job = ChunkJob::Rebuild {
+            cx: key.0,
+            cz: key.1,
+            tile_size: render_assets.tile_size,
+            generation: streamer.generation,
+            revision,
+            center: data.clone(),
+            borders: world::ChunkBorders::from_world(&world.0, key.0, key.1),
+        };
+        if streamer.jobs.send(job).is_ok() {
+            streamer.rebuilding.insert(key);
+            dispatched += 1;
+        }
+    }
+
+    // Apply finished worker-thread mesh rebuilds.
+    for _ in 0..8 {
+        let Some(res) = streamer.ready_rebuilds.pop() else {
+            break;
+        };
+        let key = (res.cx, res.cz);
+        let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
+        if res.revision != cur_rev || !world.0.loaded.contains_key(&key) {
+            continue;
+        }
+        let rebuilt = res.mesh;
         if let Some(&entity) = entity_map.opaque.get(&key) {
             if rebuilt.opaque.is_empty() {
                 commands.entity(entity).despawn();
@@ -1273,38 +1466,57 @@ fn stream_chunks(
         }
     }
 
-    if streamer.pending.len() < 24 && streamer.ready.len() < 32 {
-        let mut candidates = Vec::new();
-        for cz in player_cz - radius..=player_cz + radius {
-            for cx in player_cx - radius..=player_cx + radius {
-                let dx = cx - player_cx;
-                let dz = cz - player_cz;
-                let dist_sq = dx * dx + dz * dz;
-                if dist_sq > radius_sq {
-                    continue;
-                }
-                let key = (cx, cz);
-                if !world.0.loaded.contains_key(&key)
-                    && !streamer.pending.contains(&key)
-                    && !streamer.ready.iter().any(|r| (r.cx, r.cz) == key)
-                {
-                    candidates.push((dist_sq, cx, cz));
+    if entity_map.cached_spiral_radius != radius {
+        entity_map.cached_spiral_radius = radius;
+        entity_map.cached_spiral.clear();
+        entity_map.all_loaded_at = None;
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if dx * dx + dz * dz <= radius_sq {
+                    entity_map.cached_spiral.push((dx, dz));
                 }
             }
         }
-        candidates.sort_unstable_by_key(|candidate| candidate.0);
-        for (_, cx, cz) in candidates.into_iter().take(6) {
-            let job = ChunkJob {
-                cx,
-                cz,
-                seed: world.0.seed,
-                tile_size: render_assets.tile_size,
-                world_id: active_world_id.clone(),
-                generation: streamer.generation,
-            };
-            if streamer.jobs.send(job).is_ok() {
-                streamer.pending.insert((cx, cz));
+        entity_map
+            .cached_spiral
+            .sort_unstable_by_key(|&(dx, dz)| dx * dx + dz * dz);
+    }
+
+    if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
+        && streamer.pending.len() < 24
+        && streamer.ready.len() < 32
+    {
+        let mut enqueued = 0usize;
+        let mut any_missing = false;
+        for &(dx, dz) in &entity_map.cached_spiral {
+            let cx = player_cx + dx;
+            let cz = player_cz + dz;
+            let key = (cx, cz);
+            if !world.0.loaded.contains_key(&key)
+                && !streamer.pending.contains(&key)
+                && !streamer.ready_set.contains(&key)
+            {
+                any_missing = true;
+                if enqueued < 8 {
+                    let job = ChunkJob::Generate {
+                        cx,
+                        cz,
+                        seed: world.0.seed,
+                        tile_size: render_assets.tile_size,
+                        world_id: active_world_id.clone(),
+                        generation: streamer.generation,
+                    };
+                    if streamer.jobs.send(job).is_ok() {
+                        streamer.pending.insert(key);
+                        enqueued += 1;
+                    }
+                } else {
+                    break;
+                }
             }
+        }
+        if !any_missing && streamer.pending.is_empty() && streamer.ready.is_empty() {
+            entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
     }
 }

@@ -141,21 +141,228 @@ fn empty_built() -> BuiltMesh {
 struct MaskCell {
     slot: u16,
     is_translucent: bool,
+    is_leaves: bool,
     lowered_water: bool,
     ao: [u8; 4],
     sky_light: u8,
     block_light: u8,
 }
 
+#[derive(Clone)]
+struct BorderSlice {
+    blocks: Vec<Block>,
+    sky: Vec<u8>,
+    block_light: Vec<u8>,
+}
+
+impl BorderSlice {
+    fn from_x(chunk: &ChunkData, x: usize) -> Self {
+        let mut blocks = Vec::with_capacity(H * D);
+        let mut sky = Vec::with_capacity(H * D);
+        let mut block_light = Vec::with_capacity(H * D);
+        for y in 0..H {
+            for z in 0..D {
+                let i = ChunkData::idx(x, y, z);
+                blocks.push(chunk.blocks[i]);
+                sky.push(chunk.sky[i]);
+                block_light.push(chunk.block_light[i]);
+            }
+        }
+        Self {
+            blocks,
+            sky,
+            block_light,
+        }
+    }
+
+    fn from_z(chunk: &ChunkData, z: usize) -> Self {
+        let mut blocks = Vec::with_capacity(H * W);
+        let mut sky = Vec::with_capacity(H * W);
+        let mut block_light = Vec::with_capacity(H * W);
+        for y in 0..H {
+            for x in 0..W {
+                let i = ChunkData::idx(x, y, z);
+                blocks.push(chunk.blocks[i]);
+                sky.push(chunk.sky[i]);
+                block_light.push(chunk.block_light[i]);
+            }
+        }
+        Self {
+            blocks,
+            sky,
+            block_light,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ChunkBorders {
+    neg_x: Option<BorderSlice>,
+    pos_x: Option<BorderSlice>,
+    neg_z: Option<BorderSlice>,
+    pos_z: Option<BorderSlice>,
+    corners: [Option<Vec<Block>>; 4],
+}
+
+impl ChunkBorders {
+    pub fn from_world(world: &super::chunk::VoxelWorld, cx: i32, cz: i32) -> Self {
+        let corner_col = |ncx: i32, ncz: i32, lx: usize, lz: usize| -> Option<Vec<Block>> {
+            world.loaded.get(&(ncx, ncz)).map(|c| {
+                (0..H)
+                    .map(|y| c.blocks[ChunkData::idx(lx, y, lz)])
+                    .collect()
+            })
+        };
+        Self {
+            neg_x: world
+                .loaded
+                .get(&(cx - 1, cz))
+                .map(|c| BorderSlice::from_x(c, W - 1)),
+            pos_x: world
+                .loaded
+                .get(&(cx + 1, cz))
+                .map(|c| BorderSlice::from_x(c, 0)),
+            neg_z: world
+                .loaded
+                .get(&(cx, cz - 1))
+                .map(|c| BorderSlice::from_z(c, D - 1)),
+            pos_z: world
+                .loaded
+                .get(&(cx, cz + 1))
+                .map(|c| BorderSlice::from_z(c, 0)),
+            corners: [
+                corner_col(cx - 1, cz - 1, W - 1, D - 1),
+                corner_col(cx + 1, cz - 1, 0, D - 1),
+                corner_col(cx - 1, cz + 1, W - 1, 0),
+                corner_col(cx + 1, cz + 1, 0, 0),
+            ],
+        }
+    }
+}
+
+trait MeshVoxelSource {
+    fn block_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> Option<Block>;
+    fn light_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> (u8, u8);
+}
+
+impl MeshVoxelSource for super::chunk::VoxelWorld {
+    #[inline]
+    fn block_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> Option<Block> {
+        block_for_mesh(chunk, self, x, y, z)
+    }
+
+    #[inline]
+    fn light_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> (u8, u8) {
+        light_for_mesh(chunk, self, x, y, z)
+    }
+}
+
+impl MeshVoxelSource for ChunkBorders {
+    #[inline]
+    fn block_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> Option<Block> {
+        if y < 0 {
+            return Some(Block::STONE);
+        }
+        if y >= H as i32 {
+            return None;
+        }
+        let uy = y as usize;
+        if (0..W as i32).contains(&x) && (0..D as i32).contains(&z) {
+            return Some(chunk.blocks[ChunkData::idx(x as usize, uy, z as usize)]);
+        }
+        if x == -1 && (0..D as i32).contains(&z) {
+            return self.neg_x.as_ref().map(|s| s.blocks[uy * D + z as usize]);
+        }
+        if x == W as i32 && (0..D as i32).contains(&z) {
+            return self.pos_x.as_ref().map(|s| s.blocks[uy * D + z as usize]);
+        }
+        if z == -1 && (0..W as i32).contains(&x) {
+            return self.neg_z.as_ref().map(|s| s.blocks[uy * W + x as usize]);
+        }
+        if z == D as i32 && (0..W as i32).contains(&x) {
+            return self.pos_z.as_ref().map(|s| s.blocks[uy * W + x as usize]);
+        }
+        match (x, z) {
+            (-1, -1) => self.corners[0].as_ref().map(|c| c[uy]),
+            (x0, -1) if x0 == W as i32 => self.corners[1].as_ref().map(|c| c[uy]),
+            (-1, z0) if z0 == D as i32 => self.corners[2].as_ref().map(|c| c[uy]),
+            (x0, z0) if x0 == W as i32 && z0 == D as i32 => self.corners[3].as_ref().map(|c| c[uy]),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn light_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> (u8, u8) {
+        if y < 0 {
+            return (0, 0);
+        }
+        if y >= H as i32 {
+            return (15, 0);
+        }
+        let uy = y as usize;
+        if (0..W as i32).contains(&x) && (0..D as i32).contains(&z) {
+            let i = ChunkData::idx(x as usize, uy, z as usize);
+            return (chunk.sky[i], chunk.block_light[i]);
+        }
+        if x == -1 && (0..D as i32).contains(&z) {
+            return self
+                .neg_x
+                .as_ref()
+                .map(|s| {
+                    let i = uy * D + z as usize;
+                    (s.sky[i], s.block_light[i])
+                })
+                .unwrap_or((15, 0));
+        }
+        if x == W as i32 && (0..D as i32).contains(&z) {
+            return self
+                .pos_x
+                .as_ref()
+                .map(|s| {
+                    let i = uy * D + z as usize;
+                    (s.sky[i], s.block_light[i])
+                })
+                .unwrap_or((15, 0));
+        }
+        if z == -1 && (0..W as i32).contains(&x) {
+            return self
+                .neg_z
+                .as_ref()
+                .map(|s| {
+                    let i = uy * W + x as usize;
+                    (s.sky[i], s.block_light[i])
+                })
+                .unwrap_or((15, 0));
+        }
+        if z == D as i32 && (0..W as i32).contains(&x) {
+            return self
+                .pos_z
+                .as_ref()
+                .map(|s| {
+                    let i = uy * W + x as usize;
+                    (s.sky[i], s.block_light[i])
+                })
+                .unwrap_or((15, 0));
+        }
+        (15, 0)
+    }
+}
+
 #[inline]
-fn solid_for_ao(chunk: &ChunkData, world: &super::chunk::VoxelWorld, x: i32, y: i32, z: i32) -> bool {
+fn solid_for_ao<S: MeshVoxelSource>(
+    chunk: &ChunkData,
+    source: &S,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
     if y < 0 {
         return true;
     }
     if y >= H as i32 {
         return false;
     }
-    match block_for_mesh(chunk, world, x, y, z) {
+    match source.block_at(chunk, x, y, z) {
         Some(b) => b.is_opaque(),
         None => true,
     }
@@ -204,16 +411,61 @@ fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
     }
 }
 
-fn compute_face_ao(
+fn compute_face_ao<S: MeshVoxelSource>(
     chunk: &ChunkData,
-    world: &super::chunk::VoxelWorld,
+    source: &S,
     bx: i32,
     by: i32,
     bz: i32,
     face: usize,
 ) -> [u8; 4] {
+    if bx > 0 && bx < W as i32 - 1 && by > 0 && by < H as i32 - 1 && bz > 0 && bz < D as i32 - 1 {
+        let s = |dx: i32, dy: i32, dz: i32| -> bool {
+            let idx = ChunkData::idx((bx + dx) as usize, (by + dy) as usize, (bz + dz) as usize);
+            chunk.blocks[idx].is_opaque()
+        };
+        return match face {
+            0 => [
+                vertex_ao(s(1, -1, 0), s(1, 0, -1), s(1, -1, -1)),
+                vertex_ao(s(1, 1, 0), s(1, 0, -1), s(1, 1, -1)),
+                vertex_ao(s(1, 1, 0), s(1, 0, 1), s(1, 1, 1)),
+                vertex_ao(s(1, -1, 0), s(1, 0, 1), s(1, -1, 1)),
+            ],
+            1 => [
+                vertex_ao(s(-1, -1, 0), s(-1, 0, 1), s(-1, -1, 1)),
+                vertex_ao(s(-1, 1, 0), s(-1, 0, 1), s(-1, 1, 1)),
+                vertex_ao(s(-1, 1, 0), s(-1, 0, -1), s(-1, 1, -1)),
+                vertex_ao(s(-1, -1, 0), s(-1, 0, -1), s(-1, -1, -1)),
+            ],
+            2 => [
+                vertex_ao(s(-1, 1, 0), s(0, 1, -1), s(-1, 1, -1)),
+                vertex_ao(s(-1, 1, 0), s(0, 1, 1), s(-1, 1, 1)),
+                vertex_ao(s(1, 1, 0), s(0, 1, 1), s(1, 1, 1)),
+                vertex_ao(s(1, 1, 0), s(0, 1, -1), s(1, 1, -1)),
+            ],
+            3 => [
+                vertex_ao(s(-1, -1, 0), s(0, -1, 1), s(-1, -1, 1)),
+                vertex_ao(s(-1, -1, 0), s(0, -1, -1), s(-1, -1, -1)),
+                vertex_ao(s(1, -1, 0), s(0, -1, -1), s(1, -1, -1)),
+                vertex_ao(s(1, -1, 0), s(0, -1, 1), s(1, -1, 1)),
+            ],
+            4 => [
+                vertex_ao(s(1, 0, 1), s(0, -1, 1), s(1, -1, 1)),
+                vertex_ao(s(1, 0, 1), s(0, 1, 1), s(1, 1, 1)),
+                vertex_ao(s(-1, 0, 1), s(0, 1, 1), s(-1, 1, 1)),
+                vertex_ao(s(-1, 0, 1), s(0, -1, 1), s(-1, -1, 1)),
+            ],
+            _ => [
+                vertex_ao(s(-1, 0, -1), s(0, -1, -1), s(-1, -1, -1)),
+                vertex_ao(s(-1, 0, -1), s(0, 1, -1), s(-1, 1, -1)),
+                vertex_ao(s(1, 0, -1), s(0, 1, -1), s(1, 1, -1)),
+                vertex_ao(s(1, 0, -1), s(0, -1, -1), s(1, -1, -1)),
+            ],
+        };
+    }
+
     let s = |dx: i32, dy: i32, dz: i32| -> bool {
-        solid_for_ao(chunk, world, bx + dx, by + dy, bz + dz)
+        solid_for_ao(chunk, source, bx + dx, by + dy, bz + dz)
     };
 
     match face {
@@ -281,8 +533,49 @@ pub fn build_chunk_mesh(
     world: &super::chunk::VoxelWorld,
     tile_size: u32,
 ) -> ChunkMeshes {
+    build_chunk_mesh_impl(chunk, world, tile_size)
+}
+
+pub fn build_chunk_mesh_with_borders(
+    chunk: &ChunkData,
+    borders: &ChunkBorders,
+    tile_size: u32,
+) -> ChunkMeshes {
+    build_chunk_mesh_impl(chunk, borders, tile_size)
+}
+
+fn build_chunk_mesh_impl<S: MeshVoxelSource>(
+    chunk: &ChunkData,
+    source: &S,
+    tile_size: u32,
+) -> ChunkMeshes {
     let mut opaque = empty_built();
     let mut water = empty_built();
+
+    let mut max_non_air_y: Option<usize> = None;
+    let mut has_special = false;
+    let slab = W * D;
+    for y in (0..H).rev() {
+        let row = &chunk.blocks[y * slab..(y + 1) * slab];
+        for &b in row {
+            if b != Block::AIR {
+                if max_non_air_y.is_none() {
+                    max_non_air_y = Some(y);
+                }
+                if b == Block::TORCH || b == Block::CACTUS || b.is_decoration() {
+                    has_special = true;
+                }
+            }
+        }
+        if max_non_air_y.is_some() && has_special {
+            break;
+        }
+    }
+    let Some(max_y) = max_non_air_y else {
+        return ChunkMeshes { opaque, water };
+    };
+    let active_h = (max_y + 1).min(H);
+
     let dirs = [
         (1, 0, 0),
         (-1, 0, 0),
@@ -300,134 +593,137 @@ pub fn build_chunk_mesh(
         [0., 0., -1.],
     ];
 
-    for y in 0..H as i32 {
-        for z in 0..D as i32 {
-            for x in 0..W as i32 {
-                let block = chunk.get(x, y, z);
-                if block == Block::TALL_GRASS
-                    || block == Block::FLOWER_RED
-                    || block == Block::FLOWER_YELLOW
-                    || block == Block::BUSH
-                {
-                    let (sky, blk) = light_for_mesh(chunk, world, x, y, z);
-                    emit_cross_quad(
-                        &mut opaque,
-                        block,
-                        x as f32,
-                        y as f32,
-                        z as f32,
-                        tile_size,
-                        sky,
-                        blk,
-                    );
-                    continue;
-                }
-                if block == Block::PEBBLES || block == Block::SMALL_ROCK {
-                    let (sky, blk) = light_for_mesh(chunk, world, x, y, z);
-                    emit_flat_deco(
-                        &mut opaque,
-                        block,
-                        x as f32,
-                        y as f32,
-                        z as f32,
-                        tile_size,
-                        &face_normals,
-                        sky,
-                        blk,
-                    );
-                    continue;
-                }
-                if block != Block::TORCH && block != Block::CACTUS {
-                    continue;
-                }
-                let fx = x as f32;
-                let fy = y as f32;
-                let fz = z as f32;
+    if has_special {
+        for y in 0..active_h as i32 {
+            for z in 0..D as i32 {
+                for x in 0..W as i32 {
+                    let block = chunk.get(x, y, z);
+                    if block == Block::TALL_GRASS
+                        || block == Block::FLOWER_RED
+                        || block == Block::FLOWER_YELLOW
+                        || block == Block::BUSH
+                    {
+                        let (sky, blk) = source.light_at(chunk, x, y, z);
+                        emit_cross_quad(
+                            &mut opaque,
+                            block,
+                            x as f32,
+                            y as f32,
+                            z as f32,
+                            tile_size,
+                            sky,
+                            blk,
+                        );
+                        continue;
+                    }
+                    if block == Block::PEBBLES || block == Block::SMALL_ROCK {
+                        let (sky, blk) = source.light_at(chunk, x, y, z);
+                        emit_flat_deco(
+                            &mut opaque,
+                            block,
+                            x as f32,
+                            y as f32,
+                            z as f32,
+                            tile_size,
+                            &face_normals,
+                            sky,
+                            blk,
+                        );
+                        continue;
+                    }
+                    if block != Block::TORCH && block != Block::CACTUS {
+                        continue;
+                    }
+                    let fx = x as f32;
+                    let fy = y as f32;
+                    let fz = z as f32;
 
-                if block == Block::TORCH {
-                    let min_xz = 7.0 / 16.0;
-                    let max_xz = 9.0 / 16.0;
-                    let max_y = 10.0 / 16.0;
-                    let (sky, _) = light_for_mesh(chunk, world, x, y, z);
-                    let luv = [sky as f32 / 15.0, 1.0];
-                    for face in 0..6 {
+                    if block == Block::TORCH {
+                        let min_xz = 7.0 / 16.0;
+                        let max_xz = 9.0 / 16.0;
+                        let max_y = 10.0 / 16.0;
+                        let (sky, _) = source.light_at(chunk, x, y, z);
+                        let luv = [sky as f32 / 15.0, 1.0];
+                        for face in 0..6 {
+                            let base = opaque.positions.len() as u32;
+                            opaque.positions.extend(box_quad(
+                                fx + min_xz,
+                                fy,
+                                fz + min_xz,
+                                fx + max_xz,
+                                fy + max_y,
+                                fz + max_xz,
+                                face,
+                            ));
+                            opaque.normals.extend([face_normals[face]; 4]);
+                            opaque.colors.extend([[1.0, 0.96, 0.85, 1.0]; 4]);
+                            opaque.uvs.extend(torch_uv_quad(24, face, tile_size));
+                            opaque.light_uvs.extend([luv; 4]);
+                            opaque
+                                .indices
+                                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                        }
+                        continue;
+                    }
+
+                    let inset = 1.0 / 16.0;
+                    for (face, (dx, dy, dz)) in dirs.iter().enumerate() {
+                        let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
+                        if neighbour.is_some_and(|other| other.is_opaque() || other == Block::CACTUS)
+                        {
+                            continue;
+                        }
+                        let (sky, blk) = source.light_at(chunk, x + dx, y + dy, z + dz);
+                        let luv = [sky as f32 / 15.0, blk as f32 / 15.0];
+                        let (x0, z0, x1, z1) = match face {
+                            0 | 1 => (fx + inset, fz, fx + 1.0 - inset, fz + 1.0),
+                            4 | 5 => (fx, fz + inset, fx + 1.0, fz + 1.0 - inset),
+                            _ => (fx, fz, fx + 1.0, fz + 1.0),
+                        };
+                        let positions = box_quad(x0, fy, z0, x1, fy + 1.0, z1, face);
                         let base = opaque.positions.len() as u32;
-                        opaque.positions.extend(box_quad(
-                            fx + min_xz,
-                            fy,
-                            fz + min_xz,
-                            fx + max_xz,
-                            fy + max_y,
-                            fz + max_xz,
-                            face,
-                        ));
+                        opaque.positions.extend(positions);
                         opaque.normals.extend([face_normals[face]; 4]);
-                        opaque.colors.extend([[1.0, 0.96, 0.85, 1.0]; 4]);
-                        opaque.uvs.extend(torch_uv_quad(24, face, tile_size));
+                        opaque.colors.extend([face_color(face, 3); 4]);
+                        opaque.uvs.extend(uv_quad(texture_slot(block, face), tile_size));
                         opaque.light_uvs.extend([luv; 4]);
                         opaque
                             .indices
                             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-                    }
-                    continue;
-                }
 
-                let inset = 1.0 / 16.0;
-                for (face, (dx, dy, dz)) in dirs.iter().enumerate() {
-                    let neighbour = block_for_mesh(chunk, world, x + dx, y + dy, z + dz);
-                    if neighbour.is_some_and(|other| other.is_opaque() || other == Block::CACTUS) {
-                        continue;
-                    }
-                    let (sky, blk) = light_for_mesh(chunk, world, x + dx, y + dy, z + dz);
-                    let luv = [sky as f32 / 15.0, blk as f32 / 15.0];
-                    let (x0, z0, x1, z1) = match face {
-                        0 | 1 => (fx + inset, fz, fx + 1.0 - inset, fz + 1.0),
-                        4 | 5 => (fx, fz + inset, fx + 1.0, fz + 1.0 - inset),
-                        _ => (fx, fz, fx + 1.0, fz + 1.0),
-                    };
-                    let positions = box_quad(x0, fy, z0, x1, fy + 1.0, z1, face);
-                    let base = opaque.positions.len() as u32;
-                    opaque.positions.extend(positions);
-                    opaque.normals.extend([face_normals[face]; 4]);
-                    opaque.colors.extend([face_color(face, 3); 4]);
-                    opaque.uvs.extend(uv_quad(texture_slot(block, face), tile_size));
-                    opaque.light_uvs.extend([luv; 4]);
-                    opaque
-                        .indices
-                        .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-
-                    if face != 2 && face != 3 {
-                        let back_base = opaque.positions.len() as u32;
-                        opaque.positions.extend(positions);
-                        let back_normal = [
-                            -face_normals[face][0],
-                            -face_normals[face][1],
-                            -face_normals[face][2],
-                        ];
-                        opaque.normals.extend([back_normal; 4]);
-                        opaque.colors.extend([face_color(face, 3); 4]);
-                        opaque.uvs.extend(uv_quad(texture_slot(block, face), tile_size));
-                        opaque.light_uvs.extend([luv; 4]);
-                        opaque.indices.extend([
-                            back_base + 2,
-                            back_base + 1,
-                            back_base,
-                            back_base + 3,
-                            back_base + 2,
-                            back_base,
-                        ]);
+                        if face != 2 && face != 3 {
+                            let back_base = opaque.positions.len() as u32;
+                            opaque.positions.extend(positions);
+                            let back_normal = [
+                                -face_normals[face][0],
+                                -face_normals[face][1],
+                                -face_normals[face][2],
+                            ];
+                            opaque.normals.extend([back_normal; 4]);
+                            opaque.colors.extend([face_color(face, 3); 4]);
+                            opaque.uvs.extend(uv_quad(texture_slot(block, face), tile_size));
+                            opaque.light_uvs.extend([luv; 4]);
+                            opaque.indices.extend([
+                                back_base + 2,
+                                back_base + 1,
+                                back_base,
+                                back_base + 3,
+                                back_base + 2,
+                                back_base,
+                            ]);
+                        }
                     }
                 }
             }
         }
     }
 
-    let mut mask: Vec<Option<MaskCell>> = vec![None; D * H];
+    let mut mask: Vec<Option<MaskCell>> = vec![None; D * active_h];
     for (face, &(dx, dy, dz)) in dirs.iter().enumerate() {
         let (slice_len, u_len, v_len) = match face {
-            0 | 1 => (W as i32, D, H),
-            2 | 3 => (H as i32, W, D),
-            _ => (D as i32, W, H),
+            0 | 1 => (W as i32, D, active_h),
+            2 | 3 => (active_h as i32, W, D),
+            _ => (D as i32, W, active_h),
         };
         mask.resize(u_len * v_len, None);
 
@@ -450,7 +746,7 @@ pub fn build_chunk_mesh(
                         continue;
                     }
                     let is_trans = block.is_translucent();
-                    let neighbour = block_for_mesh(chunk, world, x + dx, y + dy, z + dz);
+                    let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
                     let should_cull = if is_trans {
                         neighbour.is_some_and(|other| other.is_opaque() || other == block)
                     } else {
@@ -461,19 +757,23 @@ pub fn build_chunk_mesh(
                     }
                     let lowered_water = block == Block::WATER
                         && face != 3
-                        && block_for_mesh(chunk, world, x, y + 1, z) == Some(Block::AIR);
+                        && source.block_at(chunk, x, y + 1, z) == Some(Block::AIR);
 
                     let ao = if is_trans {
                         [3u8; 4]
                     } else {
-                        compute_face_ao(chunk, world, x, y, z, face)
+                        compute_face_ao(chunk, source, x, y, z, face)
                     };
-                    let (sky_light, block_light) =
-                        light_for_mesh(chunk, world, x + dx, y + dy, z + dz);
+                    let (sky_light, block_light) = source.light_at(chunk, x + dx, y + dy, z + dz);
+                    let is_leaves = matches!(
+                        block,
+                        Block::LEAVES | Block::SPRUCE_LEAVES | Block::BIRCH_LEAVES
+                    );
 
                     mask[v * u_len + u] = Some(MaskCell {
                         slot: texture_slot(block, face) as u16,
                         is_translucent: is_trans,
+                        is_leaves,
                         lowered_water,
                         ao,
                         sky_light,
@@ -571,7 +871,11 @@ pub fn build_chunk_mesh(
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
                     let luv = [
                         cell.sky_light as f32 / 15.0,
-                        cell.block_light as f32 / 15.0,
+                        if cell.is_leaves {
+                            4.0 + cell.block_light as f32 / 15.0
+                        } else {
+                            cell.block_light as f32 / 15.0
+                        },
                     ];
                     target.light_uvs.extend([luv; 4]);
 
@@ -909,5 +1213,24 @@ mod rt_tests {
         assert_eq!(mesh.count_vertices(), 0);
         assert!(matches!(mesh.indices(), Some(Indices::U32(i)) if i.is_empty()));
         assert_eq!(mesh.attributes().count(), 4);
+    }
+
+    #[test]
+    fn borders_mesh_matches_world_mesh() {
+        let mut world = super::super::chunk::VoxelWorld::new(0xC0FFEE, std::collections::BTreeMap::new());
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                let c = world.generate_chunk(cx, cz);
+                world.loaded.insert((cx, cz), c);
+            }
+        }
+        crate::lighting::propagate_world(&mut world.loaded);
+        let center = world.loaded.get(&(0, 0)).unwrap();
+        let m_world = build_chunk_mesh(center, &world, 64);
+        let borders = ChunkBorders::from_world(&world, 0, 0);
+        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64);
+        assert_eq!(m_world.opaque.positions, m_borders.opaque.positions);
+        assert_eq!(m_world.opaque.light_uvs, m_borders.opaque.light_uvs);
+        assert_eq!(m_world.water.positions, m_borders.water.positions);
     }
 }

@@ -56,7 +56,7 @@ impl Material for SkyMaterial {
 }
 
 pub fn sun_direction(day_time: f32) -> Vec3 {
-    let angle = (day_time / 240.0) * std::f32::consts::TAU;
+    let angle = (day_time / lighting::DAY_LENGTH_SECS) * std::f32::consts::TAU;
     Vec3::new(angle.cos(), angle.sin(), 0.25).normalize()
 }
 
@@ -116,7 +116,7 @@ pub fn update_sky_dome(
         sky_tf.translation = player_tf.translation;
     }
 
-    let sun_factor = lighting::day_factor(day_time.0, 240.0);
+    let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let sun_dir = sun_direction(day_time.0);
 
     let (horizon, zenith) = sky_colors(sun_factor);

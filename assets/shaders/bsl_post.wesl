@@ -5,7 +5,16 @@ struct FullscreenInput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
 }
-struct Settings { exposure: f32, vignette: f32, saturation: f32, vibrance: f32 }
+struct Settings {
+    exposure: f32,
+    vignette: f32,
+    saturation: f32,
+    vibrance: f32,
+    gamma: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
 @group(0) @binding(2) var<uniform> cfg: Settings;
@@ -19,8 +28,9 @@ fn bsl_tonemap(hdr: vec3<f32>) -> vec3<f32> {
         vec3<f32>(1.04279931, -0.03296703, -0.00983227),
         vec3<f32>(-0.03296703, 1.06593407, -0.03296703),
         vec3<f32>(-0.00983227, -0.03296703, 1.04279931));
-    // Limit before squaring to avoid Inf/Inf for extreme emissive values.
-    let c = min(desat * max(hdr, vec3<f32>(0.0)) * exp2(2.0 + cfg.exposure), vec3<f32>(1e15));
+    // Calibrated for Bevy's physical HDR lighting (~0.35 EV offset instead of +2.0 EV)
+    // so sunlit terrain and sky retain color and detail without blowing out.
+    let c = min(desat * max(hdr, vec3<f32>(0.0)) * exp2(0.35 + cfg.exposure), vec3<f32>(1e15));
     return clamp(resat * (c / sqrt(c * c + vec3<f32>(1.0))), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 fn bsl_saturation(c: vec3<f32>) -> vec3<f32> {
@@ -44,8 +54,9 @@ fn fragment(in: FullscreenInput) -> @location(0) vec4<f32> {
     let radius = length(in.uv - vec2<f32>(0.5));
     let vignette = max(0.0, 1.0 - radius * (radius * 0.3535 + 0.75) * cfg.vignette);
     let mapped = bsl_tonemap(source.rgb * vignette);
-    // BSL grades after gamma 2.2. Return linear light so Bevy/sRGB output does
-    // not apply a second gamma transform to an already encoded result.
-    let display = clamp(bsl_saturation(pow(mapped, vec3<f32>(1.0 / 2.2))), vec3<f32>(0.0), vec3<f32>(1.0));
+    // BSL grades after gamma 2.2. Apply user display gamma, then return linear light
+    // so Bevy/sRGB output does not apply a second gamma transform.
+    var display = clamp(bsl_saturation(pow(max(mapped, vec3<f32>(1e-5)), vec3<f32>(1.0 / 2.2))), vec3<f32>(0.0), vec3<f32>(1.0));
+    display = clamp(pow(max(display, vec3<f32>(1e-5)), vec3<f32>(1.0 / clamp(cfg.gamma, 0.25, 3.0))), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(srgb_to_linear(display), source.a);
 }

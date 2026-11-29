@@ -81,14 +81,41 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
 fn sync_post_settings(
     state: Res<ShaderPackState>,
     settings: Res<crate::RuntimeSettings>,
-    mut cameras: Query<&mut bsl_post::BslPostSettings>,
+    mut cameras: Query<(
+        &mut bsl_post::BslPostSettings,
+        Option<&mut ContrastAdaptiveSharpening>,
+    )>,
 ) {
-    if !state.is_changed() && !settings.is_changed() { return; }
-    for mut post in &mut cameras {
-        post.exposure = if settings.0.bsl_exposure.is_finite() {
-            settings.0.bsl_exposure.clamp(-8.0, 8.0)
-        } else { 0.0 };
+    if !state.is_changed() && !settings.is_changed() {
+        return;
+    }
+    let exposure = if settings.0.bsl_exposure.is_finite() {
+        settings.0.bsl_exposure.clamp(-6.0, 6.0)
+    } else {
+        0.0
+    };
+    let gamma = if settings.0.gamma.is_finite() && settings.0.gamma > 0.0 {
+        settings.0.gamma.clamp(0.4, 2.5)
+    } else {
+        1.0
+    };
+    let saturation = if settings.0.saturation.is_finite() {
+        settings.0.saturation.clamp(0.3, 1.8)
+    } else {
+        1.0
+    };
+    let cas_strength = if settings.0.cas_strength.is_finite() {
+        settings.0.cas_strength.clamp(0.0, 1.0)
+    } else {
+        0.3
+    };
+    for (mut post, cas) in &mut cameras {
+        post.exposure = exposure;
+        post.gamma = gamma;
+        post.saturation = saturation;
         post.vignette = if state.enabled { 1.06 } else { 0.0 };
-        // The display transform remains active when material effects are off.
+        if let Some(mut cas) = cas {
+            cas.sharpening_strength = cas_strength;
+        }
     }
 }

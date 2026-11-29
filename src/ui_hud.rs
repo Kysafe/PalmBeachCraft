@@ -144,6 +144,12 @@ pub enum SettingBtn {
     ToggleMute,
     ToggleShaders,
     CycleShaderProfile,
+    Gamma(f32),
+    Exposure(f32),
+    ToggleShadows,
+    ToggleBloom,
+    Saturation(f32),
+    Sharpness(f32),
     ToggleMods,
     ReloadMods,
     OpenMods,
@@ -160,6 +166,12 @@ pub enum SettingValueText {
     TimeOfDay,
     Mute,
     Shaders,
+    Gamma,
+    Exposure,
+    Shadows,
+    Bloom,
+    Saturation,
+    Sharpness,
 }
 
 pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<InventoryState>) {
@@ -644,13 +656,13 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                 .spawn((
                     Node {
                         flex_direction: FlexDirection::Column,
-                        width: Val::Px(460.0),
-                        padding: UiRect::all(Val::Px(22.0)),
+                        width: Val::Px(920.0),
+                        padding: UiRect::all(Val::Px(20.0)),
                         row_gap: Val::Px(10.0),
                         border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.12, 0.14, 0.18)),
+                    BackgroundColor(Color::srgb(0.11, 0.13, 0.17)),
                     BorderColor::all(Color::srgb(0.45, 0.5, 0.6)),
                 ))
                 .with_children(|panel| {
@@ -663,81 +675,184 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                         TextColor(Color::WHITE),
                     ));
 
-                    spawn_full_btn(panel, "Resume Game [Esc]", SettingBtn::Resume);
+                    // Top action bar
                     panel
                         .spawn(Node {
                             flex_direction: FlexDirection::Row,
                             column_gap: Val::Px(8.0),
+                            width: Val::Percent(100.0),
                             ..default()
                         })
                         .with_children(|row| {
+                            spawn_small_btn(row, "Resume [Esc]", SettingBtn::Resume);
                             spawn_small_btn(row, "Save World [F5]", SettingBtn::SaveWorld);
                             spawn_small_btn(row, "Save & Main Menu", SettingBtn::MainMenu);
+                            spawn_small_btn(row, "Quit Desktop", SettingBtn::Quit);
                         });
 
-                    // Creative toggle
-                    spawn_setting_row(
-                        panel,
-                        "Game Mode",
-                        SettingValueText::Creative,
-                        vec![("Toggle [C]", SettingBtn::ToggleCreative)],
-                    );
-                    // Render distance
-                    spawn_setting_row(
-                        panel,
-                        "Render Distance",
-                        SettingValueText::RenderDist,
-                        vec![
-                            ("-", SettingBtn::RenderDist(-1)),
-                            ("+", SettingBtn::RenderDist(1)),
-                        ],
-                    );
-                    // FOV
-                    spawn_setting_row(
-                        panel,
-                        "Field of View (FOV)",
-                        SettingValueText::Fov,
-                        vec![("-", SettingBtn::Fov(-5.0)), ("+", SettingBtn::Fov(5.0))],
-                    );
-                    // Day speed
-                    spawn_setting_row(
-                        panel,
-                        "Day/Night Speed",
-                        SettingValueText::DaySpeed,
-                        vec![
-                            ("-", SettingBtn::DaySpeed(-0.25)),
-                            ("+", SettingBtn::DaySpeed(0.25)),
-                            ("Freeze", SettingBtn::ToggleFreezeTime),
-                        ],
-                    );
-                    spawn_setting_row(
-                        panel,
-                        "Time of Day",
-                        SettingValueText::TimeOfDay,
-                        vec![
-                            ("Dawn", SettingBtn::SetTime(12.0)),
-                            ("Noon", SettingBtn::SetTime(60.0)),
-                            ("Sunset", SettingBtn::SetTime(112.0)),
-                            ("Night", SettingBtn::SetTime(180.0)),
-                        ],
-                    );
-                    // Mute
-                    spawn_setting_row(
-                        panel,
-                        "Audio",
-                        SettingValueText::Mute,
-                        vec![("Toggle [T]", SettingBtn::ToggleMute)],
-                    );
-                    // Shaders
-                    spawn_setting_row(
-                        panel,
-                        "Shaders",
-                        SettingValueText::Shaders,
-                        vec![
-                            ("On/Off", SettingBtn::ToggleShaders),
-                            ("Profile", SettingBtn::CycleShaderProfile),
-                        ],
-                    );
+                    // Two-column layout: Gameplay & World (left) + Graphics & Display (right)
+                    panel
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(16.0),
+                            width: Val::Percent(100.0),
+                            ..default()
+                        })
+                        .with_children(|cols| {
+                            cols.spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Column,
+                                    width: Val::Percent(50.0),
+                                    padding: UiRect::all(Val::Px(12.0)),
+                                    row_gap: Val::Px(8.0),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.14, 0.16, 0.21)),
+                                BorderColor::all(Color::srgb(0.3, 0.35, 0.44)),
+                            ))
+                            .with_children(|col| {
+                                col.spawn((
+                                    Text::new("GAMEPLAY & WORLD"),
+                                    TextFont {
+                                        font_size: FontSize::Px(15.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.76, 0.86, 0.98)),
+                                ));
+                                spawn_setting_row(
+                                    col,
+                                    "Game Mode",
+                                    SettingValueText::Creative,
+                                    vec![("Toggle [C]", SettingBtn::ToggleCreative)],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Render Distance",
+                                    SettingValueText::RenderDist,
+                                    vec![
+                                        ("-", SettingBtn::RenderDist(-1)),
+                                        ("+", SettingBtn::RenderDist(1)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Field of View",
+                                    SettingValueText::Fov,
+                                    vec![
+                                        ("-", SettingBtn::Fov(-5.0)),
+                                        ("+", SettingBtn::Fov(5.0)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Cycle Speed",
+                                    SettingValueText::DaySpeed,
+                                    vec![
+                                        ("-", SettingBtn::DaySpeed(-0.25)),
+                                        ("+", SettingBtn::DaySpeed(0.25)),
+                                        ("Freeze", SettingBtn::ToggleFreezeTime),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Time",
+                                    SettingValueText::TimeOfDay,
+                                    vec![
+                                        ("Dawn", SettingBtn::SetTime(36.0)),
+                                        ("Noon", SettingBtn::SetTime(360.0)),
+                                        ("Dusk", SettingBtn::SetTime(696.0)),
+                                        ("Night", SettingBtn::SetTime(1080.0)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Audio",
+                                    SettingValueText::Mute,
+                                    vec![("Toggle [T]", SettingBtn::ToggleMute)],
+                                );
+                            });
+
+                            cols.spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Column,
+                                    width: Val::Percent(50.0),
+                                    padding: UiRect::all(Val::Px(12.0)),
+                                    row_gap: Val::Px(8.0),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgb(0.14, 0.16, 0.21)),
+                                BorderColor::all(Color::srgb(0.3, 0.35, 0.44)),
+                            ))
+                            .with_children(|col| {
+                                col.spawn((
+                                    Text::new("GRAPHICS & DISPLAY"),
+                                    TextFont {
+                                        font_size: FontSize::Px(15.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.98, 0.86, 0.62)),
+                                ));
+                                spawn_setting_row(
+                                    col,
+                                    "Gamma",
+                                    SettingValueText::Gamma,
+                                    vec![
+                                        ("-", SettingBtn::Gamma(-0.05)),
+                                        ("+", SettingBtn::Gamma(0.05)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Exposure",
+                                    SettingValueText::Exposure,
+                                    vec![
+                                        ("-", SettingBtn::Exposure(-0.15)),
+                                        ("+", SettingBtn::Exposure(0.15)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Shaders",
+                                    SettingValueText::Shaders,
+                                    vec![
+                                        ("On/Off", SettingBtn::ToggleShaders),
+                                        ("Profile", SettingBtn::CycleShaderProfile),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Sun Shadows",
+                                    SettingValueText::Shadows,
+                                    vec![("Toggle", SettingBtn::ToggleShadows)],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Bloom Glow",
+                                    SettingValueText::Bloom,
+                                    vec![("Toggle", SettingBtn::ToggleBloom)],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Saturation",
+                                    SettingValueText::Saturation,
+                                    vec![
+                                        ("-", SettingBtn::Saturation(-0.05)),
+                                        ("+", SettingBtn::Saturation(0.05)),
+                                    ],
+                                );
+                                spawn_setting_row(
+                                    col,
+                                    "Sharpness",
+                                    SettingValueText::Sharpness,
+                                    vec![
+                                        ("-", SettingBtn::Sharpness(-0.1)),
+                                        ("+", SettingBtn::Sharpness(0.1)),
+                                    ],
+                                );
+                            });
+                        });
 
                     // Folder & Mods buttons
                     panel
@@ -779,8 +894,6 @@ pub fn setup_ui(mut commands: Commands, icons: Res<ItemIconAssets>, inv: Res<Inv
                             ));
                             spawn_small_btn(mods_box, "Reload Mods [L]", SettingBtn::ReloadMods);
                         });
-
-                    spawn_full_btn(panel, "Quit to Desktop", SettingBtn::Quit);
                 });
         });
 
@@ -1173,40 +1286,13 @@ fn spawn_slot_visual(
     });
 }
 
-fn spawn_full_btn(parent: &mut ChildSpawnerCommands, label: &str, action: SettingBtn) {
-    parent
-        .spawn((
-            interactive_button(),
-            action,
-            Node {
-                width: Val::Percent(100.0),
-                padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-                justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.22, 0.27, 0.35)),
-            BorderColor::all(Color::srgb(0.45, 0.52, 0.64)),
-        ))
-        .with_children(|btn| {
-            btn.spawn((
-                Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(15.0),
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            ));
-        });
-}
-
 fn spawn_small_btn(parent: &mut ChildSpawnerCommands, label: &str, action: SettingBtn) {
     parent
         .spawn((
             interactive_button(),
             action,
             Node {
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
                 justify_content: JustifyContent::Center,
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
@@ -1218,7 +1304,7 @@ fn spawn_small_btn(parent: &mut ChildSpawnerCommands, label: &str, action: Setti
             btn.spawn((
                 Text::new(label),
                 TextFont {
-                    font_size: FontSize::Px(13.0),
+                    font_size: FontSize::Px(12.5),
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -1237,13 +1323,14 @@ fn spawn_setting_row(
             flex_direction: FlexDirection::Row,
             justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
+            column_gap: Val::Px(6.0),
             ..default()
         })
         .with_children(|row| {
             row.spawn((
                 Text::new(label),
                 TextFont {
-                    font_size: FontSize::Px(15.0),
+                    font_size: FontSize::Px(13.5),
                     ..default()
                 },
                 TextColor(Color::srgb(0.88, 0.9, 0.94)),
@@ -1251,7 +1338,7 @@ fn spawn_setting_row(
             row.spawn(Node {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(6.0),
+                column_gap: Val::Px(4.0),
                 ..default()
             })
             .with_children(|right| {
@@ -1259,12 +1346,12 @@ fn spawn_setting_row(
                     val_kind,
                     Text::new(""),
                     TextFont {
-                        font_size: FontSize::Px(15.0),
+                        font_size: FontSize::Px(13.5),
                         ..default()
                     },
                     TextColor(Color::srgb(0.95, 0.88, 0.5)),
                     Node {
-                        min_width: Val::Px(72.0),
+                        min_width: Val::Px(64.0),
                         ..default()
                     },
                 ));
@@ -1520,6 +1607,32 @@ pub struct HudSlots<'w, 's> {
     quick_btns: Query<'w, 's, (&'static QuickCraftBtn, &'static mut BackgroundColor), (Without<HotbarSlotUi>, Without<HeartPip>, Without<HungerPip>)>,
 }
 
+fn set_text_if_changed(text: &mut Mut<Text>, next: &str) {
+    if text.0 != next {
+        text.0.clear();
+        text.0.push_str(next);
+    }
+}
+
+fn set_display_if_changed(node: &mut Mut<Node>, next: Display) {
+    if node.display != next {
+        node.display = next;
+    }
+}
+
+fn set_bg_if_changed(bg: &mut Mut<BackgroundColor>, next: Color) {
+    if bg.0 != next {
+        bg.0 = next;
+    }
+}
+
+fn set_border_if_changed(border: &mut Mut<BorderColor>, next: Color) {
+    let target = BorderColor::all(next);
+    if *border != target {
+        *border = target;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn refresh_hud(
     time: Res<Time>,
@@ -1552,134 +1665,151 @@ pub fn refresh_hud(
     let fps = fps_tracker.displayed_fps;
 
     if let Ok(mut bars) = modals.survival_bars.single_mut() {
-        bars.display = if settings.0.creative {
-            Display::None
-        } else {
-            Display::Flex
-        };
+        set_display_if_changed(
+            &mut bars,
+            if settings.0.creative {
+                Display::None
+            } else {
+                Display::Flex
+            },
+        );
     }
-    for (pip, mut bg) in &mut modals.hearts {
-        let threshold = (pip.0 as f32 + 1.0) * 2.0;
-        *bg = if player.health >= threshold {
-            BackgroundColor(Color::srgb(0.88, 0.16, 0.2))
-        } else if player.health >= threshold - 1.0 {
-            BackgroundColor(Color::srgb(0.55, 0.14, 0.18))
-        } else {
-            BackgroundColor(Color::srgb(0.18, 0.18, 0.22))
-        };
-    }
-    for (pip, mut bg) in &mut modals.hungers {
-        let threshold = (pip.0 as f32 + 1.0) * 2.0;
-        *bg = if player.hunger >= threshold {
-            BackgroundColor(Color::srgb(0.82, 0.52, 0.2))
-        } else if player.hunger >= threshold - 1.0 {
-            BackgroundColor(Color::srgb(0.52, 0.34, 0.16))
-        } else {
-            BackgroundColor(Color::srgb(0.18, 0.18, 0.22))
-        };
+    if !settings.0.creative {
+        for (pip, mut bg) in &mut modals.hearts {
+            let threshold = (pip.0 as f32 + 1.0) * 2.0;
+            let col = if player.health >= threshold {
+                Color::srgb(0.88, 0.16, 0.2)
+            } else if player.health >= threshold - 1.0 {
+                Color::srgb(0.55, 0.14, 0.18)
+            } else {
+                Color::srgb(0.18, 0.18, 0.22)
+            };
+            set_bg_if_changed(&mut bg, col);
+        }
+        for (pip, mut bg) in &mut modals.hungers {
+            let threshold = (pip.0 as f32 + 1.0) * 2.0;
+            let col = if player.hunger >= threshold {
+                Color::srgb(0.82, 0.52, 0.2)
+            } else if player.hunger >= threshold - 1.0 {
+                Color::srgb(0.52, 0.34, 0.16)
+            } else {
+                Color::srgb(0.18, 0.18, 0.22)
+            };
+            set_bg_if_changed(&mut bg, col);
+        }
     }
 
-    // Update Main Menu fields
-    for (field, mut text) in &mut texts.main_menu_fields {
-        text.0 = match field {
-            MainMenuField::PackInfo => {
-                let tex = settings
-                    .0
-                    .selected_pack
-                    .as_deref()
-                    .unwrap_or("Built-in Fallback");
-                format!("Textures: {tex}  |  Shaders: {}", shader_state.pack_title)
-            }
-            MainMenuField::NewWorldName => {
-                if session.editing_name {
-                    format!("{}_", session.new_world_name)
-                } else {
-                    session.new_world_name.clone()
+    // Update Main Menu fields only while Main Menu is visible
+    if session.screen == AppScreen::MainMenu {
+        for (field, mut text) in &mut texts.main_menu_fields {
+            let next = match field {
+                MainMenuField::PackInfo => {
+                    let tex = settings
+                        .0
+                        .selected_pack
+                        .as_deref()
+                        .unwrap_or("Built-in Fallback");
+                    format!("Textures: {tex}  |  Shaders: {}", shader_state.pack_title)
                 }
-            }
-            MainMenuField::NewWorldSeed => {
-                if session.editing_seed {
-                    format!("{}_", session.new_world_seed)
-                } else {
-                    session.new_world_seed.clone()
-                }
-            }
-            MainMenuField::NewWorldMode => {
-                if session.new_world_creative {
-                    "Creative".into()
-                } else {
-                    "Survival".into()
-                }
-            }
-            MainMenuField::WorldsList => {
-                let total = session.worlds_cache.len();
-                if total == 0 {
-                    "No saved worlds in ./saves yet.\nCreate a world on the left!".into()
-                } else {
-                    const WINDOW: usize = 8;
-                    let sel_idx = session
-                        .selected_world_id
-                        .as_ref()
-                        .and_then(|id| session.worlds_cache.iter().position(|w| &w.id == id))
-                        .unwrap_or(0);
-                    let start = if total <= WINDOW {
-                        0
+                MainMenuField::NewWorldName => {
+                    if session.editing_name {
+                        format!("{}_", session.new_world_name)
                     } else {
-                        sel_idx.saturating_sub(WINDOW / 2).min(total - WINDOW)
-                    };
-                    let end = (start + WINDOW).min(total);
-                    let mut list = String::new();
-                    if start > 0 {
-                        list.push_str(&format!("  ... ({start} more above)\n"));
+                        session.new_world_name.clone()
                     }
-                    for (idx, w) in session.worlds_cache[start..end].iter().enumerate() {
-                        let real_idx = start + idx + 1;
-                        let marker = if session.selected_world_id.as_deref() == Some(&w.id) {
-                            ">"
-                        } else {
-                            " "
-                        };
-                        let mode = if w.creative { "Creative" } else { "Survival" };
-                        list.push_str(&format!(
-                            "{marker} {real_idx}. {} ({mode}, seed {})\n",
-                            w.name, w.seed
-                        ));
-                    }
-                    if end < total {
-                        list.push_str(&format!("  ... ({} more below)\n", total - end));
-                    }
-                    list
                 }
-            }
-            MainMenuField::SelectedWorldInfo => {
-                if let Some(sel_id) = &session.selected_world_id {
-                    if let Some(w) = session.worlds_cache.iter().find(|w| &w.id == sel_id) {
-                        format!("Selected: {}  [folder: saves/{}]", w.name, w.id)
+                MainMenuField::NewWorldSeed => {
+                    if session.editing_seed {
+                        format!("{}_", session.new_world_seed)
+                    } else {
+                        session.new_world_seed.clone()
+                    }
+                }
+                MainMenuField::NewWorldMode => {
+                    if session.new_world_creative {
+                        "Creative".into()
+                    } else {
+                        "Survival".into()
+                    }
+                }
+                MainMenuField::WorldsList => {
+                    let total = session.worlds_cache.len();
+                    if total == 0 {
+                        "No saved worlds in ./saves yet.\nCreate a world on the left!".into()
+                    } else {
+                        const WINDOW: usize = 8;
+                        let sel_idx = session
+                            .selected_world_id
+                            .as_ref()
+                            .and_then(|id| session.worlds_cache.iter().position(|w| &w.id == id))
+                            .unwrap_or(0);
+                        let start = if total <= WINDOW {
+                            0
+                        } else {
+                            sel_idx.saturating_sub(WINDOW / 2).min(total - WINDOW)
+                        };
+                        let end = (start + WINDOW).min(total);
+                        let mut list = String::new();
+                        if start > 0 {
+                            list.push_str(&format!("  ... ({start} more above)\n"));
+                        }
+                        for (idx, w) in session.worlds_cache[start..end].iter().enumerate() {
+                            let real_idx = start + idx + 1;
+                            let marker = if session.selected_world_id.as_deref() == Some(&w.id) {
+                                ">"
+                            } else {
+                                " "
+                            };
+                            let mode = if w.creative { "Creative" } else { "Survival" };
+                            list.push_str(&format!(
+                                "{marker} {real_idx}. {} ({mode}, seed {})\n",
+                                w.name, w.seed
+                            ));
+                        }
+                        if end < total {
+                            list.push_str(&format!("  ... ({} more below)\n", total - end));
+                        }
+                        list
+                    }
+                }
+                MainMenuField::SelectedWorldInfo => {
+                    if let Some(sel_id) = &session.selected_world_id {
+                        if let Some(w) = session.worlds_cache.iter().find(|w| &w.id == sel_id) {
+                            format!("Selected: {}  [folder: saves/{}]", w.name, w.id)
+                        } else {
+                            String::new()
+                        }
                     } else {
                         String::new()
                     }
-                } else {
-                    String::new()
                 }
-            }
-            MainMenuField::ShaderStatus => {
-                let state = if shader_state.enabled { "ON" } else { "OFF" };
-                format!("{state} ({})", shader_state.profile.as_str())
-            }
-            MainMenuField::StatusMessage => session.status_message.clone(),
-        };
+                MainMenuField::ShaderStatus => {
+                    let state = if shader_state.enabled { "ON" } else { "OFF" };
+                    format!("{state} ({})", shader_state.profile.as_str())
+                }
+                MainMenuField::StatusMessage => session.status_message.clone(),
+            };
+            set_text_if_changed(&mut text, &next);
+        }
+        return;
     }
 
     // Mining bar
+    let mining_active = player.mining > 0.01 && !menu.open && !inv_state.open;
     if let Ok(mut bg) = modals.mining_bg.single_mut() {
-        bg.display = if player.mining > 0.01 && !menu.open && !inv_state.open {
-            Display::Flex
-        } else {
-            Display::None
-        };
+        set_display_if_changed(
+            &mut bg,
+            if mining_active {
+                Display::Flex
+            } else {
+                Display::None
+            },
+        );
     }
-    if let Ok(mut fill) = modals.mining_fill.single_mut() {
-        fill.width = Val::Percent((player.mining.clamp(0.0, 1.0)) * 100.0);
+    if mining_active {
+        if let Ok(mut fill) = modals.mining_fill.single_mut() {
+            fill.width = Val::Percent((player.mining.clamp(0.0, 1.0)) * 100.0);
+        }
     }
 
     // Top-left HUD text
@@ -1688,7 +1818,7 @@ pub fn refresh_hud(
             let wx = transform.translation.x.floor() as i32;
             let wz = transform.translation.z.floor() as i32;
             let biome = world.0.biome_at(wx, wz);
-            text.0 = format!(
+            let dbg = format!(
                 "FPS {:.0} | XYZ {:.1} {:.1} {:.1} | Chunk {},{} | Biome: {} | Mode: {} | HP {:.0}/20 Food {:.0}/20",
                 fps,
                 transform.translation.x,
@@ -1701,42 +1831,42 @@ pub fn refresh_hud(
                 player.health,
                 player.hunger,
             );
+            set_text_if_changed(&mut text, &dbg);
         } else {
-            text.0 = "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory & craft | Esc settings | F3 debug".into();
+            set_text_if_changed(
+                &mut text,
+                "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory & craft | Esc settings | F3 debug",
+            );
         }
     }
 
     // Selected hotbar item name
     if let Ok(mut label) = texts.hotbar_label.single_mut() {
-        label.0 = match inv_state.inventory.selected_item() {
-            Some(stack) => display_name(&stack.id).to_string(),
-            None => "Empty Hand".to_string(),
+        let next = match inv_state.inventory.selected_item() {
+            Some(stack) => display_name(&stack.id),
+            None => "Empty Hand",
         };
-    }
-
-    // Held item text in inventory
-    if let Ok(mut held) = texts.held.single_mut() {
-        held.0 = match &inv_state.held {
-            Some(s) => format!("Holding: {} x{}", display_name(&s.id), s.count),
-            None => "Click slot to move items".to_string(),
-        };
+        set_text_if_changed(&mut label, next);
     }
 
     // Hotbar selection highlight
     for (slot_ui, mut border, mut bg) in &mut slots.hotbar_boxes {
         if slot_ui.0 == inv_state.inventory.hotbar {
-            *border = BorderColor::all(Color::WHITE);
-            *bg = BackgroundColor(Color::srgb(0.32, 0.36, 0.44));
+            set_border_if_changed(&mut border, Color::WHITE);
+            set_bg_if_changed(&mut bg, Color::srgb(0.32, 0.36, 0.44));
         } else {
-            *border = BorderColor::all(Color::srgb(0.35, 0.39, 0.46));
-            *bg = BackgroundColor(Color::srgb(0.18, 0.2, 0.25));
+            set_border_if_changed(&mut border, Color::srgb(0.35, 0.39, 0.46));
+            set_bg_if_changed(&mut bg, Color::srgb(0.18, 0.2, 0.25));
         }
     }
 
-    // Craft output preview
-    let craft_output: Option<ItemStack> =
+    // Craft output preview (only needed when inventory modal is open)
+    let craft_output: Option<ItemStack> = if inv_state.open {
         match_grid(&inv_state.crafting_grid, 3, &inv_state.recipes)
-            .map(|idx| inv_state.recipes[idx].output.clone());
+            .map(|idx| inv_state.recipes[idx].output.clone())
+    } else {
+        None
+    };
 
     let lookup_slot = |kind: SlotKind| -> Option<ItemStack> {
         match kind {
@@ -1748,103 +1878,146 @@ pub fn refresh_hud(
         }
     };
 
-    // Update all slot icons
+    // Update visible slot icons & counts (skip hidden inventory/craft slots when inventory is closed)
     for (slot_icon, mut img_node, mut node) in &mut slots.slot_icons {
+        if !inv_state.open && !matches!(slot_icon.0, SlotKind::Hotbar(_)) {
+            continue;
+        }
         if let Some(stack) = lookup_slot(slot_icon.0) {
             if let Some(handle) = icons.icons.get(&stack.id) {
-                img_node.image = handle.clone();
-                node.display = Display::Flex;
+                if img_node.image != *handle {
+                    img_node.image = handle.clone();
+                }
+                set_display_if_changed(&mut node, Display::Flex);
             } else {
-                node.display = Display::None;
+                set_display_if_changed(&mut node, Display::None);
             }
         } else {
-            node.display = Display::None;
+            set_display_if_changed(&mut node, Display::None);
         }
     }
 
-    // Update all slot counts
     for (slot_count, mut text) in &mut slots.slot_counts {
+        if !inv_state.open && !matches!(slot_count.0, SlotKind::Hotbar(_)) {
+            continue;
+        }
         if let Some(stack) = lookup_slot(slot_count.0) {
-            text.0 = if stack.count > 1 {
-                stack.count.to_string()
-            } else {
-                String::new()
-            };
-        } else {
+            if stack.count > 1 {
+                let s = stack.count.to_string();
+                set_text_if_changed(&mut text, &s);
+            } else if !text.0.is_empty() {
+                text.0.clear();
+            }
+        } else if !text.0.is_empty() {
             text.0.clear();
         }
     }
 
-    // Update quick-craft button colors
-    for (qc_btn, mut bg) in &mut slots.quick_btns {
-        let can = inv_state
-            .recipes
-            .get(qc_btn.0)
-            .is_some_and(|r| inv_state.inventory.can_craft_from_inventory(r));
-        *bg = if can {
-            BackgroundColor(Color::srgb(0.16, 0.36, 0.22))
-        } else {
-            BackgroundColor(Color::srgb(0.16, 0.18, 0.22))
-        };
-    }
+    if inv_state.open {
+        if let Ok(mut held) = texts.held.single_mut() {
+            let next = match &inv_state.held {
+                Some(s) => format!("Holding: {} x{}", display_name(&s.id), s.count),
+                None => "Click slot to move items".to_string(),
+            };
+            set_text_if_changed(&mut held, &next);
+        }
 
-    // Update settings value labels
-    for (val_kind, mut text) in &mut texts.setting_vals {
-        text.0 = match val_kind {
-            SettingValueText::Creative => {
-                if settings.0.creative {
-                    "Creative".into()
-                } else {
-                    "Survival".into()
-                }
-            }
-            SettingValueText::RenderDist => format!("{} chunks", settings.0.render_distance),
-            SettingValueText::Fov => format!("{:.0} deg", settings.0.fov),
-            SettingValueText::DaySpeed => format!("{:.2}x", settings.0.day_speed),
-            SettingValueText::TimeOfDay => {
-                let phase = (day_time.0 % 240.0 + 240.0) % 240.0;
-                let label = if phase < 30.0 {
-                    "Dawn"
-                } else if phase < 95.0 {
-                    "Day"
-                } else if phase < 130.0 {
-                    "Sunset"
-                } else {
-                    "Night"
-                };
-                format!("{label} ({:.0}s)", phase)
-            }
-            SettingValueText::Mute => {
-                if settings.0.muted {
-                    "MUTED".into()
-                } else {
-                    "ON".into()
-                }
-            }
-            SettingValueText::Shaders => {
-                let st = if shader_state.enabled { "ON" } else { "OFF" };
-                format!("{st} ({})", shader_state.profile.as_str())
-            }
-        };
-    }
-
-    // Update mods list
-    if menu.mods_page {
-        if let Ok(mut text) = texts.mods.single_mut() {
-            if mods.mods.is_empty() {
-                text.0 = "No mod folders discovered under ./mods".into();
+        for (qc_btn, mut bg) in &mut slots.quick_btns {
+            let can = inv_state
+                .recipes
+                .get(qc_btn.0)
+                .is_some_and(|r| inv_state.inventory.can_craft_from_inventory(r));
+            let col = if can {
+                Color::srgb(0.16, 0.36, 0.22)
             } else {
-                let mut out = String::from("Discovered Mods (1-9 toggle):\n");
-                for (i, d) in mods.mods.iter().take(9).enumerate() {
-                    out.push_str(&format!(
-                        "{}. {} v{} [{}]\n",
-                        i + 1,
-                        d.manifest.name,
-                        d.manifest.version,
-                        if d.manifest.enabled { "ON" } else { "OFF" }
-                    ));
+                Color::srgb(0.16, 0.18, 0.22)
+            };
+            set_bg_if_changed(&mut bg, col);
+        }
+    }
+
+    // Update settings value labels & mods list only while Settings modal is open
+    if menu.open {
+        let len = crate::lighting::DAY_LENGTH_SECS;
+        for (val_kind, mut text) in &mut texts.setting_vals {
+            let next = match val_kind {
+                SettingValueText::Creative => {
+                    if settings.0.creative {
+                        "Creative".into()
+                    } else {
+                        "Survival".into()
+                    }
                 }
-                text.0 = out;
+                SettingValueText::RenderDist => format!("{} ch", settings.0.render_distance),
+                SettingValueText::Fov => format!("{:.0} deg", settings.0.fov),
+                SettingValueText::DaySpeed => format!("{:.2}x", settings.0.day_speed),
+                SettingValueText::TimeOfDay => {
+                    let phase = day_time.0.rem_euclid(len);
+                    let total_mins = ((phase / len) * 1440.0 + 360.0).rem_euclid(1440.0) as u32;
+                    let hour = total_mins / 60;
+                    let minute = total_mins % 60;
+                    let label = if phase < len * 0.12 {
+                        "Dawn"
+                    } else if phase < len * 0.44 {
+                        "Day"
+                    } else if phase < len * 0.56 {
+                        "Dusk"
+                    } else {
+                        "Night"
+                    };
+                    format!("{label} ({hour:02}:{minute:02})")
+                }
+                SettingValueText::Mute => {
+                    if settings.0.muted {
+                        "MUTED".into()
+                    } else {
+                        "ON".into()
+                    }
+                }
+                SettingValueText::Shaders => {
+                    let st = if shader_state.enabled { "ON" } else { "OFF" };
+                    format!("{st} ({})", shader_state.profile.as_str())
+                }
+                SettingValueText::Gamma => format!("{:.2}", settings.0.gamma),
+                SettingValueText::Exposure => format!("{:+.2} EV", settings.0.bsl_exposure),
+                SettingValueText::Shadows => {
+                    if settings.0.shadows_enabled {
+                        "ON".into()
+                    } else {
+                        "OFF".into()
+                    }
+                }
+                SettingValueText::Bloom => {
+                    if settings.0.bloom_enabled {
+                        "ON".into()
+                    } else {
+                        "OFF".into()
+                    }
+                }
+                SettingValueText::Saturation => format!("{:.2}", settings.0.saturation),
+                SettingValueText::Sharpness => format!("{:.2}", settings.0.cas_strength),
+            };
+            set_text_if_changed(&mut text, &next);
+        }
+
+        if menu.mods_page {
+            if let Ok(mut text) = texts.mods.single_mut() {
+                let next = if mods.mods.is_empty() {
+                    "No mod folders discovered under ./mods".into()
+                } else {
+                    let mut out = String::from("Discovered Mods (1-9 toggle):\n");
+                    for (i, d) in mods.mods.iter().take(9).enumerate() {
+                        out.push_str(&format!(
+                            "{}. {} v{} [{}]\n",
+                            i + 1,
+                            d.manifest.name,
+                            d.manifest.version,
+                            if d.manifest.enabled { "ON" } else { "OFF" }
+                        ));
+                    }
+                    out
+                };
+                set_text_if_changed(&mut text, &next);
             }
         }
     }
@@ -1998,6 +2171,37 @@ pub fn pause_menu_actions(
                 SettingBtn::CycleShaderProfile => {
                     shader_state.profile = shader_state.profile.next();
                     settings.0.shader_profile = shader_state.profile.as_str().to_string();
+                    save_settings(&settings.0);
+                }
+                SettingBtn::Gamma(delta) => {
+                    settings.0.gamma = ((settings.0.gamma + delta) * 100.0).round() / 100.0;
+                    settings.0.gamma = settings.0.gamma.clamp(0.4, 2.5);
+                    save_settings(&settings.0);
+                }
+                SettingBtn::Exposure(delta) => {
+                    settings.0.bsl_exposure =
+                        ((settings.0.bsl_exposure + delta) * 100.0).round() / 100.0;
+                    settings.0.bsl_exposure = settings.0.bsl_exposure.clamp(-3.0, 2.5);
+                    save_settings(&settings.0);
+                }
+                SettingBtn::ToggleShadows => {
+                    settings.0.shadows_enabled = !settings.0.shadows_enabled;
+                    save_settings(&settings.0);
+                }
+                SettingBtn::ToggleBloom => {
+                    settings.0.bloom_enabled = !settings.0.bloom_enabled;
+                    save_settings(&settings.0);
+                }
+                SettingBtn::Saturation(delta) => {
+                    settings.0.saturation =
+                        ((settings.0.saturation + delta) * 100.0).round() / 100.0;
+                    settings.0.saturation = settings.0.saturation.clamp(0.3, 1.8);
+                    save_settings(&settings.0);
+                }
+                SettingBtn::Sharpness(delta) => {
+                    settings.0.cas_strength =
+                        ((settings.0.cas_strength + delta) * 100.0).round() / 100.0;
+                    settings.0.cas_strength = settings.0.cas_strength.clamp(0.0, 1.0);
                     save_settings(&settings.0);
                 }
                 SettingBtn::ToggleMods => {

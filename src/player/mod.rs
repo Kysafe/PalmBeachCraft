@@ -537,6 +537,8 @@ fn rebuild_chunks_around(
         let Some(data) = world.loaded.get(&(rcx, rcz)) else {
             continue;
         };
+        let rev = entity_map.edit_revisions.entry((rcx, rcz)).or_insert(0);
+        *rev = rev.wrapping_add(1);
         let built = crate::world::build_chunk_mesh(data, world, render_assets.tile_size);
         let existing_opaque = entity_map
             .opaque

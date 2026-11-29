@@ -157,7 +157,10 @@ fn fragment(
     var is_vegetation = false;
 #ifdef VERTEX_UVS_B
     sky_light = clamp(in.uv_b.x, 0.0, 1.0);
-    if in.uv_b.y > 1.5 {
+    if in.uv_b.y > 3.5 {
+        is_vegetation = true;
+        block_light = clamp(in.uv_b.y - 4.0, 0.0, 1.0);
+    } else if in.uv_b.y > 1.5 {
         is_vegetation = true;
         block_light = clamp(in.uv_b.y - 2.0, 0.0, 1.0);
     } else {

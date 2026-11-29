@@ -46,7 +46,7 @@ impl WorldMetadata {
             name,
             seed,
             creative,
-            day_time: 60.0,
+            day_time: 240.0,
             player_pos: [8.5, 70.0, 24.5],
             player_yaw: 0.0,
             player_pitch: 0.0,
