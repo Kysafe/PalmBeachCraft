@@ -14,8 +14,9 @@ use bevy::prelude::*;
 use bevy::text::FontSource;
 use bevy::ui_widgets::Button;
 
+use crate::settings::ShaderEffect;
 use crate::ui_hud::{DynamicText, MainMenuBtn, OptionAction, OptionId, PauseBtn};
-use crate::{AppScreen, GameSession, MenuState, RuntimeSettings};
+use crate::{AppScreen, GameSession, MenuState};
 
 // ── Style, 1:1 from TODO/aaa.txt ─────────────────────────────────────────
 const BTN: Color = Color::srgb(0.435, 0.435, 0.435); // #6f6f6f
@@ -48,14 +49,10 @@ pub struct LogoModal;
 #[derive(Component)]
 pub struct LogoFrameImage;
 
+/// Marks a full-screen settings panel and tells `sync_mc_visibility` which
+/// `McPanel` it belongs to.
 #[derive(Component)]
-pub struct McOptionsPanel;
-
-#[derive(Component)]
-pub struct McVideoPanel;
-
-#[derive(Component)]
-pub struct McControlsPanel;
+pub struct McPanelTag(pub McPanel);
 
 /// Flat #6f6f6f button that recolors on hover.
 #[derive(Component)]
@@ -66,6 +63,18 @@ pub enum McPanel {
     Options,
     Video,
     Controls,
+    /// "Muzyka i dźwięki" — legacy "Audio & Sound Settings" section.
+    Audio,
+    /// "Paczki i świat" — legacy "Packs & World Settings" section.
+    Packs,
+    /// "Ustawienia shaderów" — legacy "Shader Settings" tab.
+    Shaders,
+    /// "Chmury" — legacy "Clouds" tab.
+    Clouds,
+    /// "Smugi słońca i księżyca" — legacy "Sun / Moon Shafts" tab.
+    Shafts,
+    /// "Woda" — legacy "Water" tab.
+    Water,
 }
 
 #[derive(Resource, Default)]
@@ -80,12 +89,24 @@ pub enum McNav {
     OpenOptions,
     OpenVideo,
     OpenControls,
+    /// "Muzyka i dźwięki…" → audio & soundtrack panel.
+    OpenAudio,
+    /// "Paczki zasobów…" → packs & world panel.
+    OpenPacks,
+    /// "Shadery…" → shader settings panel.
+    OpenShaders,
+    /// "Chmury…" → cloud settings panel.
+    OpenClouds,
+    /// "Smugi słońca…" → sun / moon shafts panel.
+    OpenShafts,
+    /// "Woda…" → water settings panel.
+    OpenWater,
     /// "Gotowe": leave the hub, returning to pause or title.
     CloseAll,
-    /// Video / controls → back to the "Opcje" hub.
+    /// Sub-panel "Gotowe" → back to the "Opcje" hub.
     Back,
-    /// Open the game's legacy settings modal (audio, resource packs, …).
-    OpenLegacy,
+    /// Shader-effect sub-panel "Gotowe" → back to "Ustawienia grafiki".
+    BackToVideo,
     /// Cycle Bevy's `UiScale`.
     CycleGuiScale,
     /// Design-spec placeholder button (as in the reference layouts).
@@ -443,7 +464,7 @@ pub fn spawn_title_buttons(stack: &mut ChildSpawnerCommands) {
 pub fn spawn_options_panel(commands: &mut Commands) {
     commands
         .spawn((
-            McOptionsPanel,
+            McPanelTag(McPanel::Options),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -474,7 +495,7 @@ pub fn spawn_options_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_btn(r, "Dostosuj skórkę…", McNav::Nop);
-                mc_btn(r, "Muzyka i dźwięki…", McNav::OpenLegacy);
+                mc_btn(r, "Muzyka i dźwięki…", McNav::OpenAudio);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -497,7 +518,7 @@ pub fn spawn_options_panel(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|r| {
-                mc_btn(r, "Paczki zasobów…", McNav::OpenLegacy);
+                mc_btn(r, "Paczki zasobów…", McNav::OpenPacks);
                 mc_btn(r, "Ułatwienia dostępu…", McNav::Nop);
             });
             root.spawn(Node {
@@ -523,7 +544,7 @@ pub fn spawn_options_panel(commands: &mut Commands) {
 pub fn spawn_video_panel(commands: &mut Commands) {
     commands
         .spawn((
-            McVideoPanel,
+            McPanelTag(McPanel::Video),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -570,8 +591,8 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|r| {
-                mc_setting_btn(r, OptionId::RenderMode, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::FsrQuality, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::RenderEngine, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::Fsr, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -613,6 +634,23 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 mc_btn(r, "Cząsteczki: Wszystkie", McNav::Nop);
                 mc_slider_like(r, "Poziomy mipmap: 4", 1.0, McNav::Nop);
             });
+            header(root, "Shadery i efekty");
+            root.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
+                mc_btn(r, "Shadery…", McNav::OpenShaders);
+                mc_btn(r, "Chmury…", McNav::OpenClouds);
+            });
+            root.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
+                mc_btn(r, "Smugi słońca…", McNav::OpenShafts);
+                mc_btn(r, "Woda…", McNav::OpenWater);
+            });
             header(root, "Preferencje");
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -630,6 +668,16 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 mc_btn(r, "Wskaźnik ataku: Celownik", McNav::Nop);
                 mc_slider_like(r, "Zanikanie chunków: 0,75 s", 0.4, McNav::Nop);
             });
+            root.spawn((
+                DynamicText::OptionsRestartNotice,
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(15.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.878, 0.47)),
+                Pickable::IGNORE,
+            ));
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
@@ -640,12 +688,202 @@ pub fn spawn_video_panel(commands: &mut Commands) {
         });
 }
 
+// ── New settings panels migrated from the legacy options modal ──────────
+// ("Audio & Sound", "Packs & World" and the Shaders / Clouds / Shafts / Water
+// tabs of the old panel — see `OptionId` + `DynamicText::OptionValue`.)
+
+/// Full-screen settings panel shell: dark overlay, centered column, title.
+fn spawn_mc_settings_panel(
+    commands: &mut Commands,
+    panel: McPanel,
+    title: &str,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    commands
+        .spawn((
+            McPanelTag(panel),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::top(Val::Px(16.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+        ))
+        .with_children(|root| {
+            root.spawn(mc_label(title, 26.0));
+            build(root);
+        });
+}
+
+/// Two setting buttons side by side (1:1 the old modal's two-column grid).
+fn mc_row(parent: &mut ChildSpawnerCommands, left: OptionId, right: OptionId) {
+    parent
+        .spawn(Node {
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|r| {
+            mc_setting_btn(r, left, HALF, false, 0.0);
+            mc_setting_btn(r, right, HALF, false, 0.0);
+        });
+}
+
+fn mc_done(parent: &mut ChildSpawnerCommands, back: McNav) {
+    gap(parent);
+    parent
+        .spawn(Node {
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|r| {
+            mc_wide(r, "Gotowe", back);
+        });
+}
+
+// ── "Muzyka i dźwięki" — old "Audio & Sound Settings" section ────────────
+
+pub fn spawn_audio_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(commands, McPanel::Audio, "Muzyka i dźwięki", |root| {
+        mc_row(root, OptionId::Sound, OptionId::MasterVolume);
+        mc_row(root, OptionId::MusicEnabled, OptionId::MusicVolume);
+        mc_row(root, OptionId::SfxVolume, OptionId::AmbientVolume);
+        mc_row(root, OptionId::MusicAlbum, OptionId::NextTrack);
+        mc_done(root, McNav::Back);
+    });
+}
+
+// ── "Paczki i świat" — old "Packs & World Settings" section ──────────────
+
+pub fn spawn_packs_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(commands, McPanel::Packs, "Paczki i świat", |root| {
+        mc_row(root, OptionId::ResourcePack, OptionId::ShaderPack);
+        mc_row(root, OptionId::RenderDistance, OptionId::Fov);
+        mc_row(root, OptionId::GameMode, OptionId::Language);
+        mc_row(root, OptionId::DaySpeed, OptionId::Gamma);
+        mc_done(root, McNav::Back);
+    });
+}
+
+// ── "Ustawienia shaderów" — old "Shader Settings" tab ────────────────────
+
+pub fn spawn_shaders_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(commands, McPanel::Shaders, "Ustawienia shaderów", |root| {
+        mc_row(root, OptionId::ShaderPack, OptionId::ShaderProfile);
+        mc_row(root, OptionId::Shadows, OptionId::Bloom);
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::Stars),
+            OptionId::ShaderEffect(ShaderEffect::SkyLights),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::Pbr),
+            OptionId::ShaderEffect(ShaderEffect::NormalMaps),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::AmbientOcclusion),
+            OptionId::ShaderEffect(ShaderEffect::Environment),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::Wind),
+            OptionId::ShaderEffect(ShaderEffect::ColorGrade),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::TorchGlow),
+            OptionId::ShaderEffect(ShaderEffect::DistanceFog),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::DepthOfField),
+            OptionId::ShaderEffect(ShaderEffect::LensFlare),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::Vignette),
+            OptionId::ShaderEffect(ShaderEffect::TerrainVariation),
+        );
+        mc_done(root, McNav::BackToVideo);
+    });
+}
+
+// ── "Chmury" — old "Clouds" tab ──────────────────────────────────────────
+
+pub fn spawn_clouds_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(commands, McPanel::Clouds, "Chmury", |root| {
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::Clouds),
+            OptionId::ShaderEffect(ShaderEffect::CloudHaze),
+        );
+        mc_row(root, OptionId::CloudVoronoi, OptionId::CloudPerlin);
+        mc_row(root, OptionId::CloudDensity, OptionId::CloudThreshold);
+        mc_done(root, McNav::BackToVideo);
+    });
+}
+
+// ── "Smugi słońca i księżyca" — old "Sun / Moon Shafts" tab ──────────────
+
+pub fn spawn_shafts_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(
+        commands,
+        McPanel::Shafts,
+        "Smugi słońca i księżyca",
+        |root| {
+            mc_row(
+                root,
+                OptionId::ShaderEffect(ShaderEffect::SunShafts),
+                OptionId::ShaderEffect(ShaderEffect::VolumetricFog),
+            );
+            mc_row(root, OptionId::SunshaftsSamples, OptionId::SunshaftsBlur);
+            mc_done(root, McNav::BackToVideo);
+        },
+    );
+}
+
+// ── "Woda" — old "Water" tab ─────────────────────────────────────────────
+
+pub fn spawn_water_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(commands, McPanel::Water, "Woda", |root| {
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::WaterWaves),
+            OptionId::ShaderEffect(ShaderEffect::WaterDisplacement),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::WaterSsr),
+            OptionId::RtReflections,
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::WaterDepth),
+            OptionId::ShaderEffect(ShaderEffect::Underwater),
+        );
+        mc_row(
+            root,
+            OptionId::ShaderEffect(ShaderEffect::Caustics),
+            OptionId::CausticsThreshold,
+        );
+        mc_row(root, OptionId::CausticsBrightness, OptionId::CausticsSpeed);
+        mc_done(root, McNav::BackToVideo);
+    });
+}
+
 // ── "Sterowanie", layout 1:1 from TODO/aaa.txt ──────────────────────────
 
 pub fn spawn_controls_panel(commands: &mut Commands) {
     commands
         .spawn((
-            McControlsPanel,
+            McPanelTag(McPanel::Controls),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -717,12 +955,25 @@ pub fn setup_mc_panels(mut commands: Commands) {
     spawn_options_panel(&mut commands);
     spawn_video_panel(&mut commands);
     spawn_controls_panel(&mut commands);
+    spawn_audio_panel(&mut commands);
+    spawn_packs_panel(&mut commands);
+    spawn_shaders_panel(&mut commands);
+    spawn_clouds_panel(&mut commands);
+    spawn_shafts_panel(&mut commands);
+    spawn_water_panel(&mut commands);
 }
 
-/// Esc on a sub-panel steps back to the "Opcje" hub; Esc on the hub closes it.
+/// Esc on a sub-panel steps back one level; Esc on the hub closes it.
 pub fn esc_back(state: &mut McUiState) {
     state.panel = match state.panel {
-        Some(McPanel::Video) | Some(McPanel::Controls) => Some(McPanel::Options),
+        Some(McPanel::Video)
+        | Some(McPanel::Controls)
+        | Some(McPanel::Audio)
+        | Some(McPanel::Packs) => Some(McPanel::Options),
+        Some(McPanel::Shaders)
+        | Some(McPanel::Clouds)
+        | Some(McPanel::Shafts)
+        | Some(McPanel::Water) => Some(McPanel::Video),
         _ => None,
     };
 }
@@ -732,23 +983,7 @@ pub fn sync_mc_visibility(
     menu: Res<MenuState>,
     mut state: ResMut<McUiState>,
     mut logos: Query<(&mut Node, &mut Visibility), With<LogoModal>>,
-    mut panels: Query<
-        (
-            &mut Node,
-            &mut Visibility,
-            Option<&McOptionsPanel>,
-            Option<&McVideoPanel>,
-            Option<&McControlsPanel>,
-        ),
-        (
-            Or<(
-                With<McOptionsPanel>,
-                With<McVideoPanel>,
-                With<McControlsPanel>,
-            )>,
-            Without<LogoModal>,
-        ),
-    >,
+    mut panels: Query<(&mut Node, &mut Visibility, &McPanelTag), Without<LogoModal>>,
 ) {
     // Safety: panels must never linger after their origin screen is gone.
     if state.from_pause && !(session.screen == AppScreen::Playing && menu.open) {
@@ -767,14 +1002,8 @@ pub fn sync_mc_visibility(
     }
 
     let panels_allowed = matches!(session.screen, AppScreen::Playing | AppScreen::MainMenu);
-    for (mut node, mut visibility, opt, vid, ctrl) in &mut panels {
-        let show = panels_allowed
-            && match state.panel {
-                Some(McPanel::Options) => opt.is_some(),
-                Some(McPanel::Video) => vid.is_some(),
-                Some(McPanel::Controls) => ctrl.is_some(),
-                None => false,
-            };
+    for (mut node, mut visibility, tag) in &mut panels {
+        let show = panels_allowed && state.panel == Some(tag.0);
         apply_show(&mut node, &mut visibility, show);
     }
 }
@@ -798,14 +1027,13 @@ fn apply_show(node: &mut Node, visibility: &mut Visibility, show: bool) {
     }
 }
 
-// ── Navigation clicks (hub → video/controls/legacy settings) ────────────
+// ── Navigation clicks (hub → settings sub-panels) ───────────────────────
 
 #[allow(deprecated)]
 pub fn mc_nav_actions(
     mouse: Res<ButtonInput<MouseButton>>,
     mut state: ResMut<McUiState>,
-    mut menu: ResMut<MenuState>,
-    settings: Res<RuntimeSettings>,
+    menu: Res<MenuState>,
     mut ui_scale: ResMut<UiScale>,
     mut texts: Query<&mut Text>,
     btns: Query<(&Interaction, &McNav, &Children)>,
@@ -824,12 +1052,15 @@ pub fn mc_nav_actions(
             }
             McNav::OpenVideo => state.panel = Some(McPanel::Video),
             McNav::OpenControls => state.panel = Some(McPanel::Controls),
+            McNav::OpenAudio => state.panel = Some(McPanel::Audio),
+            McNav::OpenPacks => state.panel = Some(McPanel::Packs),
+            McNav::OpenShaders => state.panel = Some(McPanel::Shaders),
+            McNav::OpenClouds => state.panel = Some(McPanel::Clouds),
+            McNav::OpenShafts => state.panel = Some(McPanel::Shafts),
+            McNav::OpenWater => state.panel = Some(McPanel::Water),
             McNav::Back => state.panel = Some(McPanel::Options),
+            McNav::BackToVideo => state.panel = Some(McPanel::Video),
             McNav::CloseAll => state.panel = None,
-            McNav::OpenLegacy => {
-                menu.draft_settings = Some(settings.0.clone());
-                menu.options_open = true;
-            }
             McNav::CycleGuiScale => {
                 let next = if (ui_scale.0 - 1.0).abs() < 0.05 {
                     1.25
