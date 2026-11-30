@@ -83,10 +83,10 @@ impl ItemDebugState {
 }
 
 #[derive(Component)]
-struct ReportRoot;
+pub struct ReportRoot;
 
 #[derive(Component, Clone, Copy)]
-enum ReportText {
+pub enum ReportText {
     Detail,
     Input,
     Hint,
