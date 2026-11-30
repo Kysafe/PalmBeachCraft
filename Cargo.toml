@@ -11,6 +11,7 @@ solari = ["bevy/bevy_solari"]
 bevy = { version = "=0.20.1", default-features = false, features = [
     "bevy_winit",
     "bevy_window",
+    "bevy_input",
     "bevy_log",
     "bevy_render",
     "bevy_core_pipeline",
@@ -37,6 +38,7 @@ bevy = { version = "=0.20.1", default-features = false, features = [
     "default_font",
     "zstd_rust",
     "png",
+    "jpeg",
     "x11",
     "tonemapping_luts",
 ] }
