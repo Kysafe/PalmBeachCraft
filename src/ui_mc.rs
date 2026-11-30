@@ -168,7 +168,7 @@ pub fn setup_logo_splash(mut commands: Commands, assets: Res<AssetServer>) {
 pub fn play_logo_splash(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
     assets: Res<AssetServer>,
     mut splash: ResMut<LogoSplash>,
     mut session: ResMut<GameSession>,
@@ -197,7 +197,7 @@ pub fn play_logo_splash(
     let skip = keys.just_pressed(KeyCode::Space)
         || keys.just_pressed(KeyCode::Enter)
         || keys.just_pressed(KeyCode::Escape)
-        || mouse.just_pressed(MouseButton::Left);
+        || mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Left));
     if skip {
         session.screen = AppScreen::Loading;
         return;
