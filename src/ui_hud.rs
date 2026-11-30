@@ -57,6 +57,8 @@ pub struct FpsTracker {
     pub cached_sys_vram_used: Option<u64>,
     pub cached_sys_vram_total: Option<u64>,
     pub cached_sys_gpu_busy: Option<u8>,
+    /// Throttle for the heavy HUD/debug text block (~10 Hz rebuilds).
+    pub hud_text_refresh: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -421,6 +423,8 @@ pub enum OptionId {
     AmbientVolume,
     MusicAlbum,
     NextTrack,
+    ChunkThreads,
+    DeferChunkUpdates,
 }
 
 #[derive(Resource, Default)]
@@ -3101,6 +3105,14 @@ pub fn refresh_hud(
                 if session.screen != AppScreen::Playing {
                     continue;
                 }
+                // The F3 block is a big multi-line string rebuilt from
+                // diagnostics; refreshing it every frame forces constant text
+                // re-shaping and UI re-extraction. ~10 Hz is plenty.
+                fps_tracker.hud_text_refresh -= time.delta_secs();
+                if fps_tracker.hud_text_refresh > 0.0 {
+                    continue;
+                }
+                fps_tracker.hud_text_refresh = 0.1;
                 if fps_tracker.debug_open {
                     let wx = transform.translation.x.floor() as i32;
                     let wz = transform.translation.z.floor() as i32;
@@ -3633,6 +3645,12 @@ pub fn refresh_hud(
                         "RT/PT Ready: PalmBeachFSR active (recommended for RT).",
                         "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT).",
                     )
+                } else if fsr_off && opt_view.window_width >= 3000 {
+                    tr(
+                        opt_lang,
+                        "Tip: at 4K, PalmBeachFSR (Quality) cuts VRAM use ~2x and boosts FPS a lot.",
+                        "Wskazowka: w 4K PalmBeachFSR (Quality) o polowe ogranicza VRAM i mocno zwieksza FPS.",
+                    )
                 } else {
                     tr(
                         opt_lang,
@@ -4058,6 +4076,25 @@ fn format_option_label(
                     tr(lang, "Silent", "Cisza")
                 )
             }
+        }
+        OptionId::ChunkThreads => {
+            let val = if s.chunk_threads == 0 {
+                tr(lang, "Auto", "Auto").to_string()
+            } else {
+                s.chunk_threads.to_string()
+            };
+            format!(
+                "{}: {val} {}",
+                tr(lang, "Chunk Threads", "Watki chunkow"),
+                tr(lang, "(restart)", "(restart)")
+            )
+        }
+        OptionId::DeferChunkUpdates => {
+            let st = if s.defer_chunk_updates { "ON" } else { "OFF" };
+            format!(
+                "{}: {st}",
+                tr(lang, "Defer Chunk Updates", "Odl. aktual. chunkow")
+            )
         }
     }
 }
@@ -4500,6 +4537,10 @@ pub fn options_actions(
                     }
                     OptionId::NextTrack => {
                         audio.request_next_track(Some(draft.music_album.clone()));
+                    }
+                    OptionId::ChunkThreads => draft.step_chunk_threads(forward),
+                    OptionId::DeferChunkUpdates => {
+                        draft.defer_chunk_updates = !draft.defer_chunk_updates;
                     }
                 }
                 if let Some(before) = before {
