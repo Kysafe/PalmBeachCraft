@@ -556,8 +556,8 @@ pub fn block_interaction(
             return;
         }
 
-        // Right-click toggles trapdoors between closed and open, like Minecraft.
-        if let Some(toggled) = target_block.toggle_trapdoor() {
+        // Right-click toggles trapdoors and doors between closed and open, like Minecraft.
+        if let Some(toggled) = target_block.toggle_openable() {
             if world
                 .0
                 .set_block_world(hit.block.x, hit.block.y, hit.block.z, toggled)

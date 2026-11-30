@@ -99,7 +99,7 @@ pub fn block_item_id(block: Block) -> String {
         return item.to_string();
     }
     if let Some(info) = block.generated_info() {
-        if block.is_open_trapdoor() {
+        if block.is_open_variant() {
             return format!("{}_open", info.item_id);
         }
         return info.item_id.to_string();

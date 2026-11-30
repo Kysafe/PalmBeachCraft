@@ -81,10 +81,10 @@ pub struct GeneratedBlockInfo {
 /// IDs 0..=50 are the original persisted block values. New catalog entries are
 /// append-only so existing world deltas keep their meaning.
 pub const GENERATED_BLOCK_START_ID: u16 = 51;
-/// Open trapdoor variants live in the free block-ID range right above the
-/// fluid IDs so every persisted block ID keeps its exact meaning. The open
-/// variant of a trapdoor is `TRAPDOOR_OPEN_START + (closed_id -
-/// GENERATED_BLOCK_START_ID)`: it aliases its closed trapdoor's catalog entry
+/// Open trapdoor/door variants live in the free block-ID range right above
+/// the fluid IDs so every persisted block ID keeps its exact meaning. The open
+/// variant of a toggleable block is `TRAPDOOR_OPEN_START + (closed_id -
+/// GENERATED_BLOCK_START_ID)`: it aliases its closed variant's catalog entry
 /// (same textures and flags) and only differs in mesh shape and collision.
 pub const TRAPDOOR_OPEN_START: u16 = 1163;
 
@@ -183,8 +183,8 @@ impl Block {
     }
 
     pub fn generated_info(self) -> Option<&'static GeneratedBlockInfo> {
-        // Open trapdoor variants alias their closed trapdoor's catalog entry:
-        // same textures and flags, different mesh shape and collision.
+        // Open trapdoor/door variants alias their closed variant's catalog
+        // entry: same textures and flags, different mesh and collision.
         let raw = if self.0 >= TRAPDOOR_OPEN_START {
             self.0 - TRAPDOOR_OPEN_START
         } else {
@@ -193,23 +193,23 @@ impl Block {
         GENERATED_BLOCKS.get(raw as usize)
     }
 
-    /// True for the open variant of a trapdoor (see [`TRAPDOOR_OPEN_START`]).
-    pub fn is_open_trapdoor(self) -> bool {
+    /// True for the open variant of a trapdoor or door (see [`TRAPDOOR_OPEN_START`]).
+    pub fn is_open_variant(self) -> bool {
         self.0 >= TRAPDOOR_OPEN_START
             && self
                 .generated_info()
-                .is_some_and(|info| info.item_id.ends_with("_trapdoor"))
+                .is_some_and(|info| info.item_id.ends_with("_door"))
     }
 
-    /// Toggle a trapdoor between its closed and open variant. Open variants
-    /// live in the reserved [`TRAPDOOR_OPEN_START`] range so persisted block
-    /// IDs (including fluids) never shift.
-    pub fn toggle_trapdoor(self) -> Option<Self> {
+    /// Toggle a trapdoor or door between its closed and open variant. Open
+    /// variants live in the reserved [`TRAPDOOR_OPEN_START`] range so persisted
+    /// block IDs (including fluids) never shift.
+    pub fn toggle_openable(self) -> Option<Self> {
         let info = self.generated_info()?;
-        if !info.item_id.ends_with("_trapdoor") {
+        if !info.item_id.ends_with("_door") {
             return None;
         }
-        if self.is_open_trapdoor() {
+        if self.is_open_variant() {
             Some(Block(
                 self.0 - TRAPDOOR_OPEN_START + GENERATED_BLOCK_START_ID,
             ))
@@ -1633,22 +1633,28 @@ mod tests {
     }
 
     #[test]
-    fn trapdoors_toggle_between_closed_and_reserved_open_ids() {
+    fn trapdoors_and_doors_toggle_between_closed_and_reserved_open_ids() {
         // Open variants live above the fluid range so persisted IDs stay stable.
         assert_eq!(Block::FALLING_LAVA_START + 6 + 1, TRAPDOOR_OPEN_START);
-        for item_id in ["acacia_trapdoor", "mangrove_trapdoor", "iron_trapdoor"] {
-            let closed = Block::from_item_id(item_id).expect("trapdoor is placeable");
-            let open = closed.toggle_trapdoor().expect("trapdoor toggles");
+        for item_id in [
+            "acacia_trapdoor",
+            "mangrove_trapdoor",
+            "iron_trapdoor",
+            "iron_door",
+            "oak_door",
+        ] {
+            let closed = Block::from_item_id(item_id).expect("openable is placeable");
+            let open = closed.toggle_openable().expect("openable toggles");
             assert_ne!(open, closed);
-            assert!(open.is_open_trapdoor());
-            assert!(!closed.is_open_trapdoor());
+            assert!(open.is_open_variant());
+            assert!(!closed.is_open_variant());
             assert_eq!(open.generated_info().unwrap().item_id, item_id);
-            assert_eq!(open.toggle_trapdoor(), Some(closed));
+            assert_eq!(open.toggle_openable(), Some(closed));
         }
-        // Non-trapdoor blocks do not toggle and fluids keep their fixed IDs.
-        assert_eq!(Block::STONE.toggle_trapdoor(), None);
-        assert_eq!(Block::LAVA.toggle_trapdoor(), None);
-        assert!(!Block::LAVA.is_open_trapdoor());
+        // Non-toggleable blocks do not toggle and fluids keep their fixed IDs.
+        assert_eq!(Block::STONE.toggle_openable(), None);
+        assert_eq!(Block::LAVA.toggle_openable(), None);
+        assert!(!Block::LAVA.is_open_variant());
     }
 
     #[test]

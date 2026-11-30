@@ -25,6 +25,18 @@ from typing import Any
 
 SOURCE_REVISION = "misode/mcmeta@79962f2b091fb6213b425b277a8725d737f3def8"
 FACE_ORDER = ("east", "west", "up", "down", "south", "north")
+# Heads/skulls are block entities: their block models carry no elements, so the
+# generic pipeline cannot resolve any faces. Map them to the full creature skin
+# texture instead of falling back to the item icon.
+HEAD_SKINS = {
+    "creeper_head": "entity/creeper/creeper",
+    "dragon_head": "entity/enderdragon/dragon",
+    "piglin_head": "entity/piglin/piglin",
+    "player_head": "entity/steve/steve",
+    "skeleton_skull": "entity/skeleton/skeleton",
+    "wither_skeleton_skull": "entity/skeleton/wither_skeleton",
+    "zombie_head": "entity/zombie/zombie",
+}
 FACE_NORMALS = {
     "east": (1, 0, 0),
     "west": (-1, 0, 0),
@@ -304,6 +316,10 @@ def main() -> None:
     missing_default_variant: list[str] = []
 
     for item_id in item_ids:
+        if item_id in HEAD_SKINS:
+            skin = HEAD_SKINS[item_id]
+            output_rows.append((item_id, [skin] * 6, "", ""))
+            continue
         block = registry.get(item_id)
         if block is None:
             missing_registry.append(item_id)

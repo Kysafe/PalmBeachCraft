@@ -1334,7 +1334,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "creeper_head",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/creeper/creeper", "entity/creeper/creeper", "entity/creeper/creeper", "entity/creeper/creeper", "entity/creeper/creeper", "entity/creeper/creeper"],
         plant_top: "",
         plant_bottom: "",
     },
@@ -1958,7 +1958,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "dragon_head",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/enderdragon/dragon", "entity/enderdragon/dragon", "entity/enderdragon/dragon", "entity/enderdragon/dragon", "entity/enderdragon/dragon", "entity/enderdragon/dragon"],
         plant_top: "",
         plant_bottom: "",
     },
@@ -3944,7 +3944,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "piglin_head",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/piglin/piglin", "entity/piglin/piglin", "entity/piglin/piglin", "entity/piglin/piglin", "entity/piglin/piglin", "entity/piglin/piglin"],
         plant_top: "",
         plant_bottom: "",
     },
@@ -4064,7 +4064,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "player_head",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/steve/steve", "entity/steve/steve", "entity/steve/steve", "entity/steve/steve", "entity/steve/steve", "entity/steve/steve"],
         plant_top: "",
         plant_bottom: "",
     },
@@ -4988,7 +4988,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "skeleton_skull",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/skeleton/skeleton", "entity/skeleton/skeleton", "entity/skeleton/skeleton", "entity/skeleton/skeleton", "entity/skeleton/skeleton", "entity/skeleton/skeleton"],
         plant_top: "",
         plant_bottom: "",
     },
@@ -6392,7 +6392,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "wither_skeleton_skull",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/skeleton/wither_skeleton", "entity/skeleton/wither_skeleton", "entity/skeleton/wither_skeleton", "entity/skeleton/wither_skeleton", "entity/skeleton/wither_skeleton", "entity/skeleton/wither_skeleton"],
         plant_top: "",
         plant_bottom: "",
     },
@@ -6500,7 +6500,7 @@ pub const GENERATED_BLOCK_TEXTURE_PATHS: &[GeneratedBlockTexturePaths] = &[
     },
     GeneratedBlockTexturePaths {
         item_id: "zombie_head",
-        faces: ["", "", "", "", "", ""],
+        faces: ["entity/zombie/zombie", "entity/zombie/zombie", "entity/zombie/zombie", "entity/zombie/zombie", "entity/zombie/zombie", "entity/zombie/zombie"],
         plant_top: "",
         plant_bottom: "",
     },

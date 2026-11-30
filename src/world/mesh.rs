@@ -1801,6 +1801,11 @@ enum GeneratedGeometry {
     Trapdoor,
     TrapdoorOpen,
     Door,
+    DoorOpen,
+    Beacon,
+    Cauldron,
+    Banner,
+    DaylightDetector,
     Button,
     Rail,
     Fence,
@@ -1817,12 +1822,25 @@ enum GeneratedGeometry {
 }
 
 fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
-    if block.is_open_trapdoor() {
-        return Some(GeneratedGeometry::TrapdoorOpen);
+    if block.is_open_variant() {
+        let id = block.generated_info()?.item_id;
+        return Some(if id.ends_with("_trapdoor") {
+            GeneratedGeometry::TrapdoorOpen
+        } else {
+            GeneratedGeometry::DoorOpen
+        });
     }
     let id = generated_item_id(block)?;
     Some(if id == "enchanting_table" {
         GeneratedGeometry::EnchantingTable
+    } else if id == "beacon" {
+        GeneratedGeometry::Beacon
+    } else if id == "cauldron" {
+        GeneratedGeometry::Cauldron
+    } else if id == "daylight_detector" {
+        GeneratedGeometry::DaylightDetector
+    } else if id.ends_with("_banner") {
+        GeneratedGeometry::Banner
     } else if id.ends_with("_slab") {
         GeneratedGeometry::Slab
     } else if id.ends_with("_stairs") {
@@ -1877,7 +1895,11 @@ pub fn collision_top(block: Block) -> Option<f32> {
         return None;
     }
     Some(match generated_geometry(block) {
-        Some(GeneratedGeometry::Slab | GeneratedGeometry::Cake) => 0.5,
+        Some(
+            GeneratedGeometry::Slab
+            | GeneratedGeometry::Cake
+            | GeneratedGeometry::DaylightDetector,
+        ) => 0.5,
         Some(GeneratedGeometry::Trapdoor) => 0.1875,
         Some(GeneratedGeometry::Farmland) => 0.9375,
         _ => 1.0,
@@ -1932,13 +1954,41 @@ fn emit_generated_shape<S: MeshVoxelSource>(
                 source,
                 texture_layout,
                 &normals,
+                None,
+            )
+        };
+    }
+    macro_rules! add_box_tex {
+        ($slot:expr, $x0:expr, $y0:expr, $z0:expr, $x1:expr, $y1:expr, $z1:expr) => {
+            emit_shape_box(
+                mesh,
+                block,
+                fx,
+                fy,
+                fz,
+                $x0,
+                $y0,
+                $z0,
+                $x1,
+                $y1,
+                $z1,
+                tile_size,
+                ix,
+                iy,
+                iz,
+                light,
+                chunk,
+                source,
+                texture_layout,
+                &normals,
+                Some($slot),
             )
         };
     }
 
     match shape {
         GeneratedGeometry::EnchantingTable => {
-            add_box!(0.0, 0.0, 0.0, 1.0, 0.75, 1.0);
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.625, 1.0);
             emit_enchanting_table_book(
                 mesh,
                 fx,
@@ -1965,7 +2015,34 @@ fn emit_generated_shape<S: MeshVoxelSource>(
             // of the cell, mirroring the closed plate's footprint edge.
             add_box!(0.0, 0.0, 0.8125, 1.0, 1.0, 1.0)
         }
-        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625),
+        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.4375, 1.0, 2.0, 0.5625),
+        GeneratedGeometry::DoorOpen => add_box!(0.4375, 0.0, 0.0, 0.5625, 2.0, 1.0),
+        GeneratedGeometry::Beacon => {
+            // Glass shell (face slots carry block/glass) around the beacon
+            // core texture, matching the Minecraft look.
+            add_box!(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+            let core_slot = generated_block_index(block.0)
+                .map(|index| LEGACY_TEXTURE_COUNT + index)
+                .unwrap_or(0);
+            add_box_tex!(core_slot, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75);
+        }
+        GeneratedGeometry::Cauldron => {
+            // Hollow bowl: outer walls plus a raised inner floor so the
+            // interior walls are visible from inside, like Minecraft.
+            add_box!(0.0, 0.0, 0.0, 0.125, 0.75, 1.0);
+            add_box!(0.875, 0.0, 0.0, 1.0, 0.75, 1.0);
+            add_box!(0.125, 0.0, 0.0, 0.875, 0.75, 0.125);
+            add_box!(0.125, 0.0, 0.875, 0.875, 0.75, 1.0);
+            add_box!(0.125, 0.0, 0.125, 0.875, 0.25, 0.875);
+        }
+        GeneratedGeometry::Banner => {
+            // Two-block-tall flag: thin pole with a hanging cloth panel.
+            add_box!(0.4375, 0.0, 0.4375, 0.5625, 2.0, 0.5625);
+            add_box!(0.25, 0.875, 0.375, 0.75, 1.9375, 0.625);
+        }
+        GeneratedGeometry::DaylightDetector => {
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)
+        }
         GeneratedGeometry::Button => {
             add_box!(0.3125, 0.3125, 0.8125, 0.6875, 0.6875, 0.9375)
         }
@@ -2002,9 +2079,10 @@ fn emit_generated_shape<S: MeshVoxelSource>(
             add_box!(0.4375, 0.0, 0.4375, 0.5625, 0.34, 0.5625);
         }
         GeneratedGeometry::HangingSign => {
-            add_box!(0.30, 0.68, 0.40, 0.36, 1.0, 0.46);
-            add_box!(0.64, 0.68, 0.54, 0.70, 1.0, 0.60);
-            add_box!(0.10, 0.30, 0.375, 0.90, 0.72, 0.625);
+            // Two thin chains carrying a flat sign board.
+            add_box!(0.25, 0.85, 0.46875, 0.3125, 1.0, 0.53125);
+            add_box!(0.6875, 0.85, 0.46875, 0.75, 1.0, 0.53125);
+            add_box!(0.0625, 0.35, 0.4375, 0.9375, 0.85, 0.5625);
         }
         GeneratedGeometry::Carpet => add_box!(0.0, 0.0, 0.0, 1.0, 0.0625, 1.0),
         GeneratedGeometry::Bed => {
@@ -2043,6 +2121,7 @@ fn emit_shape_box<S: MeshVoxelSource>(
     source: &S,
     texture_layout: &BlockTextureLayout,
     normals: &[[f32; 3]; 6],
+    slot_override: Option<usize>,
 ) {
     if x1 <= x0 || y1 <= y0 || z1 <= z0 {
         return;
@@ -2072,7 +2151,8 @@ fn emit_shape_box<S: MeshVoxelSource>(
         mesh.positions.extend(positions);
         mesh.normals.extend([normals[face]; 4]);
         mesh.colors.extend([face_color(face, 3); 4]);
-        mesh.uvs.extend(uv_quad(texture_slot(block, face, texture_layout), tile_size));
+        let slot = slot_override.unwrap_or_else(|| texture_slot(block, face, texture_layout));
+        mesh.uvs.extend(uv_quad(slot, tile_size));
         mesh.light_uvs.extend([face_light; 4]);
         mesh.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
