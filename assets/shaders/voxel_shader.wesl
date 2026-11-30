@@ -128,9 +128,10 @@ fn water_normal_map(wp: vec3<f32>, face_normal: vec3<f32>, t: f32) -> vec3<f32> 
 
 fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     @if(DEPTH_PREPASS) {
-        let depth_size = vec2<f32>(textureDimensions(pbr_bindings::depth_prepass_texture));
+        let tex_limit = max(vec2<i32>(textureDimensions(pbr_bindings::depth_prepass_texture)) - vec2<i32>(1), vec2<i32>(0));
+        let depth_origin = view.main_pass_viewport.xy;
+        let depth_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
         let tx_dims = max(vec2<f32>(textureDimensions(pbr_bindings::view_transmission_texture)), vec2<f32>(1.0));
-        let vp_scale = view.viewport.zw / tx_dims;
         var hit = false;
         var prev_t = 0.25;
         var hit_t = 0.25;
@@ -144,7 +145,7 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
             if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) { break; }
             let ray_depth = clip.z / clip.w;
             if ray_depth <= 0.0 || ray_depth >= 1.0 { break; }
-            let pixel = clamp(vec2<i32>(uv * depth_size), vec2<i32>(0), vec2<i32>(depth_size) - vec2<i32>(1));
+            let pixel = clamp(vec2<i32>(depth_origin + uv * depth_size), vec2<i32>(0), tex_limit);
             let raw_depth = textureLoad(pbr_bindings::depth_prepass_texture, pixel, 0);
             if raw_depth > 0.00001 && raw_depth >= ray_depth {
                 let scene_ndc = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), raw_depth, 1.0);
@@ -166,7 +167,7 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
             let mid = (low + high) * 0.5;
             let clip = view.clip_from_world * vec4<f32>(origin + reflect_dir * mid, 1.0);
             let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-            let pixel = clamp(vec2<i32>(uv * depth_size), vec2<i32>(0), vec2<i32>(depth_size) - vec2<i32>(1));
+            let pixel = clamp(vec2<i32>(depth_origin + uv * depth_size), vec2<i32>(0), tex_limit);
             let raw_depth = textureLoad(pbr_bindings::depth_prepass_texture, pixel, 0);
             if raw_depth >= clip.z / clip.w {
                 high = mid;
@@ -180,7 +181,7 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
         let color = textureSampleLevel(
             pbr_bindings::view_transmission_texture,
             pbr_bindings::view_transmission_sampler,
-            hit_uv * vp_scale,
+            (depth_origin + hit_uv * depth_size) / tx_dims,
             0.0,
         ).rgb;
         return mix(fallback, color, fade * 0.88);

@@ -214,7 +214,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
         }
     }
 
-    let ffx_temporal = use_fsr && fsr::ffx_active();
+    let ffx_temporal = use_fsr && rt_active() && fsr::ffx_active();
 
     camera.insert(ContrastAdaptiveSharpening {
         sharpening_strength: if ffx_temporal {
@@ -231,6 +231,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
         camera.insert(fsr::FsrUpscale::with_sharpness(
             fsr_mode.scale(),
             base_strength.max(0.42),
+            ffx_temporal,
         ));
         if ffx_temporal {
             camera.insert((DepthPrepass, MotionVectorPrepass, TemporalJitter::default()));
@@ -299,7 +300,7 @@ fn sync_post_settings(
     };
     let fsr_mode = settings.0.fsr_mode_enum();
     let use_fsr = fsr_active_for(&settings.0);
-    let ffx_temporal = use_fsr && fsr::ffx_active();
+    let ffx_temporal = use_fsr && eff_mode.uses_solari_gi() && fsr::ffx_active();
     let aa = settings.0.anti_aliasing.to_ascii_lowercase();
     let want_taa = eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
     let want_smaa = aa != "off" && !want_taa && !ffx_temporal;
@@ -388,12 +389,20 @@ fn sync_post_settings(
             let sharpness = cas_strength.max(0.42);
             if let Some(existing) = fsr.as_deref_mut() {
                 existing.sharpness = sharpness;
-                if (existing.scale - scale).abs() > 0.005 || rt_changed {
+                if (existing.scale - scale).abs() > 0.005
+                    || existing.temporal_ffx != ffx_temporal
+                    || rt_changed
+                {
                     existing.scale = scale;
+                    existing.temporal_ffx = ffx_temporal;
                     existing.reset = true;
                 }
             } else {
-                ec.insert(fsr::FsrUpscale::with_sharpness(scale, sharpness));
+                ec.insert(fsr::FsrUpscale::with_sharpness(
+                    scale,
+                    sharpness,
+                    ffx_temporal,
+                ));
             }
         } else if fsr.is_some() {
             ec.remove::<(fsr::FsrUpscale, MipBias)>();

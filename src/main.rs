@@ -905,7 +905,13 @@ fn setup(
 
     let use_water_ssr = shader_state.enabled
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
-        && !render_engine::rt_reflections_active();
+        && !render_engine::rt_reflections_active()
+        && !render_engine::fsr_active_for(&settings.0);
+    let water_effects = if use_water_ssr {
+        active_effects
+    } else {
+        active_effects & !ShaderEffect::WaterSsr.bit()
+    };
     let water_material = materials.add(shader_pack::VoxelMaterial {
         base: StandardMaterial {
             base_color: Color::srgba(1.0, 1.0, 1.0, 0.72),
@@ -933,7 +939,7 @@ fn setup(
                 profile_level,
                 ambient_light,
                 freeze_geometry: 0.0,
-                effects: active_effects,
+                effects: water_effects,
                 caustics_brightness,
             },
             normal_height_atlas: Some(normal_handle),
@@ -1535,6 +1541,7 @@ fn update_shader_uniforms(
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
     mut last_sun: Local<f32>,
+    mut last_water_ssr: Local<Option<bool>>,
 ) {
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
@@ -1543,15 +1550,18 @@ fn update_shader_uniforms(
     let effects = settings.0.active_shader_effects();
     let enabled = u32::from(effects != 0);
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
+    let use_water_ssr = shader_state.enabled
+        && settings.0.shader_effect(ShaderEffect::WaterSsr)
+        && !render_engine::rt_reflections_active()
+        && !render_engine::fsr_active_for(&settings.0);
 
     if shader_state.is_changed()
         || settings.is_changed()
+        || *last_water_ssr != Some(use_water_ssr)
         || (sun_factor - *last_sun).abs() >= 0.002
     {
         *last_sun = sun_factor;
-        let use_water_ssr = shader_state.enabled
-            && settings.0.shader_effect(ShaderEffect::WaterSsr)
-            && !render_engine::rt_reflections_active();
+        *last_water_ssr = Some(use_water_ssr);
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.extension.settings.enabled = enabled;
@@ -1563,7 +1573,12 @@ fn update_shader_uniforms(
                 mat.extension.settings.ao_strength = ao_strength;
                 mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
                 mat.extension.settings.profile_level = profile_level;
-                mat.extension.settings.effects = effects;
+                mat.extension.settings.effects =
+                    if mat.extension.settings.is_water != 0 && !use_water_ssr {
+                        effects & !ShaderEffect::WaterSsr.bit()
+                    } else {
+                        effects
+                    };
                 mat.extension.settings.caustics_threshold =
                     f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0;
                 mat.extension.settings.caustics_brightness =

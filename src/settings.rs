@@ -504,7 +504,7 @@ impl Default for GameSettings {
             resource_pack: Some("resourcepacks".into()),
             selected_pack: Some("Faithful 64x - Release 15.zip".into()),
             shaders_enabled: true,
-            shader_effects: u32::MAX,
+            shader_effects: u32::MAX & !ShaderEffect::DepthOfField.bit(),
             sunshafts_power: 1,
             sunshafts_samples: 8,
             sunshafts_blur: 2,
@@ -581,6 +581,9 @@ impl GameSettings {
             .ok()
             .and_then(|s| serde_json::from_str::<Self>(&s).ok())
             .unwrap_or_default();
+        if settings.shader_effects == u32::MAX {
+            settings.shader_effects &= !ShaderEffect::DepthOfField.bit();
+        }
         if settings.resource_pack.is_none() {
             settings.resource_pack = Some("resourcepacks".into());
         }
@@ -745,33 +748,29 @@ impl GameSettings {
     }
 
     pub fn step_render_engine(&mut self, forward: bool) {
-        let was_rt = self.any_rt_requested();
-        let next = self.render_engine_mode().step(forward);
+        let prev = self.render_engine_mode();
+        let next = prev.step(forward);
         self.render_engine = next.as_str().into();
-        if !was_rt && self.any_rt_requested() {
-            self.apply_recommended_fsr_for_rt();
-        } else if next == RenderEngineMode::Pathtracing
-            && self.fsr_mode_enum() == FsrMode::Off
-        {
-            self.apply_recommended_fsr_for_rt();
+        if next.uses_solari_gi() {
+            if !prev.uses_solari_gi() || self.fsr_mode_enum() == FsrMode::Off {
+                self.apply_recommended_fsr_for_rt();
+            }
+        } else if prev.uses_solari_gi() {
+            self.fsr_mode = FsrMode::Off.as_str().into();
         }
     }
 
     pub fn toggle_rt_reflections(&mut self) {
-        let was_rt = self.any_rt_requested();
         self.rt_reflections = !self.rt_reflections;
-        if !was_rt && self.any_rt_requested() {
-            self.apply_recommended_fsr_for_rt();
-        }
     }
 
     pub fn any_rt_requested(&self) -> bool {
         self.render_engine_mode().uses_raytracing() || self.rt_reflections
     }
 
-    /// Automatically enables a recommended PalmBeachFSR preset when turning on RT/PT if FSR is Off.
+    /// Automatically enables a recommended PalmBeachFSR preset when turning on Solari RT/PT if FSR is Off.
     pub fn apply_recommended_fsr_for_rt(&mut self) {
-        if self.any_rt_requested() && self.fsr_mode_enum() == FsrMode::Off {
+        if self.render_engine_mode().uses_solari_gi() && self.fsr_mode_enum() == FsrMode::Off {
             self.fsr_mode = match self.render_engine_mode() {
                 RenderEngineMode::Pathtracing => FsrMode::Balanced.as_str().into(),
                 _ => FsrMode::Quality.as_str().into(),
