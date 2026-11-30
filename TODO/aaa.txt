@@ -1,0 +1,682 @@
+// Cargo.toml:  bevy = "0.20"
+// assets/fonts/VT323-Regular.ttf  (pikselowa czcionka w stylu klocków)
+//
+// Zmiany 0.20 uwzględnione w kodzie: brak Bundle'i (Node, Text, BackgroundColor…),
+// px()/percent(), FontSize::Px, BorderColor::all, DespawnOnExit, obserwatory
+// zamiast Interaction (jest deprecated), płaskie zdarzenia PointerOver/Out/Click.
+use bevy::prelude::*;
+use std::sync::LazyLock;
+
+const BTN: Color = Color::srgb(0.435, 0.435, 0.435);        // #6f6f6f
+const BTN_HOVER: Color = Color::srgb(0.50, 0.51, 0.56);     // #7f8190
+const SLIDER_BG: Color = Color::srgb(0.12, 0.12, 0.12);
+const SLOT: Color = Color::srgb(0.545, 0.545, 0.545);       // #8b8b8b
+const PANEL: Color = Color::srgb(0.776, 0.776, 0.776);      // #c6c6c6
+const HALF: f32 = 200.0;
+const FULL: f32 = 408.0;
+
+// ───────────── main.rs ─────────────
+fn main() {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins)
+        .init_state::<Screen>()
+        .init_resource::<ScreenStack>()
+        .init_resource::<Inventory>()
+        .init_resource::<Jei>()
+        .init_resource::<QuestBook>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (keys, refresh_counts, rebuild_jei, rebuild_quests))
+        .add_systems(OnEnter(Screen::Pause), |mut t: ResMut<Time<Virtual>>| t.pause())
+        .add_systems(OnExit(Screen::Pause), |mut t: ResMut<Time<Virtual>>| t.unpause())
+        .add_systems(OnEnter(Screen::Inventory), (spawn_inventory, spawn_jei))
+        .add_systems(OnEnter(Screen::Quests), spawn_quests)
+        .add_observer(on_over)
+        .add_observer(on_out)
+        .add_observer(on_click)
+        .add_observer(on_jei_click)
+        .add_observer(on_quest_click);
+    for s in [Screen::MainMenu, Screen::Worlds, Screen::Pause,
+              Screen::Options, Screen::Video, Screen::Controls] {
+        app.add_systems(OnEnter(s), spawn_screen);
+    }
+    app.run();
+}
+
+#[derive(States, Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Screen { #[default] Playing, Inventory, Pause, Options, Video, Controls, MainMenu, Worlds, Quests }
+
+#[derive(Resource, Default)]
+struct ScreenStack(Vec<Screen>);          // historia dla przycisku „Gotowe”/„Wstecz”
+
+#[derive(Resource)]
+struct UiFont(Handle<Font>);
+
+fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+    let ui = UiFont(assets.load("fonts/VT323-Regular.ttf"));
+    spawn_quest_button(&mut commands, &ui, &assets);   // ikonka zadań w lewym górnym rogu
+    commands.insert_resource(ui);
+    commands.spawn(Camera2d);             // w grze użyj swojej kamery
+}
+
+fn keys(
+    k: Res<ButtonInput<KeyCode>>,
+    state: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    mut stack: ResMut<ScreenStack>,
+) {
+    let cur = *state.get();
+    if k.just_pressed(KeyCode::KeyE) {
+        match cur {
+            Screen::Playing => next.set(Screen::Inventory),
+            Screen::Inventory => next.set(Screen::Playing),
+            _ => {}
+        }
+    }
+    if k.just_pressed(KeyCode::Escape) {
+        match cur {
+            Screen::Playing => next.set(Screen::Pause),
+            Screen::Pause | Screen::Inventory => next.set(Screen::Playing),
+            _ => next.set(stack.0.pop().unwrap_or(Screen::Playing)),
+        }
+    }
+}
+
+// ───────────── menu.rs: menu pauzy i opcje ─────────────
+#[derive(Component, Clone, Copy)]
+enum Action { Go(Screen), Back, Resume, Quit, Nop }
+
+#[derive(Component)]
+struct McButton;
+
+enum Item {
+    Btn(&'static str, Action),     // 200 px
+    Wide(&'static str, Action),    // 408 px
+    Slider(&'static str, f32),     // ciemny suwak 0.0..1.0
+    Header(&'static str),
+    Gap,
+}
+
+/// Układ ekranów 1:1 ze zrzutów: (tytuł, wiersze, czy jest „Gotowe”)
+fn layout(s: Screen) -> (&'static str, Vec<Vec<Item>>, bool) {
+    use Action::*;
+    use Item::*;
+    match s {
+        Screen::Pause => ("Menu gry", vec![
+            vec![Wide("Wróć do gry", Resume)],
+            vec![Btn("Osiągnięcia", Nop), Btn("Statystyki", Nop)],
+            vec![Btn("Opcje…", Go(Screen::Options)), Btn("Otwórz dla LAN", Nop)],
+            vec![Wide("Zapisz i wyjdź do menu", Go(Screen::MainMenu))],
+        ], false),
+        Screen::Options => ("Opcje", vec![
+            vec![Slider("FOV: Normalny", 0.5), Btn("Online…", Nop)],
+            vec![Gap],
+            vec![Btn("Dostosuj skórkę…", Nop), Btn("Muzyka i dźwięki…", Nop)],
+            vec![Btn("Grafika…", Go(Screen::Video)), Btn("Sterowanie…", Go(Screen::Controls))],
+            vec![Btn("Język…", Nop), Btn("Ustawienia czatu…", Nop)],
+            vec![Btn("Paczki zasobów…", Nop), Btn("Ułatwienia dostępu…", Nop)],
+            vec![Btn("Dane telemetryczne…", Nop), Btn("Autorzy i atrybucje…", Nop)],
+        ], true),
+        Screen::Video => ("Ustawienia grafiki", vec![
+            vec![Header("Wyświetlanie")],
+            vec![Slider("Tryb pełnoekranowy wyłączny: Bieżący", 0.0)],
+            vec![Slider("Maks. FPS: 120 fps", 0.6), Btn("VSync: ON", Nop)],
+            vec![Btn("Oszczędzaj FPS przy AFK: ON", Nop), Btn("Skala GUI: 2", Nop)],
+            vec![Btn("Pełny ekran: OFF", Nop), Btn("Wyłączny pełny ekran: OFF", Nop)],
+            vec![Slider("Jasność: Domyślna", 0.5), Btn("API grafiki: Domyślne", Nop)],
+            vec![Header("Jakość i wydajność")],
+            vec![Slider("Ustawienie: Własne", 1.0)],
+            vec![Slider("Mieszanie biomów: 5x5", 0.5), Slider("Zasięg renderowania: 32", 1.0)],
+            vec![Btn("Budowanie chunków: Półblok.", Nop), Slider("Zasięg symulacji: 12", 0.4)],
+            vec![Btn("Gładkie oświetlenie: ON", Nop), Btn("Chmury: Szczegółowe", Nop)],
+            vec![Btn("Cząsteczki: Wszystkie", Nop), Slider("Poziomy mipmap: 4", 1.0)],
+            vec![Header("Preferencje")],
+            vec![Btn("Wskaźnik autozapisu: ON", Nop), Btn("Winieta: ON", Nop)],
+            vec![Btn("Wskaźnik ataku: Celownik", Nop), Slider("Zanikanie chunków: 0,75 s", 0.4)],
+        ], true),
+        Screen::Controls => ("Sterowanie", vec![
+            vec![Btn("Ustawienia myszy…", Nop), Btn("Klawisze…", Nop)],
+            vec![Btn("Skradanie: Przytrzymaj", Nop), Btn("Sprint: Przytrzymaj", Nop)],
+            vec![Btn("Atak/Niszczenie: Przytrzymaj", Nop), Btn("Użyj/Postaw: Przytrzymaj", Nop)],
+            vec![Btn("Auto-skok: OFF", Nop), Slider("Okno sprintu: 7", 0.5)],
+            vec![Btn("Skróty klawiszowe: ON", Nop), Btn("Karta operatora: OFF", Nop)],
+        ], true),
+        Screen::MainMenu => ("", vec![
+            vec![Wide("Jeden gracz", Go(Screen::Worlds))],
+            vec![Wide("Wielu graczy", Nop)],
+            vec![Wide("Realms", Nop)],
+            vec![Btn("Opcje…", Go(Screen::Options)), Btn("Wyjdź z gry", Quit)],
+        ], false),
+        Screen::Worlds => ("Wybierz świat", vec![
+            // TODO: pole wyszukiwania + lista światów (ScrollView), patrz zakładka HTML
+            vec![Btn("Graj w wybrany świat", Nop), Btn("Utwórz nowy świat", Nop)],
+            vec![Btn("Edytuj", Nop), Btn("Usuń", Nop)],
+        ], true),
+        _ => ("", vec![], false),
+    }
+}
+
+fn label(ui: &UiFont, text: &str, size: f32) -> impl Bundle {
+    (
+        Text::new(text),
+        // jeśli `.into()` nie przejdzie w Twojej wersji, użyj FontSource zgodnie z docs.rs/bevy_text 0.20
+        TextFont { font: ui.0.clone().into(), font_size: FontSize::Px(size), ..default() },
+        TextColor(Color::WHITE),
+        Pickable::IGNORE,                 // klik trafia w przycisk, nie w napis
+    )
+}
+
+fn button(p: &mut ChildSpawnerCommands, ui: &UiFont, text: &str, w: f32, a: Action) {
+    p.spawn((
+        McButton,
+        a,
+        Node {
+            width: px(w), height: px(40.0), border: UiRect::all(px(2.0)),
+            justify_content: JustifyContent::Center, align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(BTN),
+        BorderColor::all(Color::BLACK),
+    ))
+    .with_child(label(ui, text, 22.0));
+}
+
+fn slider(p: &mut ChildSpawnerCommands, ui: &UiFont, text: &str, v: f32) {
+    p.spawn((
+        Node {
+            width: px(HALF), height: px(40.0), border: UiRect::all(px(2.0)),
+            justify_content: JustifyContent::Center, align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(SLIDER_BG),
+        BorderColor::all(Color::BLACK),
+    ))
+    .with_children(|s| {
+        s.spawn((                          // uchwyt suwaka
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(v * 96.0), width: px(8.0), height: percent(100.0),
+                ..default()
+            },
+            BackgroundColor(BTN),
+            Pickable::IGNORE,
+        ));
+        s.spawn(label(ui, text, 22.0));
+    });
+}
+
+fn spawn_screen(mut commands: Commands, state: Res<State<Screen>>, ui: Res<UiFont>) {
+    let screen = *state.get();
+    let (title, rows, done) = layout(screen);
+    commands
+        .spawn((
+            DespawnOnExit(screen),         // sprząta się samo przy zmianie stanu
+            Node {
+                width: percent(100.0), height: percent(100.0),
+                flex_direction: FlexDirection::Column, align_items: AlignItems::Center,
+                row_gap: px(8.0), padding: UiRect::top(px(16.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),   // przyciemnienie tła
+        ))
+        .with_children(|root| {
+            root.spawn(label(&ui, title, 26.0));
+            for row in rows {
+                root.spawn(Node { column_gap: px(8.0), ..default() }).with_children(|r| {
+                    for item in row {
+                        match item {
+                            Item::Btn(t, a) => button(r, &ui, t, HALF, a),
+                            Item::Wide(t, a) => button(r, &ui, t, FULL, a),
+                            Item::Slider(t, v) => slider(r, &ui, t, v),
+                            Item::Header(t) => { r.spawn(label(&ui, t, 22.0)); }
+                            Item::Gap => { r.spawn(Node { height: px(24.0), ..default() }); }
+                        }
+                    }
+                });
+            }
+            if done {
+                root.spawn(Node { margin: UiRect::top(Val::Auto), ..default() })
+                    .with_children(|d| button(d, &ui, "Gotowe", 300.0, Action::Back));
+            }
+        });
+}
+
+fn on_over(e: On<PointerOver>, mut q: Query<(&mut BackgroundColor, &mut BorderColor), With<McButton>>) {
+    if let Ok((mut bg, mut border)) = q.get_mut(e.entity) {
+        bg.0 = BTN_HOVER;
+        *border = BorderColor::all(Color::WHITE);
+    }
+}
+
+fn on_out(e: On<PointerOut>, mut q: Query<(&mut BackgroundColor, &mut BorderColor), With<McButton>>) {
+    if let Ok((mut bg, mut border)) = q.get_mut(e.entity) {
+        bg.0 = BTN;
+        *border = BorderColor::all(Color::BLACK);
+    }
+}
+
+fn on_click(
+    e: On<PointerClick>,
+    actions: Query<&Action>,
+    state: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    mut stack: ResMut<ScreenStack>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(action) = actions.get(e.entity) else { return };
+    match *action {
+        Action::Go(s) => { stack.0.push(*state.get()); next.set(s); }
+        Action::Back => next.set(stack.0.pop().unwrap_or(Screen::Playing)),
+        Action::Resume => { stack.0.clear(); next.set(Screen::Playing); }
+        Action::Quit => { exit.write(AppExit::Success); }
+        Action::Nop => {}
+    }
+}
+
+// ───────────── inventory.rs: ekwipunek (skrót) ─────────────
+#[derive(Clone, Copy)]
+struct Stack { id: u16, count: u8 }
+
+#[derive(Resource)]
+struct Inventory { slots: [Option<Stack>; 36], selected: usize }   // 0..9 = pasek skrótów
+impl Default for Inventory {
+    fn default() -> Self { Self { slots: [None; 36], selected: 0 } }
+}
+
+#[derive(Component)] struct Slot(usize);
+#[derive(Component)] struct CountText;
+
+fn spawn_inventory(mut commands: Commands, ui: Res<UiFont>) {
+    commands
+        .spawn((
+            DespawnOnExit(Screen::Inventory),
+            Node {
+                width: percent(100.0), height: percent(100.0),
+                justify_content: JustifyContent::Center, align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.35)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column, padding: UiRect::all(px(8.0)),
+                    border: UiRect::all(px(3.0)), row_gap: px(8.0), ..default()
+                },
+                BackgroundColor(PANEL),
+                BorderColor::all(Color::BLACK),
+            ))
+            .with_children(|panel| {
+                for (cols, rows, first) in [(9, 3, 9), (9, 1, 0)] {   // ekwipunek, pasek skrótów
+                    panel.spawn(Node {
+                        display: Display::Grid,
+                        grid_template_columns: RepeatedGridTrack::px(cols, 40.0),
+                        ..default()
+                    })
+                    .with_children(|grid| {
+                        for i in 0..(cols as usize * rows) {
+                            grid.spawn((
+                                Slot(first + i),
+                                Node {
+                                    width: px(40.0), height: px(40.0), border: UiRect::all(px(2.0)),
+                                    justify_content: JustifyContent::End, align_items: AlignItems::End,
+                                    ..default()
+                                },
+                                BackgroundColor(SLOT),
+                                BorderColor::all(Color::srgb(0.22, 0.22, 0.22)),
+                            ))
+                            .with_child((CountText, label(&ui, "", 20.0)));
+                        }
+                    });
+                }
+            });
+        });
+}
+
+fn refresh_counts(
+    inv: Res<Inventory>,
+    slots: Query<(&Slot, &Children)>,
+    mut texts: Query<&mut Text, With<CountText>>,
+) {
+    if !inv.is_changed() { return; }
+    for (slot, children) in &slots {
+        for child in children.iter() {
+            if let Ok(mut t) = texts.get_mut(child) {
+                t.0 = match inv.slots[slot.0] {
+                    Some(s) if s.count > 1 => s.count.to_string(),
+                    _ => String::new(),
+                };
+            }
+        }
+    }
+}
+
+// ───────────── jei.rs: lista przedmiotów i receptury (jak Just Enough Items) ─────────────
+/// Pierwsze 18 pozycji ma stałe ID (używają ich receptury i zadania), reszta jest generowana.
+const BASE: [(&str, (u8, u8, u8)); 18] = [
+    ("Deski dębowe", (184,148,95)), ("Deski świerkowe", (122,90,54)), ("Kłoda dębowa", (107,82,48)),
+    ("Patyk", (138,106,58)), ("Stół rzemieślniczy", (160,113,58)), ("Płyta", (201,169,110)),
+    ("Jabłko", (221,51,51)), ("Kamień", (136,136,136)), ("Żelazo", (216,216,216)),
+    ("Diament", (77,225,214)), ("Kilof", (74,168,154)), ("Miecz", (122,127,154)),
+    ("Złote jabłko", (242,194,48)), ("Szmaragd", (47,191,90)), ("Redstone", (196,22,28)),
+    ("Trawa", (90,154,58)), ("Piasek", (220,203,134)), ("Włóczka", (232,232,232)),
+];
+const DYES: [(&str, (u8, u8, u8)); 16] = [
+    ("biała",(233,236,236)), ("pomarańczowa",(240,118,19)), ("karmazynowa",(189,68,179)), ("błękitna",(58,175,217)),
+    ("żółta",(248,198,39)), ("limonkowa",(112,185,25)), ("różowa",(237,141,172)), ("szara",(62,68,71)),
+    ("jasnoszara",(142,142,134)), ("cyjanowa",(21,137,145)), ("fioletowa",(121,42,172)), ("niebieska",(53,57,157)),
+    ("brązowa",(114,71,40)), ("zielona",(84,109,27)), ("czerwona",(161,39,34)), ("czarna",(20,21,25)),
+];
+const WOODS_STONES: [(&str, (u8, u8, u8)); 14] = [
+    ("Dąb",(184,148,95)), ("Świerk",(122,90,54)), ("Brzoza",(213,201,140)), ("Dżungla",(184,135,100)),
+    ("Akacja",(186,99,55)), ("Ciemny dąb",(74,56,32)), ("Kamień",(136,136,136)), ("Granit",(154,107,88)),
+    ("Diorit",(189,189,189)), ("Andezyt",(134,134,134)), ("Cegła",(151,84,63)), ("Piaskowiec",(220,203,134)),
+    ("Kwarc",(232,227,218)), ("Obsydian",(26,18,38)),
+];
+
+/// Katalog wszystkich przedmiotów: (nazwa, kolor). W prawdziwej grze zastąp własnym rejestrem.
+static ITEMS: LazyLock<Vec<(String, Color)>> = LazyLock::new(|| {
+    let c = |(r, g, b): (u8, u8, u8)| Color::srgb_u8(r, g, b);
+    let mut v: Vec<(String, Color)> = BASE.iter().map(|&(n, rgb)| (n.to_string(), c(rgb))).collect();
+    for form in ["Wełna", "Szkło", "Beton", "Terakota", "Dywan", "Łóżko"] {
+        for &(dye, rgb) in &DYES { v.push((format!("{form} ({dye})"), c(rgb))); }
+    }
+    for form in ["Blok", "Płyta", "Schody", "Mur", "Przycisk", "Drzwi"] {
+        for &(mat, rgb) in &WOODS_STONES { v.push((format!("{form}: {mat}"), c(rgb))); }
+    }
+    v
+});
+fn item_color(id: u16) -> Color { ITEMS[id as usize].1 }
+
+const X: i16 = -1; // pusty slot siatki
+struct Recipe { out: u16, count: u8, grid: [i16; 9] }
+const RECIPES: &[Recipe] = &[
+    Recipe { out: 0,  count: 4, grid: [2, X, X, X, X, X, X, X, X] },
+    Recipe { out: 3,  count: 4, grid: [X, 0, X, X, 0, X, X, X, X] },
+    Recipe { out: 4,  count: 1, grid: [0, 0, X, 0, 0, X, X, X, X] },
+    Recipe { out: 5,  count: 6, grid: [X, X, X, X, X, X, 0, 0, 0] },
+    Recipe { out: 10, count: 1, grid: [9, 9, 9, X, 3, X, X, 3, X] },
+    Recipe { out: 11, count: 1, grid: [X, 9, X, X, 9, X, X, 3, X] },
+];
+
+const PAGE_SIZE: usize = 108;      // 9 kolumn × 12 wierszy, gęsta siatka jak w JEI
+
+#[derive(Resource, Default)]
+struct Jei { page: usize, query: String, view: Option<(u16, bool)> } // (przedmiot, true = zastosowania)
+
+#[derive(Component)] struct JeiRoot;
+
+#[derive(Component, Clone, Copy)]
+enum JeiBtn { Item(u16), Page(i32), Back, Mode(bool) }
+
+/// Panel JEI po prawej stronie ekwipunku
+fn spawn_jei(mut commands: Commands) {
+    commands.spawn((
+        JeiRoot,
+        DespawnOnExit(Screen::Inventory),
+        Node {
+            position_type: PositionType::Absolute, right: px(16.0), top: px(24.0),
+            width: px(9.0 * 22.0 + 16.0), flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(8.0)), border: UiRect::all(px(3.0)), row_gap: px(6.0),
+            ..default()
+        },
+        BackgroundColor(PANEL),
+        BorderColor::all(Color::BLACK),
+    ));
+}
+
+fn jei_slot(p: &mut ChildSpawnerCommands, ui: &UiFont, item: Option<u16>, count: u8, click: Option<JeiBtn>, size: f32) {
+    let mut e = p.spawn((
+        Node {
+            width: px(size), height: px(size), border: UiRect::all(px(if size > 30.0 { 2.0 } else { 1.0 })),
+            justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default()
+        },
+        BackgroundColor(SLOT),
+        BorderColor::all(Color::srgb(0.22, 0.22, 0.22)),
+    ));
+    if let Some(c) = click { e.insert(c); }
+    if let Some(id) = item {
+        e.with_children(|s| {
+            s.spawn((Node { width: px(size * 0.7), height: px(size * 0.7), ..default() },
+                     BackgroundColor(item_color(id)), Pickable::IGNORE));
+            if count > 1 { s.spawn(label(ui, &count.to_string(), size * 0.45)); }
+        });
+    }
+}
+
+fn jei_button(p: &mut ChildSpawnerCommands, ui: &UiFont, text: &str, b: JeiBtn) {
+    p.spawn((
+        McButton, b,
+        Node { padding: UiRect::axes(px(8.0), px(3.0)), border: UiRect::all(px(2.0)), ..default() },
+        BackgroundColor(BTN), BorderColor::all(Color::BLACK),
+    )).with_child(label(ui, text, 20.0));
+}
+
+fn rebuild_jei(
+    jei: Res<Jei>, ui: Res<UiFont>, mut commands: Commands,
+    root: Query<Entity, With<JeiRoot>>, added: Query<(), Added<JeiRoot>>,
+) {
+    let Ok(root) = root.single() else { return };
+    if !jei.is_changed() && added.is_empty() { return; }
+    commands.entity(root).despawn_related::<Children>().with_children(|p| match jei.view {
+        None => {
+            // TODO: pole wyszukiwania: EditableText + TextInput (osobne komponenty w 0.20)
+            let q = jei.query.to_lowercase();
+            let all: Vec<u16> = (0..ITEMS.len() as u16)
+                .filter(|&i| ITEMS[i as usize].0.to_lowercase().contains(&q)).collect();
+            let pages = all.len().div_ceil(PAGE_SIZE).max(1);
+            let page = jei.page.min(pages - 1);
+            p.spawn(Node { display: Display::Grid,
+                grid_template_columns: RepeatedGridTrack::px(9, 22.0), ..default() })
+             .with_children(|g| for k in 0..PAGE_SIZE {
+                let id = all.get(page * PAGE_SIZE + k).copied();
+                jei_slot(g, &ui, id, 1, id.map(JeiBtn::Item), 22.0);
+             });
+            p.spawn(Node { justify_content: JustifyContent::SpaceBetween, ..default() })
+             .with_children(|r| {
+                jei_button(r, &ui, "<", JeiBtn::Page(-1));
+                r.spawn(label(&ui, &format!("{}/{}", page + 1, pages), 20.0));
+                jei_button(r, &ui, ">", JeiBtn::Page(1));
+             });
+        }
+        Some((id, uses)) => {
+            p.spawn(Node { column_gap: px(4.0), ..default() }).with_children(|r| {
+                jei_button(r, &ui, "← Lista", JeiBtn::Back);
+                jei_button(r, &ui, "Receptury", JeiBtn::Mode(false));
+                jei_button(r, &ui, "Zastosowania", JeiBtn::Mode(true));
+            });
+            p.spawn(label(&ui, &ITEMS[id as usize].0, 20.0));
+            for r in RECIPES.iter().filter(|r| if uses { r.grid.contains(&(id as i16)) } else { r.out == id }) {
+                p.spawn(Node { align_items: AlignItems::Center, column_gap: px(6.0), ..default() })
+                 .with_children(|row| {
+                    row.spawn(Node { display: Display::Grid,
+                        grid_template_columns: RepeatedGridTrack::px(3, 40.0), ..default() })
+                       .with_children(|g| for &c in &r.grid {
+                           let it = (c >= 0).then_some(c as u16);
+                           jei_slot(g, &ui, it, 1, it.map(JeiBtn::Item), 40.0);
+                       });
+                    row.spawn(label(&ui, "➜", 26.0));
+                    jei_slot(row, &ui, Some(r.out), r.count, Some(JeiBtn::Item(r.out)), 40.0);
+                 });
+            }
+        }
+    });
+}
+
+fn on_jei_click(e: On<PointerClick>, q: Query<&JeiBtn>, mut jei: ResMut<Jei>) {
+    let Ok(b) = q.get(e.entity) else { return };
+    match *b {
+        // PPM = zastosowania: sprawdź przycisk myszy w evencie (PointerButton::Secondary)
+        JeiBtn::Item(id) => jei.view = Some((id, false)),
+        JeiBtn::Page(d) => jei.page = (jei.page as i32 + d).max(0) as usize,
+        JeiBtn::Back => jei.view = None,
+        JeiBtn::Mode(u) => if let Some((id, _)) = jei.view { jei.view = Some((id, u)); },
+    }
+}
+
+// ───────────── quests.rs: księga zadań (jak FTB Quests) ─────────────
+struct QuestDef {
+    chapter: usize, pos: (f32, f32), deps: &'static [usize], title: &'static str,
+    desc: &'static str, tasks: &'static [(&'static str, u32)], reward: (u16, u8),
+}
+const CHAPTERS: &[&str] = &["Początek", "Kopalnia", "Eksploracja"];
+const QUESTS: &[QuestDef] = &[
+    QuestDef { chapter: 0, pos: (0., 0.), deps: &[],     title: "Pierwsze drzewo",   desc: "Zdobądź drewno.",        tasks: &[("Zdobądź kłodę dębową", 3)], reward: (0, 4) },
+    QuestDef { chapter: 0, pos: (1., 0.), deps: &[0],    title: "Deski",             desc: "Zrób deski z kłód.",     tasks: &[("Wytwórz deski dębowe", 8)], reward: (3, 4) },
+    QuestDef { chapter: 0, pos: (2., 0.), deps: &[1],    title: "Stół rzemieślniczy", desc: "Cztery deski w kwadracie.", tasks: &[("Wytwórz stół", 1)], reward: (6, 3) },
+    QuestDef { chapter: 0, pos: (1., 1.), deps: &[1],    title: "Patyki",            desc: "Podstawa narzędzi.",     tasks: &[("Wytwórz patyki", 4)], reward: (0, 8) },
+    QuestDef { chapter: 0, pos: (2., 1.), deps: &[2, 3], title: "Kilof",             desc: "Pierwsze narzędzie.",    tasks: &[("Wytwórz kilof", 1)], reward: (7, 8) },
+    QuestDef { chapter: 1, pos: (0., 0.), deps: &[4],    title: "Kamień",            desc: "Zejdź pod ziemię.",      tasks: &[("Wykop kamień", 16)], reward: (8, 2) },
+    QuestDef { chapter: 1, pos: (1., 0.), deps: &[5],    title: "Żelazo",            desc: "Przetop rudę.",          tasks: &[("Przetop żelazo", 6)], reward: (9, 1) },
+    QuestDef { chapter: 2, pos: (0., 0.), deps: &[],     title: "Odkrywca",          desc: "Wyjdź poza spawn.",      tasks: &[("Odkryj 3 biomy", 3)], reward: (16, 16) },
+];
+
+#[derive(Resource)]
+struct QuestBook { chapter: usize, selected: usize, have: Vec<Vec<u32>>, claimed: Vec<bool> }
+impl Default for QuestBook {
+    fn default() -> Self {
+        Self { chapter: 0, selected: 0, claimed: vec![false; QUESTS.len()],
+               have: QUESTS.iter().map(|q| vec![0; q.tasks.len()]).collect() }
+    }
+}
+#[derive(PartialEq)] enum QState { Locked, Available, Done, Claimed }
+impl QuestBook {
+    fn done(&self, i: usize) -> bool { QUESTS[i].tasks.iter().zip(&self.have[i]).all(|(t, h)| *h >= t.1) }
+    fn state(&self, i: usize) -> QState {
+        if self.claimed[i] { QState::Claimed }
+        else if self.done(i) { QState::Done }
+        else if QUESTS[i].deps.iter().all(|&d| self.done(d)) { QState::Available }
+        else { QState::Locked }
+    }
+}
+
+#[derive(Component)] struct QuestRoot;
+#[derive(Component, Clone, Copy)]
+enum QuestBtn { Open, Close, Chapter(usize), Select(usize), Task(usize, usize), Claim(usize) }
+
+/// Ikonka księgi zadań w lewym górnym rogu HUD-u
+fn spawn_quest_button(commands: &mut Commands, ui: &UiFont, assets: &AssetServer) {
+    commands.spawn((
+        McButton, QuestBtn::Open,
+        Node { position_type: PositionType::Absolute, left: px(12.0), top: px(12.0),
+               width: px(52.0), height: px(52.0), border: UiRect::all(px(2.0)),
+               justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+        BackgroundColor(BTN), BorderColor::all(Color::BLACK),
+    )).with_children(|b| {
+        b.spawn((ImageNode::new(assets.load("ui/quest_book.png")), Node { width: px(32.0), height: px(32.0), ..default() }, Pickable::IGNORE));
+        let _ = ui; // tu możesz dodać licznik nieodebranych nagród (czerwona plakietka)
+    });
+}
+
+fn spawn_quests(mut commands: Commands) {
+    commands.spawn((
+        QuestRoot, DespawnOnExit(Screen::Quests),
+        Node { width: percent(100.0), height: percent(100.0), padding: UiRect::all(px(16.0)), ..default() },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+    ));
+}
+
+fn state_color(s: QState) -> Color {
+    match s {
+        QState::Locked => Color::srgb(0.3, 0.3, 0.33),
+        QState::Available => Color::srgb(0.88, 0.75, 0.25),
+        QState::Done => Color::srgb(0.37, 0.81, 0.37),
+        QState::Claimed => Color::srgb(0.18, 0.43, 0.18),
+    }
+}
+
+fn rebuild_quests(
+    book: Res<QuestBook>, ui: Res<UiFont>, mut commands: Commands,
+    root: Query<Entity, With<QuestRoot>>, added: Query<(), Added<QuestRoot>>,
+) {
+    let Ok(root) = root.single() else { return };
+    if !book.is_changed() && added.is_empty() { return; }
+    let dark = Color::srgba(0.1, 0.1, 0.12, 0.96);
+    commands.entity(root).despawn_related::<Children>().with_children(|win| {
+        // lewa kolumna: rozdziały
+        win.spawn((Node { width: px(170.0), flex_direction: FlexDirection::Column, padding: UiRect::all(px(10.0)), row_gap: px(6.0), ..default() }, BackgroundColor(dark)))
+           .with_children(|s| for (i, name) in CHAPTERS.iter().enumerate() {
+               s.spawn((McButton, QuestBtn::Chapter(i), Node { padding: UiRect::all(px(6.0)), ..default() },
+                        BackgroundColor(if i == book.chapter { Color::srgb(0.35, 0.35, 0.4) } else { BTN }),
+                        BorderColor::all(Color::BLACK))).with_child(label(&ui, name, 20.0));
+           });
+        // środek: mapa questów (węzły + proste łączniki poziome/pionowe)
+        win.spawn((Node { flex_grow: 1.0, position_type: PositionType::Relative, ..default() }, BackgroundColor(dark)))
+           .with_children(|m| {
+               let at = |q: &QuestDef| (24.0 + q.pos.0 * 88.0, 24.0 + q.pos.1 * 80.0);
+               for (i, q) in QUESTS.iter().enumerate().filter(|(_, q)| q.chapter == book.chapter) {
+                   let (x, y) = at(q);
+                   for &d in q.deps.iter().filter(|&&d| QUESTS[d].chapter == book.chapter) {
+                       let (dx, dy) = at(&QUESTS[d]);
+                       let line = |l: f32, t: f32, w: f32, h: f32| (Node { position_type: PositionType::Absolute,
+                           left: px(l), top: px(t), width: px(w), height: px(h), ..default() },
+                           BackgroundColor(Color::srgb(0.47, 0.47, 0.47)));
+                       m.spawn(line(dx.min(x) + 23.0, dy + 22.0, (x - dx).abs() + 2.0, 2.0));
+                       m.spawn(line(x + 22.0, dy.min(y) + 23.0, 2.0, (y - dy).abs()));
+                   }
+                   m.spawn((McButton, QuestBtn::Select(i),
+                       Node { position_type: PositionType::Absolute, left: px(x), top: px(y),
+                              width: px(46.0), height: px(46.0), border: UiRect::all(px(3.0)),
+                              justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                       BackgroundColor(Color::srgb(0.16, 0.16, 0.2)),
+                       BorderColor::all(state_color(book.state(i)))))
+                    .with_child((Node { width: px(24.0), height: px(24.0), ..default() },
+                                 BackgroundColor(item_color(q.reward.0)), Pickable::IGNORE));
+               }
+           });
+        // prawa kolumna: szczegóły zadania
+        let (i, q) = (book.selected, &QUESTS[book.selected]);
+        win.spawn((Node { width: px(230.0), flex_direction: FlexDirection::Column, padding: UiRect::all(px(10.0)), row_gap: px(6.0), ..default() }, BackgroundColor(dark)))
+           .with_children(|d| {
+               d.spawn(label(&ui, q.title, 24.0));
+               d.spawn(label(&ui, q.desc, 19.0));
+               for (k, (txt, need)) in q.tasks.iter().enumerate() {
+                   let have = book.have[i][k].min(*need);
+                   d.spawn((McButton, QuestBtn::Task(i, k), Node { padding: UiRect::all(px(5.0)), ..default() },
+                            BackgroundColor(BTN), BorderColor::all(Color::BLACK)))
+                    .with_child(label(&ui, &format!("{txt}  {have}/{need}"), 19.0));
+               }
+               if book.state(i) == QState::Done {
+                   d.spawn((McButton, QuestBtn::Claim(i), Node { padding: UiRect::all(px(6.0)), ..default() },
+                            BackgroundColor(BTN), BorderColor::all(Color::BLACK)))
+                    .with_child(label(&ui, "Odbierz nagrodę", 20.0));
+               }
+           });
+        // przycisk zamknięcia
+        win.spawn((McButton, QuestBtn::Close,
+            Node { position_type: PositionType::Absolute, right: px(20.0), top: px(20.0), padding: UiRect::all(px(4.0)), ..default() },
+            BackgroundColor(Color::srgb(0.65, 0.2, 0.2)), BorderColor::all(Color::BLACK)))
+           .with_child(label(&ui, "X", 22.0));
+    });
+}
+
+fn give(inv: &mut Inventory, id: u16, n: u8) {
+    for s in inv.slots.iter_mut().flatten() {
+        if s.id == id { s.count = s.count.saturating_add(n); return; }
+    }
+    if let Some(s) = inv.slots.iter_mut().find(|s| s.is_none()) { *s = Some(Stack { id, count: n }); }
+}
+
+fn on_quest_click(
+    e: On<PointerClick>, q: Query<&QuestBtn>, state: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>, mut stack: ResMut<ScreenStack>,
+    mut book: ResMut<QuestBook>, mut inv: ResMut<Inventory>,
+) {
+    let Ok(b) = q.get(e.entity) else { return };
+    match *b {
+        QuestBtn::Open => { stack.0.push(*state.get()); next.set(Screen::Quests); }
+        QuestBtn::Close => next.set(stack.0.pop().unwrap_or(Screen::Playing)),
+        QuestBtn::Chapter(c) => {
+            book.chapter = c;
+            book.selected = QUESTS.iter().position(|q| q.chapter == c).unwrap_or(0);
+        }
+        QuestBtn::Select(i) => book.selected = i,
+        QuestBtn::Task(i, k) => if book.state(i) == QState::Available {   // demo: postęp po kliknięciu
+            let need = QUESTS[i].tasks[k].1;
+            book.have[i][k] = (book.have[i][k] + need.div_ceil(4)).min(need);
+        },
+        QuestBtn::Claim(i) => if book.state(i) == QState::Done {
+            book.claimed[i] = true;
+            give(&mut inv, QUESTS[i].reward.0, QUESTS[i].reward.1);
+        },
+    }
+}
