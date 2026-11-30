@@ -814,14 +814,11 @@ fn setup(
             shadow_normal_bias: 0.25,
             ..default()
         },
-        CascadeShadowConfigBuilder {
-            num_cascades: 4,
-            minimum_distance: 0.5,
-            maximum_distance: 110.0,
-            first_cascade_far_bound: 12.0,
-            overlap_proportion: 0.25,
-            ..default()
-        }
+        shadow_cascade_builder(if settings.0.active_shader_effects() != 0 {
+            shader_state.profile.shadow_map_size()
+        } else {
+            1024
+        })
         .build(),
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.9, -0.7, 0.0)),
     ));
@@ -1655,6 +1652,25 @@ fn update_shader_uniforms(
     }
 }
 
+/// Cascade layout for the sun's shadow map. Cheap GPUs pick the "Low" shader
+/// profile (1024px shadows); fewer cascades over a shorter range keeps the
+/// shadow pass affordable there (integrated GPUs, laptops).
+fn shadow_cascade_builder(shadow_size: usize) -> CascadeShadowConfigBuilder {
+    let (num_cascades, maximum_distance) = if shadow_size <= 1024 {
+        (2, 64.0)
+    } else {
+        (4, 110.0)
+    };
+    CascadeShadowConfigBuilder {
+        num_cascades,
+        minimum_distance: 0.5,
+        maximum_distance,
+        first_cascade_far_bound: 12.0,
+        overlap_proportion: 0.25,
+        ..default()
+    }
+}
+
 fn update_day_night(
     time: Res<Time>,
     settings: Res<RuntimeSettings>,
@@ -1722,7 +1738,13 @@ fn update_day_night(
             0.0
         };
         light.illuminance = if in_menu_scene {
-            45.0
+            // Solari ignores GlobalAmbientLight (the raster menu's main fill
+            // light), so the menu backdrop needs a brighter key light there.
+            if render_engine::rt_active() {
+                220.0
+            } else {
+                45.0
+            }
         } else if sun_dir.y > 0.0 {
             (2000.0 * factor * factor + 6000.0 * factor) * horizon_fade
         } else {
@@ -1865,6 +1887,9 @@ fn sync_quality_profile(
         // skipping Bevy's cascade raster shadow pass completely.
         light.shadow_maps_enabled = sun_shadows;
         let mut ec = commands.entity(sun_entity);
+        // Keep the cascade layout in step with the shadow-map size so weak GPUs
+        // ("Low" profile) pay for two short cascades instead of four long ones.
+        ec.insert(shadow_cascade_builder(shadow_map.size).build());
         if sun_shadows
             && !fsr_active
             && settings.0.shader_effect(ShaderEffect::SunShafts)
