@@ -3,6 +3,7 @@ use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod render_engine;
 mod inventory_crafting;
+mod item_debug;
 mod lighting;
 mod modding;
 mod physics;
@@ -497,6 +498,7 @@ fn main() {
         .insert_resource(MenuMicroscene::default())
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
+        .insert_resource(item_debug::ItemDebugState::default())
         .insert_resource(ui_hud::FpsTracker::default())
         .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
@@ -625,6 +627,8 @@ fn main() {
                 sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks,
+                item_debug::handle_report_input.after(ui_hud::toggle_pause),
+                item_debug::sync_dialog_ui,
             ),
         )
         .add_systems(Last, pace_frame_rate)

@@ -2623,6 +2623,7 @@ pub fn toggle_pause(
     mut session: ResMut<GameSession>,
     mut menu: ResMut<MenuState>,
     mut inventory: ResMut<InventoryState>,
+    item_debug: Res<crate::item_debug::ItemDebugState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     if session.screen == AppScreen::MainMenu {
@@ -2644,6 +2645,10 @@ pub fn toggle_pause(
         return;
     }
     if session.screen != AppScreen::Playing {
+        return;
+    }
+    if crate::item_debug::is_open(&item_debug) {
+        // The item-debug dialog handles Escape/E itself; keep gameplay paused.
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -2695,10 +2700,16 @@ pub fn handle_hotbar(
     mut wheel: MessageReader<MouseWheel>,
     session: Res<GameSession>,
     menu: Res<MenuState>,
+    item_debug: Res<crate::item_debug::ItemDebugState>,
     mut inventory: ResMut<InventoryState>,
     mut player_query: Query<&mut Player>,
 ) {
-    if session.screen != AppScreen::Playing || menu.open || menu.options_open || inventory.open {
+    if session.screen != AppScreen::Playing
+        || menu.open
+        || menu.options_open
+        || inventory.open
+        || crate::item_debug::is_open(&item_debug)
+    {
         wheel.clear();
         return;
     }
