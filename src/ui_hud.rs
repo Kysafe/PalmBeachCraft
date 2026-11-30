@@ -4852,6 +4852,12 @@ fn parse_seed(raw: &str) -> u64 {
     if trimmed.eq_ignore_ascii_case("debug") || trimmed.eq_ignore_ascii_case("pbc-debug") {
         return crate::world::DEBUG_SHOWCASE_SEED;
     }
+    if trimmed.eq_ignore_ascii_case("sky") {
+        return crate::world::SKYBLOCK_SEED;
+    }
+    if trimmed.eq_ignore_ascii_case("flat") {
+        return crate::world::SUPERFLAT_SEED;
+    }
     if let Some(hex) = trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))

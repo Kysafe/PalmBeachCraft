@@ -25,6 +25,22 @@ const DEBUG_SHOWCASE_START_X: i32 = -31;
 const DEBUG_SHOWCASE_START_Z: i32 = 16;
 const DEBUG_SHOWCASE_SPACING: i32 = 2;
 
+/// Enter `sky` as a world seed to generate a SkyBlock-style void world: one
+/// floating island with an oak tree and a small pond — a minimal FPS test bed.
+/// The hexadecimal bytes spell `PBSKYISL`.
+pub const SKYBLOCK_SEED: u64 = 0x5042_534B_5949_534C;
+pub const SKYBLOCK_ISLAND_TOP_Y: usize = 70;
+/// Safe respawn column (block coords) on the island — used for death/void
+/// respawn so falling off the island does not loop the fall.
+pub const SKYBLOCK_SPAWN_XZ: (i32, i32) = (8, 22);
+
+/// Enter `flat` as a world seed to generate a 4-layer superflat world
+/// (grass / dirt / dirt / bedrock) — a minimal FPS test bed.
+/// The hexadecimal bytes spell `PBFLAT4L`.
+pub const SUPERFLAT_SEED: u64 = 0x5042_464C_4154_344C;
+/// Topmost solid layer of the superflat world (grass); bedrock sits at y=0.
+pub const SUPERFLAT_TOP_Y: usize = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Biome {
     Plains,
@@ -146,6 +162,9 @@ impl Block {
     pub const PINK_TULIP: Self = Self(48);
     pub const BLUE_ORCHID: Self = Self(49);
     pub const DEAD_BUSH: Self = Self(50);
+    /// Bedrock from the generated catalog (`("bedrock", Block(99))` in
+    /// generated_block_catalog.rs); used by the superflat test world.
+    pub const BEDROCK: Self = Self(99);
     /// Still/source lava, appended after the Java 26.3 generated block range (51..=1133).
     pub const LAVA: Self = Self(1134);
 
@@ -761,6 +780,12 @@ impl VoxelWorld {
         if self.seed == DEBUG_SHOWCASE_SEED {
             return DEBUG_SHOWCASE_FLOOR_Y;
         }
+        if self.seed == SKYBLOCK_SEED {
+            return SKYBLOCK_ISLAND_TOP_Y;
+        }
+        if self.seed == SUPERFLAT_SEED {
+            return SUPERFLAT_TOP_Y;
+        }
         let (_, temp, moist, ridge, weird) = self.climate_at(world_x, world_z);
         let base_fbm = fbm(world_x, world_z, self.seed);
 
@@ -893,9 +918,123 @@ impl VoxelWorld {
         chunk
     }
 
+    /// SkyBlock-style void world: one floating island (grass over dirt over a
+    /// tapering stone core) centered on the default spawn chunk, with an oak
+    /// tree and a 2x2 water pond flush with the grass. Everything else is void.
+    fn generate_skyblock_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        const CENTER_X: f32 = 8.5;
+        const CENTER_Z: f32 = 24.5;
+        const TREE_X: i32 = 11;
+        const TREE_Z: i32 = 26;
+        const POND_X0: i32 = 3;
+        const POND_Z0: i32 = 22;
+
+        let mut chunk = ChunkData::new(cx, cz);
+        let top = SKYBLOCK_ISLAND_TOP_Y;
+
+        for x in 0..W {
+            for z in 0..D {
+                let world_x = cx * W as i32 + x as i32;
+                let world_z = cz * D as i32 + z as i32;
+                let fdx = world_x as f32 + 0.5 - CENTER_X;
+                let fdz = world_z as f32 + 0.5 - CENTER_Z;
+                let dist = (fdx * fdx + fdz * fdz).sqrt();
+                let jitter =
+                    (hash(world_x as i64, 0, world_z as i64, self.seed ^ 0x5B10) % 128) as f32
+                        / 128.0;
+                let radius = 5.8 + jitter * 1.4;
+                if dist > radius {
+                    continue;
+                }
+                chunk.set(x, top, z, Block::GRASS);
+                chunk.set(x, top - 1, z, Block::DIRT);
+                chunk.set(x, top - 2, z, Block::DIRT);
+                if dist <= radius - 1.0 {
+                    chunk.set(x, top - 3, z, Block::STONE);
+                    chunk.set(x, top - 4, z, Block::STONE);
+                }
+                if dist <= radius - 2.5 {
+                    chunk.set(x, top - 5, z, Block::STONE);
+                }
+                if dist <= radius - 4.0 {
+                    chunk.set(x, top - 6, z, Block::STONE);
+                }
+            }
+        }
+
+        // 2x2 water pond: sources flush with the grass, contained by the rim.
+        for px in POND_X0..POND_X0 + 2 {
+            for pz in POND_Z0..POND_Z0 + 2 {
+                if px.div_euclid(W as i32) == cx && pz.div_euclid(D as i32) == cz {
+                    chunk.set(
+                        px.rem_euclid(W as i32) as usize,
+                        top,
+                        pz.rem_euclid(D as i32) as usize,
+                        Block::WATER,
+                    );
+                }
+            }
+        }
+
+        // Oak canopy first, then the trunk overwrites the center column.
+        for (ly, rad) in [(top + 3, 2i32), (top + 4, 2), (top + 5, 1), (top + 6, 1)] {
+            for dx in -rad..=rad {
+                for dz in -rad..=rad {
+                    if dx.abs() + dz.abs() > rad + 1 {
+                        continue;
+                    }
+                    let lx = TREE_X + dx;
+                    let lz = TREE_Z + dz;
+                    if lx.div_euclid(W as i32) == cx && lz.div_euclid(D as i32) == cz {
+                        chunk.set(
+                            lx.rem_euclid(W as i32) as usize,
+                            ly,
+                            lz.rem_euclid(D as i32) as usize,
+                            Block::LEAVES,
+                        );
+                    }
+                }
+            }
+        }
+        for ty in (top + 1)..=(top + 4) {
+            if TREE_X.div_euclid(W as i32) == cx && TREE_Z.div_euclid(D as i32) == cz {
+                chunk.set(
+                    TREE_X.rem_euclid(W as i32) as usize,
+                    ty,
+                    TREE_Z.rem_euclid(D as i32) as usize,
+                    Block::LOG,
+                );
+            }
+        }
+
+        crate::lighting::compute_chunk_light(&mut chunk);
+        chunk
+    }
+
+    /// 4-layer superflat world: grass / dirt / dirt / bedrock.
+    fn generate_superflat_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        let mut chunk = ChunkData::new(cx, cz);
+        for x in 0..W {
+            for z in 0..D {
+                chunk.set(x, 0, z, Block::BEDROCK);
+                chunk.set(x, 1, z, Block::DIRT);
+                chunk.set(x, 2, z, Block::DIRT);
+                chunk.set(x, SUPERFLAT_TOP_Y, z, Block::GRASS);
+            }
+        }
+        crate::lighting::compute_chunk_light(&mut chunk);
+        chunk
+    }
+
     pub fn generate_chunk(&self, cx: i32, cz: i32) -> ChunkData {
         if self.seed == DEBUG_SHOWCASE_SEED {
             return self.generate_debug_showcase_chunk(cx, cz);
+        }
+        if self.seed == SKYBLOCK_SEED {
+            return self.generate_skyblock_chunk(cx, cz);
+        }
+        if self.seed == SUPERFLAT_SEED {
+            return self.generate_superflat_chunk(cx, cz);
         }
 
         let mut chunk = ChunkData::new(cx, cz);
