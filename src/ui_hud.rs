@@ -3605,9 +3605,6 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::OptionsRestartNotice => {
-                if !menu.options_open {
-                    continue;
-                }
                 let api_changed = opt_view.graphics_api != settings.0.graphics_api;
                 let rt_wanted = opt_view.any_rt_requested();
                 let hw_rt_ok = crate::render_engine::rt_hardware_supported();
@@ -3633,14 +3630,14 @@ pub fn refresh_hud(
                 } else if rt_wanted {
                     tr(
                         opt_lang,
-                        "RT/PT Ready: PalmBeachFSR active (recommended for RT). Click Apply Changes to switch live!",
-                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT). Kliknij Zastosuj Zmiany, aby przelaczyc na zywo!",
+                        "RT/PT Ready: PalmBeachFSR active (recommended for RT).",
+                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT).",
                     )
                 } else {
                     tr(
                         opt_lang,
-                        "Tip: LMB cycles forward, RMB cycles backward. Click Apply Changes to save.",
-                        "Wskazowka: LPM przelacza w przod, PPM w tyl. Kliknij Zastosuj zmiany aby zapisac.",
+                        "Tip: LMB cycles forward, RMB cycles backward.",
+                        "Wskazowka: LPM przelacza w przod, PPM w tyl.",
                     )
                 };
                 set_text_if_changed(&mut text, next);
@@ -4296,9 +4293,17 @@ pub fn options_actions(
                 return;
             }
             OptionAction::Cycle(id) => {
-                let draft = menu
-                    .draft_settings
-                    .get_or_insert_with(|| settings.0.clone());
+                // The legacy Options modal edits a draft that "Apply Changes"
+                // commits; the Minecraft-style panels edit the live settings,
+                // so every click takes effect immediately (and is persisted).
+                let live = !menu.options_open;
+                let before = if live { Some(settings.0.clone()) } else { None };
+                let draft: &mut GameSettings = if live {
+                    &mut settings.0
+                } else {
+                    menu.draft_settings
+                        .get_or_insert_with(|| settings.0.clone())
+                };
                 match id {
                     OptionId::GraphicsApi => {
                         draft.step_graphics_api(forward);
@@ -4495,6 +4500,34 @@ pub fn options_actions(
                     }
                     OptionId::NextTrack => {
                         audio.request_next_track(Some(draft.music_album.clone()));
+                    }
+                }
+                if let Some(before) = before {
+                    // Minecraft-style panels: apply the change live, the same
+                    // work the legacy modal's "Apply Changes" performs.
+                    let pack_changed = settings.0.selected_pack != before.selected_pack
+                        || settings.0.pbr_format != before.pbr_format;
+                    if settings.0.graphics_api != before.graphics_api {
+                        menu.restart_notice = true;
+                    }
+                    crate::render_engine::sync_atomics_from_settings(&settings.0);
+                    save_settings(&settings.0);
+                    shader_state.enabled = settings.0.shaders_enabled;
+                    shader_state.profile =
+                        crate::shader_pack::ShaderProfile::from_str(&settings.0.shader_profile);
+                    audio.muted = settings.0.muted;
+                    audio.clear_album_override();
+                    if pack_changed {
+                        crate::reload_resource_pack_assets(
+                            &settings.0,
+                            &mut assets.pack,
+                            &mut assets.item_icons,
+                            &mut assets.hud_sprites,
+                            &mut assets.render_assets,
+                            &mut assets.images,
+                            &mut assets.materials,
+                            &mut assets.std_materials,
+                        );
                     }
                 }
                 audio.play(Cue::UiClick);
