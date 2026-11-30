@@ -86,6 +86,8 @@ pub enum McNav {
     Back,
     /// Open the game's legacy settings modal (audio, resource packs, …).
     OpenLegacy,
+    /// Cycle Bevy's `UiScale`.
+    CycleGuiScale,
     /// Design-spec placeholder button (as in the reference layouts).
     Nop,
 }
@@ -559,7 +561,7 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_btn(r, "Oszczędzaj FPS przy AFK: ON", McNav::Nop);
-                mc_btn(r, "Skala GUI: 2", McNav::Nop);
+                mc_btn(r, "Skala GUI: 1.0x", McNav::CycleGuiScale);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -810,12 +812,14 @@ pub fn mc_nav_actions(
     mut state: ResMut<McUiState>,
     mut menu: ResMut<MenuState>,
     settings: Res<RuntimeSettings>,
-    btns: Query<(&Interaction, &McNav)>,
+    mut ui_scale: ResMut<UiScale>,
+    mut texts: Query<&mut Text>,
+    btns: Query<(&Interaction, &McNav, &Children)>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
-    for (interaction, nav) in &btns {
+    for (interaction, nav, children) in &btns {
         if *interaction != Interaction::Pressed {
             continue;
         }
@@ -831,6 +835,23 @@ pub fn mc_nav_actions(
             McNav::OpenLegacy => {
                 menu.draft_settings = Some(settings.0.clone());
                 menu.options_open = true;
+            }
+            McNav::CycleGuiScale => {
+                let next = if (ui_scale.0 - 1.0).abs() < 0.05 {
+                    1.25
+                } else if (ui_scale.0 - 1.25).abs() < 0.05 {
+                    1.5
+                } else if (ui_scale.0 - 1.5).abs() < 0.05 {
+                    0.85
+                } else {
+                    1.0
+                };
+                ui_scale.0 = next;
+                for child in children.iter() {
+                    if let Ok(mut t) = texts.get_mut(child) {
+                        t.0 = format!("Skala GUI: {next:.2}x");
+                    }
+                }
             }
             McNav::Nop => {}
         }
