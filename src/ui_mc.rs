@@ -12,6 +12,7 @@
 use bevy::asset::LoadState;
 use bevy::prelude::*;
 use bevy::text::FontSource;
+use bevy::ui_widgets::Button;
 
 use crate::ui_hud::{DynamicText, MainMenuBtn, OptionAction, OptionId, PauseBtn};
 use crate::{AppScreen, GameSession, MenuState, RuntimeSettings};
@@ -181,7 +182,7 @@ pub fn play_logo_splash(
     // Builds must show the video, not a black flash: hold until the first
     // frame is decoded (with a short timeout so a bad asset cannot soft-lock).
     splash.waited += time.delta_secs();
-    if assets.load_state(&splash.frames[0]) != LoadState::Loaded && splash.waited < 20.0 {
+    if !matches!(assets.load_state(&splash.frames[0]), LoadState::Loaded) && splash.waited < 20.0 {
         return;
     }
 
@@ -210,8 +211,8 @@ pub fn play_logo_splash(
     }
     if let Ok(mut node) = images.single_mut() {
         let handle = splash.frames[idx].clone();
-        if node.texture != handle {
-            node.texture = handle;
+        if node.image != handle {
+            node.image = handle;
         }
     }
 }
@@ -230,6 +231,7 @@ fn mc_label(text: &str, size: f32) -> impl Bundle {
     )
 }
 
+#[allow(deprecated)]
 fn mc_action_btn(parent: &mut ChildSpawnerCommands, text: &str, w: f32, action: impl Component) {
     parent
         .spawn((
@@ -261,6 +263,7 @@ fn mc_wide(parent: &mut ChildSpawnerCommands, text: &str, action: impl Component
 
 /// Dark slider look (design file); clicking cycles the bound setting when an
 /// action component is present.
+#[allow(deprecated)]
 fn mc_slider_like(parent: &mut ChildSpawnerCommands, text: &str, v: f32, action: impl Component) {
     parent
         .spawn((
@@ -295,6 +298,7 @@ fn mc_slider_like(parent: &mut ChildSpawnerCommands, text: &str, v: f32, action:
 }
 
 /// Setting button whose label self-updates via `DynamicText::OptionValue`.
+#[allow(deprecated)]
 fn mc_setting_btn(
     parent: &mut ChildSpawnerCommands,
     id: OptionId,
