@@ -525,6 +525,7 @@ fn main() {
         })
         .insert_resource(audio::MusicPlayerState::default())
         .insert_resource(audio::AmbientSoundState::default())
+        .init_resource::<ui_mc::McUiState>()
         .add_plugins(render_engine::ffx_vk::FfxVulkanInitPlugin)
         .add_plugins(
             DefaultPlugins
