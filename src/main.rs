@@ -221,6 +221,9 @@ pub struct ChunkEntityMap {
     pub water: HashMap<(i32, i32), Entity>,
     pub rebuild_queue: VecDeque<(i32, i32)>,
     pub rebuild_set: HashSet<(i32, i32)>,
+    /// Background rebuilds parked outside the view zone; they rejoin the queue
+    /// when their chunk enters the on-screen + border area (see `stream_chunks`).
+    pub deferred_rebuilds: HashSet<(i32, i32)>,
     pub edit_revisions: HashMap<(i32, i32), u64>,
     pub last_shadow_chunk: Option<(i32, i32)>,
     pub last_evict_chunk: Option<(i32, i32)>,
@@ -245,6 +248,7 @@ impl ChunkEntityMap {
         self.water.clear();
         self.rebuild_queue.clear();
         self.rebuild_set.clear();
+        self.deferred_rebuilds.clear();
         self.edit_revisions.clear();
         self.last_shadow_chunk = None;
         self.last_evict_chunk = None;
@@ -2023,6 +2027,24 @@ fn simulate_fluids(
     }
 }
 
+/// Chunk is inside the on-screen processing zone: the camera frustum expanded
+/// by `margin` blocks on the X/Z axes, so the loading/rebuild frontier sits
+/// slightly off-screen ("only visible chunks + a border"). Without a camera
+/// everything counts as in-zone (old behavior).
+fn chunk_in_view_zone(frustum: Option<&Frustum>, cx: i32, cz: i32, margin: f32) -> bool {
+    let Some(frustum) = frustum else {
+        return true;
+    };
+    let world_aabb = Aabb {
+        center: Vec3A::new(cx as f32 * 16.0 + 8.0, 64.0, cz as f32 * 16.0 + 8.0),
+        half_extents: Vec3A::new(8.0 + margin, 64.0, 8.0 + margin),
+    };
+    frustum.intersects_obb_identity(&world_aabb)
+}
+
+/// View-zone border width in blocks (2 chunks around the screen edge).
+const VIEW_ZONE_MARGIN: f32 = 32.0;
+
 #[allow(clippy::too_many_arguments)]
 fn stream_chunks(
     mut commands: Commands,
@@ -2034,6 +2056,7 @@ fn stream_chunks(
     session: Res<GameSession>,
     mut meshes: ResMut<Assets<Mesh>>,
     player: Query<&Transform, With<Player>>,
+    cam_query: Query<&Frustum, With<Camera3d>>,
     chunk_entities: Query<(Entity, &ChunkMesh), Without<ChunkWaterMesh>>,
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
 ) {
@@ -2080,6 +2103,7 @@ fn stream_chunks(
     };
     let player_cx = (player_transform.translation.x / 16.0).floor() as i32;
     let player_cz = (player_transform.translation.z / 16.0).floor() as i32;
+    let frustum = cam_query.single().ok();
     let radius = i32::from(settings.0.render_distance.clamp(2, 32));
     let radius_sq = radius * radius;
     let retain_radius = radius + 2;
@@ -2093,6 +2117,7 @@ fn stream_chunks(
         entity_map.water.clear();
         entity_map.rebuild_queue.clear();
         entity_map.rebuild_set.clear();
+        entity_map.deferred_rebuilds.clear();
         entity_map.last_shadow_chunk = None;
         entity_map.last_evict_chunk = None;
         entity_map.all_loaded_at = None;
@@ -2395,6 +2420,50 @@ fn stream_chunks(
         }
     }
 
+    // Rebuilds are view-gated: only chunks on screen + a border ring get
+    // re-meshed now; the rest wait in `deferred_rebuilds` until the player
+    // looks their way (no CPU on unseen terrain, no backlog storms).
+    // Border-ring entries run before on-screen ones so geometry settles
+    // "just off-screen" instead of visibly recalculating in the middle of
+    // the view. Player edits are meshed synchronously and bypass this queue.
+    let in_zone = |key: (i32, i32)| {
+        chunk_in_view_zone(frustum, key.0, key.1, VIEW_ZONE_MARGIN)
+    };
+    let in_interior = |key: (i32, i32)| chunk_in_view_zone(frustum, key.0, key.1, 0.75);
+    if !entity_map.deferred_rebuilds.is_empty() {
+        let deferred = std::mem::take(&mut entity_map.deferred_rebuilds);
+        for key in deferred {
+            if !world.0.loaded.contains_key(&key) {
+                continue;
+            }
+            if in_zone(key) {
+                entity_map.queue_rebuild(key);
+            } else {
+                entity_map.deferred_rebuilds.insert(key);
+            }
+        }
+    }
+    if !entity_map.rebuild_queue.is_empty() {
+        let queued: Vec<(i32, i32)> = entity_map.rebuild_queue.drain(..).collect();
+        let mut in_view = Vec::with_capacity(queued.len());
+        for key in queued {
+            if !world.0.loaded.contains_key(&key) {
+                entity_map.rebuild_set.remove(&key);
+                continue;
+            }
+            if in_zone(key) {
+                in_view.push(key);
+            } else {
+                entity_map.rebuild_set.remove(&key);
+                entity_map.deferred_rebuilds.insert(key);
+            }
+        }
+        in_view.sort_by_key(|&key| in_interior(key) as u8);
+        for key in in_view {
+            entity_map.rebuild_queue.push_back(key);
+        }
+    }
+
     // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
     // "Always Defer Chunk Updates": while chunks are still streaming in, hold the
     // rebuild queue back entirely — new spawns would otherwise storm the workers
@@ -2570,6 +2639,14 @@ fn stream_chunks(
                 } else {
                     let dot = (dx as f32 * fx + dz as f32 * fz) / d2.sqrt();
                     d2 * (1.25 - 0.50 * dot)
+                };
+                // Fill holes on screen + border first, so the loading frontier
+                // sits just off-screen; out-of-zone chunks generate afterwards
+                // (keeps terrain ready ahead without pop-in in view).
+                let score = if in_zone((cx, cz)) {
+                    score
+                } else {
+                    score + 4096.0
                 };
                 if score < best[3].2 {
                     best[3] = (cx, cz, score);
