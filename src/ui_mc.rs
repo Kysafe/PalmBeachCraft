@@ -203,7 +203,7 @@ pub fn play_logo_splash(
         return;
     }
 
-    splash.time += time.delta_secs();
+    splash.time += time.delta_secs().min(0.05);
     let idx = (splash.time * LOGO_FPS) as usize;
     if idx >= splash.frames.len() {
         session.screen = AppScreen::Loading;
@@ -424,13 +424,6 @@ pub fn spawn_title_buttons(stack: &mut ChildSpawnerCommands) {
             })
             .with_children(|r| {
                 mc_wide(r, "Wielu graczy", MainMenuBtn::OpenMultiplayer);
-            });
-            col.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_wide(r, "Realms", McNav::Nop);
             });
             col.spawn(Node {
                 column_gap: Val::Px(8.0),

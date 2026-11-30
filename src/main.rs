@@ -195,7 +195,7 @@ impl Default for InventoryState {
         Self {
             open: false,
             inventory: inventory_crafting::Inventory::default(),
-            crafting_grid: vec![None; 9],
+            crafting_grid: vec![None; 4],
             held: None,
             recipes: inventory_crafting::basic_recipes(),
         }
@@ -1682,7 +1682,7 @@ fn update_day_night(
     clear_color.0 = horizon;
     let ambient_mul = settings.0.ambient_light.clamp(0.0, 2.0);
     ambient.brightness = if in_menu_scene {
-        18.0 * ambient_mul
+        220.0 * ambient_mul
     } else {
         (14.0 + 186.0 * factor) * ambient_mul
     };
