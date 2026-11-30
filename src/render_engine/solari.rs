@@ -259,6 +259,10 @@ pub fn sync_chunks(
                             let block = data.get(x, y, z);
                             if block == crate::world::Block::TORCH {
                                 commands.spawn((
+                                    // Mesh3d is required: it is what syncs the entity into
+                                    // the render world (and allocates the mesh) so Solari can
+                                    // register the emissive box as a light source.
+                                    Mesh3d(torch_emit_mesh.clone()),
                                     RaytracingMesh3d(torch_emit_mesh.clone()),
                                     MeshMaterial3d(torch_emit_mat.clone()),
                                     Transform::from_xyz(
@@ -275,6 +279,9 @@ pub fn sync_chunks(
                                 && ((x + z) & 1) == 0
                             {
                                 commands.spawn((
+                                    // See the torch branch: Mesh3d syncs the emitter so
+                                    // Solari can register it as an emissive light.
+                                    Mesh3d(lava_emit_mesh.clone()),
                                     RaytracingMesh3d(lava_emit_mesh.clone()),
                                     MeshMaterial3d(lava_emit_mat.clone()),
                                     Transform::from_xyz(
