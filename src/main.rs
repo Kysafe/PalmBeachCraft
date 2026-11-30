@@ -465,9 +465,13 @@ fn main() {
     );
     let initial_muted = settings.muted;
 
-    let streamer_threads = thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(2).clamp(2, 8))
-        .unwrap_or(4);
+    let streamer_threads = if settings.chunk_threads > 0 {
+        usize::from(settings.chunk_threads.min(8))
+    } else {
+        thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(2).clamp(2, 8))
+            .unwrap_or(4)
+    };
 
     let initial_shadow_size = if settings.active_shader_effects() != 0 {
         shader_state.profile.shadow_map_size()
@@ -2392,8 +2396,17 @@ fn stream_chunks(
     }
 
     // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
+    // "Always Defer Chunk Updates": while chunks are still streaming in, hold the
+    // rebuild queue back entirely — new spawns would otherwise storm the workers
+    // with up-to-9-neighbor rebuilds each. The queue drains once loading settles.
+    let defer_active = settings.0.defer_chunk_updates
+        && (!streamer.pending.is_empty() || !streamer.ready.is_empty());
     let mut dispatched = 0usize;
-    let max_attempts = entity_map.rebuild_queue.len().min(6);
+    let max_attempts = if defer_active {
+        0
+    } else {
+        entity_map.rebuild_queue.len().min(6)
+    };
     for _ in 0..max_attempts {
         if dispatched >= 3
             || streamer.rebuilding.len() >= 10

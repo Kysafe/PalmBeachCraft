@@ -22,8 +22,8 @@ use crate::{AppScreen, GameSession, MenuState};
 const BTN: Color = Color::srgb(0.435, 0.435, 0.435); // #6f6f6f
 const BTN_HOVER: Color = Color::srgb(0.50, 0.51, 0.56); // #7f8190
 const SLIDER_BG: Color = Color::srgb(0.12, 0.12, 0.12);
-const HALF: f32 = 200.0;
-const FULL: f32 = 408.0;
+const HALF: f32 = 252.0;
+const FULL: f32 = 512.0;
 
 const LOGO_FRAMES: usize = 264;
 const LOGO_FPS: f32 = 24.0;
@@ -250,6 +250,13 @@ fn mc_label(text: &str, size: f32) -> impl Bundle {
             ..default()
         },
         TextColor(Color::WHITE),
+        // Keep the text at its natural width: without this the flex container
+        // shrinks the label node below the button width and the text wraps
+        // left-aligned, which looks like the label "jumping" to the left.
+        Node {
+            flex_shrink: 0.0,
+            ..default()
+        },
         Pickable::IGNORE,
     )
 }
@@ -365,10 +372,16 @@ fn mc_setting_btn(
             DynamicText::OptionValue(id),
             Text::new("..."),
             TextFont {
-                font_size: FontSize::Px(19.0),
+                font_size: FontSize::Px(16.0),
                 ..default()
             },
             TextColor(Color::WHITE),
+            // Natural width + centered overflow keeps long labels visually
+            // centered instead of shrinking left (see `mc_label`).
+            Node {
+                flex_shrink: 0.0,
+                ..default()
+            },
             Pickable::IGNORE,
         ));
     });
@@ -651,6 +664,15 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 mc_btn(r, "Smugi słońca…", McNav::OpenShafts);
                 mc_btn(r, "Woda…", McNav::OpenWater);
             });
+            header(root, "Wydajność");
+            root.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
+                mc_setting_btn(r, OptionId::ChunkThreads, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::DeferChunkUpdates, HALF, false, 0.0);
+            });
             header(root, "Preferencje");
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -658,7 +680,13 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_btn(r, "Wskaźnik autozapisu: ON", McNav::Nop);
-                mc_btn(r, "Winieta: ON", McNav::Nop);
+                mc_setting_btn(
+                    r,
+                    OptionId::ShaderEffect(ShaderEffect::Vignette),
+                    HALF,
+                    false,
+                    0.0,
+                );
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),

@@ -484,6 +484,11 @@ pub struct GameSettings {
     pub rt_reflections: bool,
     /// UI language ("en" or "pl").
     pub language: String,
+    /// Chunk meshing worker threads ("0" = auto: cores-2, clamped 2..=8). Applied at startup.
+    pub chunk_threads: u8,
+    /// Pause mesh-rebuild dispatch while chunks are still streaming in (Sodium-style
+    /// "Always Defer Chunk Updates"): fewer rebuild storms while moving.
+    pub defer_chunk_updates: bool,
 }
 
 impl Default for GameSettings {
@@ -535,6 +540,8 @@ impl Default for GameSettings {
             render_engine: "Raster".into(),
             rt_reflections: false,
             language: "en".into(),
+            chunk_threads: 0,
+            defer_chunk_updates: true,
         }
     }
 }
@@ -868,6 +875,24 @@ impl GameSettings {
             (idx + len - 1) % len
         };
         self.music_album = options[next].clone();
+    }
+
+    /// Chunk-thread presets: 0 = auto (cores-2, clamped 2..=8). Applied at startup.
+    pub const CHUNK_THREAD_PRESETS: &[u8] = &[0, 2, 4, 6, 8];
+
+    pub fn step_chunk_threads(&mut self, forward: bool) {
+        let presets = Self::CHUNK_THREAD_PRESETS;
+        let idx = presets
+            .iter()
+            .position(|&n| n == self.chunk_threads)
+            .unwrap_or(0);
+        let len = presets.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        self.chunk_threads = presets[next];
     }
 }
 
