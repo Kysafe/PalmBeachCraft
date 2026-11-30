@@ -5206,7 +5206,9 @@ pub fn sync_menu_visibility(
         } else if creative_p.is_some() {
             playing && inventory.open && !menu.open && !menu.options_open && settings.0.creative
         } else if pause_m.is_some() {
-            playing && menu.open && !menu.options_open
+            // MC-style settings panels replace the pause screen while open
+            // (otherwise the pause buttons show through the panel's gaps).
+            playing && menu.open && !menu.options_open && mc_ui.panel.is_none()
         } else {
             opts_m.is_some()
                 && menu.options_open
