@@ -545,7 +545,8 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|r| {
-                mc_slider_like(r, "Tryb pełnoekranowy wyłączny: Bieżący", 0.0, McNav::Nop);
+                mc_setting_btn(r, OptionId::DisplayMode, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::Resolution, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -553,23 +554,7 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_setting_btn(r, OptionId::FrameLimit, HALF, true, 0.6);
-                mc_btn(r, "VSync: ON", McNav::Nop);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_btn(r, "Oszczędzaj FPS przy AFK: ON", McNav::Nop);
                 mc_btn(r, "Skala GUI: 1.0x", McNav::CycleGuiScale);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::DisplayMode, HALF, false, 0.0);
-                mc_btn(r, "Wyłączny pełny ekran: OFF", McNav::Nop);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -585,14 +570,15 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|r| {
-                mc_setting_btn(r, OptionId::ShaderProfile, HALF, true, 1.0);
+                mc_setting_btn(r, OptionId::RenderMode, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::FsrQuality, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
             })
             .with_children(|r| {
-                mc_slider_like(r, "Mieszanie biomów: 5x5", 0.5, McNav::Nop);
+                mc_setting_btn(r, OptionId::ShaderProfile, HALF, true, 1.0);
                 mc_setting_btn(r, OptionId::RenderDistance, HALF, true, 1.0);
             });
             root.spawn(Node {
@@ -600,8 +586,16 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|r| {
-                mc_btn(r, "Budowanie chunków: Półblok.", McNav::Nop);
-                mc_slider_like(r, "Zasięg symulacji: 12", 0.4, McNav::Nop);
+                mc_setting_btn(r, OptionId::Shadows, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::RtReflections, HALF, false, 0.0);
+            });
+            root.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
+                mc_setting_btn(r, OptionId::MotionBlur, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::PbrFormat, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
