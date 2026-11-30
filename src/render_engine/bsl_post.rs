@@ -20,8 +20,8 @@ pub struct BslPostSettings {
     pub saturation: f32,
     pub vibrance: f32,
     pub gamma: f32,
-    pub _pad0: f32,
-    pub _pad1: f32,
+    pub underwater: f32,
+    pub lens_flare: f32,
     pub _pad2: f32,
 }
 impl Default for BslPostSettings {
@@ -32,8 +32,8 @@ impl Default for BslPostSettings {
             saturation: 1.0,
             vibrance: 1.0,
             gamma: 1.0,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            underwater: 0.0,
+            lens_flare: 0.0,
             _pad2: 0.0,
         }
     }
@@ -48,6 +48,7 @@ impl Plugin for BslPostPlugin {
             .add_systems(Render, prepare.in_set(RenderSystems::Prepare))
             .add_systems(Core3d, draw
                 .after(Core3dSystems::EarlyPostProcess)
+                .after(super::cloud_post::CloudComposite)
                 .after(bevy::post_process::bloom::bloom)
                 .before(bevy::core_pipeline::tonemapping::tonemapping)
                 .before(bevy::anti_alias::smaa::smaa)

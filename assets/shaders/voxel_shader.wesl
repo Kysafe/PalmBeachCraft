@@ -5,10 +5,10 @@ import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 import bevy_pbr::render::forward_io::{VertexOutput, FragmentOutput};
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
 import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT;
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
 
 struct VoxelShaderUniform {
-    time: f32,
+    caustics_threshold: f32,
     enabled: u32,
     is_water: u32,
     sun_factor: f32,
@@ -18,12 +18,12 @@ struct VoxelShaderUniform {
     shadow_boost: f32,
     ao_strength: f32,
     hemisphere_intensity: f32,
-    wind_strength: f32,
+    caustics_speed: f32,
     profile_level: u32,
     ambient_light: f32,
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    freeze_geometry: f32,
+    effects: u32,
+    caustics_brightness: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -38,6 +38,18 @@ var orm_atlas: texture_2d<f32>;
 var orm_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105)
 var animation_metadata_atlas: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106)
+var specular_atlas: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107)
+var specular_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108)
+var water_normal: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109)
+var water_normal_sampler: sampler;
+
+fn effect_enabled(index: u32) -> bool {
+    return (shader_cfg.effects & (1u << index)) != 0u;
+}
 
 fn adjust_saturation(color: vec3<f32>, sat: f32) -> vec3<f32> {
     let luma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
@@ -84,6 +96,140 @@ fn hemisphere_gi(normal: vec3<f32>, sun_factor: f32, intensity: f32) -> vec3<f32
     let ground_col = mix(ground_night, ground_day, sun_factor);
     let sky_weight = clamp(normal.y * 0.42 + 0.58, 0.0, 1.0);
     return mix(ground_col, sky_col, sky_weight) * intensity;
+}
+
+// Analytic sky environment reflection filtered by surface roughness.
+fn sky_environment(reflect_dir: vec3<f32>, roughness: f32, sun_factor: f32) -> vec3<f32> {
+    let golden = clamp(1.0 - abs(sun_factor - 0.55) * 3.5, 0.0, 1.0);
+    let horizon = mix(
+        mix(vec3<f32>(0.015, 0.025, 0.065), vec3<f32>(0.42, 0.62, 0.88), sun_factor),
+        vec3<f32>(0.82, 0.36, 0.14),
+        golden * 0.5,
+    );
+    let zenith = mix(vec3<f32>(0.005, 0.01, 0.03), vec3<f32>(0.08, 0.24, 0.68), sun_factor);
+    let ground = mix(vec3<f32>(0.008, 0.01, 0.02), vec3<f32>(0.08, 0.075, 0.06), sun_factor);
+    let blur = roughness * roughness;
+    let y = mix(reflect_dir.y, 0.18, blur * 0.75);
+    let dome = mix(horizon, zenith, pow(clamp(y, 0.0, 1.0), 0.55));
+    return mix(dome, ground, smoothstep(0.02, -0.32, y));
+}
+
+fn water_normal_map(wp: vec3<f32>, face_normal: vec3<f32>, t: f32) -> vec3<f32> {
+    let normal = normalize(face_normal);
+    let flat_uv = wp.xz;
+    let side_uv = vec2<f32>(wp.x + wp.z, -wp.y * 1.4);
+    let uv = mix(side_uv, flat_uv, abs(normal.y));
+    let n1 = textureSample(water_normal, water_normal_sampler, uv * 0.21 + vec2<f32>(t * 0.032, t * 0.019)).xyz * 2.0 - vec3<f32>(1.0);
+    let n2 = textureSample(water_normal, water_normal_sampler, uv.yx * 0.37 + vec2<f32>(-t * 0.024, t * 0.029)).xyz * 2.0 - vec3<f32>(1.0);
+    var tangent = normalize(n1 + vec3<f32>(n2.xy * 0.8, n2.z));
+    tangent = vec3<f32>(tangent.xy * (0.35 + shader_cfg.water_wave_strength * 2.2), tangent.z);
+    return normalize(voxel_tbn(normal) * normalize(tangent));
+}
+
+fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    @if(DEPTH_PREPASS) {
+        let depth_size = vec2<f32>(textureDimensions(pbr_bindings::depth_prepass_texture));
+        let tx_dims = max(vec2<f32>(textureDimensions(pbr_bindings::view_transmission_texture)), vec2<f32>(1.0));
+        let vp_scale = view.viewport.zw / tx_dims;
+        var hit = false;
+        var prev_t = 0.25;
+        var hit_t = 0.25;
+        var hit_uv = vec2<f32>(0.5);
+        for (var i = 0; i < 20; i = i + 1) {
+            let ray_t = 0.25 + f32(i + 1) * (0.55 + f32(i) * 0.14);
+            let sample_pos = origin + reflect_dir * ray_t;
+            let clip = view.clip_from_world * vec4<f32>(sample_pos, 1.0);
+            if clip.w <= 0.05 { break; }
+            let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+            if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) { break; }
+            let ray_depth = clip.z / clip.w;
+            if ray_depth <= 0.0 || ray_depth >= 1.0 { break; }
+            let pixel = clamp(vec2<i32>(uv * depth_size), vec2<i32>(0), vec2<i32>(depth_size) - vec2<i32>(1));
+            let raw_depth = textureLoad(pbr_bindings::depth_prepass_texture, pixel, 0);
+            if raw_depth > 0.00001 && raw_depth >= ray_depth {
+                let scene_ndc = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), raw_depth, 1.0);
+                let scene_world = view.world_from_clip * scene_ndc;
+                let thickness = distance(scene_world.xyz / scene_world.w, sample_pos);
+                if thickness < 1.4 + ray_t * 0.09 {
+                    hit = true;
+                    hit_t = ray_t;
+                    hit_uv = uv;
+                    break;
+                }
+            }
+            prev_t = ray_t;
+        }
+        if !hit { return fallback; }
+        var low = prev_t;
+        var high = hit_t;
+        for (var j = 0; j < 4; j = j + 1) {
+            let mid = (low + high) * 0.5;
+            let clip = view.clip_from_world * vec4<f32>(origin + reflect_dir * mid, 1.0);
+            let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+            let pixel = clamp(vec2<i32>(uv * depth_size), vec2<i32>(0), vec2<i32>(depth_size) - vec2<i32>(1));
+            let raw_depth = textureLoad(pbr_bindings::depth_prepass_texture, pixel, 0);
+            if raw_depth >= clip.z / clip.w {
+                high = mid;
+                hit_uv = uv;
+            } else {
+                low = mid;
+            }
+        }
+        let edge = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
+        let fade = smoothstep(0.0, 0.09, edge) * (1.0 - smoothstep(26.0, 62.0, high));
+        let color = textureSampleLevel(
+            pbr_bindings::view_transmission_texture,
+            pbr_bindings::view_transmission_sampler,
+            hit_uv * vp_scale,
+            0.0,
+        ).rgb;
+        return mix(fallback, color, fade * 0.88);
+    }
+    return fallback;
+}
+
+fn caustic_hash(cell: vec2<f32>) -> vec2<f32> {
+    return fract(sin(vec2<f32>(
+        dot(cell, vec2<f32>(127.1, 311.7)),
+        dot(cell, vec2<f32>(269.5, 183.3)),
+    )) * 43758.5453);
+}
+
+fn caustic_cells(uv: vec2<f32>, t: f32) -> f32 {
+    let base = floor(uv);
+    let local = fract(uv);
+    var nearest = 8.0;
+    var second = 8.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let offset = vec2<f32>(f32(x), f32(y));
+            let seed = caustic_hash(base + offset);
+            let point = offset + vec2<f32>(0.5) + 0.38 * sin(seed * 6.283185 + vec2<f32>(t, t * 1.17));
+            let d = length(point - local);
+            if d < nearest {
+                second = nearest;
+                nearest = d;
+            } else if d < second {
+                second = d;
+            }
+        }
+    }
+    return clamp(1.0 - (second - nearest) * 2.15, 0.0, 1.0);
+}
+
+fn caustics(wp: vec3<f32>, normal: vec3<f32>, t: f32) -> vec3<f32> {
+    let uv = wp.xz * 1.15 + normal.xz * 0.28 + vec2<f32>(wp.y * 0.22, -wp.y * 0.17);
+    let speed = t * 0.42 * shader_cfg.caustics_speed;
+    let rot = mat2x2<f32>(0.8, -0.6, 0.6, 0.8);
+    let threshold = clamp(shader_cfg.caustics_threshold, 0.1, 0.85);
+    var color = vec3<f32>(0.0);
+    for (var c = 0; c < 3; c = c + 1) {
+        let shift = (f32(c) - 1.0) * vec2<f32>(0.028, -0.021);
+        let a = caustic_cells(uv + shift + vec2<f32>(speed * 0.22, speed * 0.13), speed);
+        let b = caustic_cells(rot * (uv - shift) * 1.48 - vec2<f32>(speed * 0.16, speed * 0.24), speed * 1.25);
+        color[c] = pow(smoothstep(threshold, 0.98, a * 0.56 + b * 0.58), 2.1);
+    }
+    return color * (0.28 + 1.45 * shader_cfg.caustics_brightness);
 }
 
 // Smooth sky-light attenuation curve: keeps deep caves genuinely dim while
@@ -163,7 +309,7 @@ fn fragment(
                 total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
             }
             let cycle_ticks = max(total_ticks, 1u);
-            let elapsed_ticks = max(shader_cfg.time, 0.0) * 20.0;
+            let elapsed_ticks = max(globals.time, 0.0) * 20.0;
             var frame_elapsed = elapsed_ticks
                 - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
             var frame_index = 0u;
@@ -252,8 +398,13 @@ fn fragment(
     var sky_light = 1.0;
     var block_light = 0.0;
     var is_vegetation = false;
+    var touches_water = false;
+    var water_depth = 1.0;
     @if(VERTEX_UVS_B) {
-        sky_light = clamp(in.uv_b.x, 0.0, 1.0);
+        let band = floor((in.uv_b.x + 0.25) * 0.5) * 2.0;
+        sky_light = clamp(in.uv_b.x - band, 0.0, 1.0);
+        touches_water = band >= 1.5 && band < 3.0;
+        if band >= 3.5 { water_depth = max(band * 0.5 - 1.0, 1.0); }
         if in.uv_b.y > 3.5 {
             is_vegetation = true;
             block_light = clamp(in.uv_b.y - 4.0, 0.0, 1.0);
@@ -271,36 +422,41 @@ fn fragment(
     // Albedo (texture colour + vertex AO) saved before base_color is adjusted below.
     let albedo = pbr_input.material.base_color.rgb;
     var contact_ao = 1.0;
+    var water_reflection = vec3<f32>(0.0);
+    var surface_emissive = vec3<f32>(0.0);
 
     if shader_cfg.enabled != 0u {
-        let t = shader_cfg.time;
+        let t = globals.time;
 
         if shader_cfg.is_water != 0u {
-            let w1 = sin(wp.x * 2.3 + t * 1.9 + wp.z * 0.7);
-            let w2 = cos(wp.z * 2.9 - t * 1.5 + wp.x * 0.9);
-            let wave = (w1 + w2) * 0.5 * shader_cfg.water_wave_strength;
-
-            let perturbed_n = normalize(vec3<f32>(
-                pbr_input.N.x + wave * 0.45,
-                pbr_input.N.y,
-                pbr_input.N.z + (w1 - w2) * 0.25 * shader_cfg.water_wave_strength,
-            ));
+            var perturbed_n = normalize(pbr_input.N);
+            if effect_enabled(8u) {
+                perturbed_n = water_normal_map(wp, pbr_input.N, t);
+            }
             pbr_input.N = perturbed_n;
             pbr_input.world_normal = perturbed_n;
 
             let ndotv = clamp(dot(perturbed_n, pbr_input.V), 0.0, 1.0);
-            let fresnel = pow(1.0 - ndotv, 3.5);
-            let sky_tint = mix(
-                vec3<f32>(0.06, 0.12, 0.26),
-                vec3<f32>(0.42, 0.68, 0.92),
-                shader_cfg.sun_factor,
+            let fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
+            let reflect_dir = reflect(-pbr_input.V, perturbed_n);
+            var env = sky_environment(reflect_dir, 0.04, shader_cfg.sun_factor) * sky_curve;
+            if effect_enabled(10u) && shader_cfg.profile_level >= 1u {
+                env = water_ssr(wp, reflect_dir, env);
+            }
+            let view_path = water_depth / max(abs(pbr_input.V.y), 0.30);
+            let depth_factor = select(0.45, 1.0 - exp(-view_path * 0.24), effect_enabled(22u));
+            let shallow = pbr_input.material.base_color.rgb * vec3<f32>(0.24, 0.56, 0.58) * sky_curve;
+            let deep = vec3<f32>(0.008, 0.040, 0.068) * sky_curve;
+            let absorb = mix(shallow, deep, depth_factor);
+            let alpha = select(
+                pbr_input.material.base_color.a,
+                clamp(mix(0.32, 0.86, depth_factor) + fresnel * 0.42, 0.30, 0.97),
+                effect_enabled(22u),
             );
-            let crest = max(0.0, wave) * 0.22;
-            let reflected_sky = sky_tint * sky_curve;
-            let water_rgb = mix(pbr_input.material.base_color.rgb, reflected_sky, fresnel * 0.60)
-                + vec3<f32>(crest * sky_curve);
-            pbr_input.material.base_color = vec4<f32>(water_rgb, pbr_input.material.base_color.a);
-            pbr_input.material.perceptual_roughness = 0.06;
+            water_reflection = select(vec3<f32>(0.0), env * fresnel, effect_enabled(7u) || effect_enabled(10u));
+            pbr_input.material.base_color = vec4<f32>(absorb * (1.0 - fresnel), alpha);
+            pbr_input.material.perceptual_roughness = 0.05;
+            pbr_input.material.reflectance = vec3<f32>(0.35);
             pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve);
             pbr_input.specular_occlusion *= sky_curve;
             pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
@@ -308,31 +464,23 @@ fn fragment(
             var base = albedo;
 
             let orm = textureSampleGrad(orm_atlas, orm_sampler, atlas_uv, grad_ddx, grad_ddy);
-            contact_ao = mix(1.0, orm.r, 0.28 * shader_cfg.ao_strength);
-            base = base * contact_ao;
-            if !is_vegetation {
-                pbr_input.material.perceptual_roughness = mix(orm.g, 0.25, orm.b);
-                let matte_reflect = mix(0.03, 0.42, smoothstep(0.55, 0.12, orm.g));
-                pbr_input.material.reflectance = vec3<f32>(mix(matte_reflect, 0.55, orm.b));
+            let spec = textureSampleGrad(specular_atlas, specular_sampler, atlas_uv, grad_ddx, grad_ddy);
+            if effect_enabled(6u) {
+                contact_ao = mix(1.0, orm.r, 0.28 * shader_cfg.ao_strength);
+                base = base * contact_ao;
+            }
+            if effect_enabled(4u) && !is_vegetation {
+                pbr_input.material.perceptual_roughness = clamp(orm.g, 0.045, 1.0);
+                pbr_input.material.metallic = orm.b;
+                let f0 = max(spec.r, 0.02);
+                pbr_input.material.reflectance = vec3<f32>(sqrt(clamp(f0 / 0.16, 0.02, 1.0)));
+                surface_emissive = albedo * pow(spec.g, 1.5) * 3.2;
             } else {
                 pbr_input.material.perceptual_roughness = 0.98;
                 pbr_input.material.reflectance = vec3<f32>(0.02);
             }
 
-            if shader_cfg.profile_level >= 2u && !is_vegetation && cam_dist < 48.0 {
-                let n_abs = abs(in.world_normal);
-                var tang: vec3<f32>;
-                var bitang: vec3<f32>;
-                if n_abs.y > 0.5 {
-                    tang = vec3<f32>(1.0, 0.0, 0.0);
-                    bitang = vec3<f32>(0.0, 0.0, 1.0);
-                } else if n_abs.x > 0.5 {
-                    tang = vec3<f32>(0.0, 0.0, 1.0);
-                    bitang = vec3<f32>(0.0, -1.0, 0.0);
-                } else {
-                    tang = vec3<f32>(1.0, 0.0, 0.0);
-                    bitang = vec3<f32>(0.0, -1.0, 0.0);
-                }
+            if effect_enabled(5u) && shader_cfg.profile_level >= 1u && !is_vegetation && cam_dist < 72.0 {
                 let n_tex = textureSampleGrad(
                     normal_height_atlas,
                     normal_height_sampler,
@@ -340,21 +488,22 @@ fn fragment(
                     grad_ddx,
                     grad_ddy,
                 ).xyz * 2.0 - vec3<f32>(1.0);
-                let fade = 1.0 - smoothstep(16.0, 48.0, cam_dist);
-                let bumped = normalize(
-                    normalize(pbr_input.N) + (tang * n_tex.x + bitang * n_tex.y) * (0.32 * fade)
-                );
+                let fade = 1.0 - smoothstep(28.0, 72.0, cam_dist);
+                let strength = select(0.55, 0.85, shader_cfg.profile_level >= 2u) * fade;
+                let bumped = normalize(voxel_tbn(in.world_normal) * normalize(vec3<f32>(n_tex.xy * strength, max(n_tex.z, 0.2))));
                 pbr_input.N = bumped;
                 pbr_input.world_normal = bumped;
             }
 
-            let wnoise = world_noise_xz(wp);
-            if pbr_input.N.y > 0.7 || is_vegetation {
-                base.g = base.g * (1.0 + wnoise * 0.04);
-                base.r = base.r * (1.0 - wnoise * 0.02);
+            if effect_enabled(23u) {
+                let wnoise = world_noise_xz(wp);
+                if pbr_input.N.y > 0.7 || is_vegetation {
+                    base.g = base.g * (1.0 + wnoise * 0.04);
+                    base.r = base.r * (1.0 - wnoise * 0.02);
+                }
             }
             @if(VERTEX_UVS_B) {
-                if in.uv_b.y > 3.5 {
+                if effect_enabled(12u) && in.uv_b.y > 3.5 {
                     let breeze = sin(t * 1.65 + wp.x * 0.45 + wp.z * 0.40 + wp.y * 0.25);
                     base *= 1.0 + breeze * 0.032;
                 }
@@ -363,11 +512,11 @@ fn fragment(
             // Attenuate ambient sky/IBL and sun shadowing inside caves without
             // dimming material albedo so dynamic PointLights (held torch) illuminate
             // underground stone at full fidelity.
-            let gi = hemisphere_gi(
+            let gi = select(vec3<f32>(0.0), hemisphere_gi(
                 pbr_input.N,
                 shader_cfg.sun_factor,
                 shader_cfg.hemisphere_intensity * ambient_mul,
-            );
+            ), effect_enabled(7u));
             pbr_input.diffuse_occlusion *=
                 vec3<f32>(sky_curve) * (vec3<f32>(0.78 + 0.22 * ambient_mul) + gi);
             var spec_gate = sky_curve;
@@ -394,10 +543,29 @@ fn fragment(
     } else {
         out.color = pbr_input.material.base_color;
     }
+    if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && !is_vegetation && effect_enabled(7u) {
+        let roughness = pbr_input.material.perceptual_roughness;
+        let ndotv = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
+        let f0 = mix(
+            0.16 * pbr_input.material.reflectance * pbr_input.material.reflectance,
+            albedo,
+            pbr_input.material.metallic,
+        );
+        let fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - ndotv, 5.0);
+        let env = sky_environment(reflect(-pbr_input.V, pbr_input.N), roughness, shader_cfg.sun_factor);
+        let clarity = (1.0 - roughness) * (1.0 - roughness * 0.55);
+        out.color = vec4<f32>(out.color.rgb + env * fresnel * clarity * pbr_input.specular_occlusion, out.color.a);
+    }
+    if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && touches_water && effect_enabled(11u) {
+        let shadow = clamp(pbr_input.directional_shadow_factor, 0.18, 1.0);
+        let sun = (0.14 + 0.86 * shader_cfg.sun_factor) * sky_curve * shadow;
+        out.color = vec4<f32>(out.color.rgb + albedo * caustics(wp, in.world_normal, globals.time) * sun, out.color.a);
+    }
+    out.color = vec4<f32>(out.color.rgb + water_reflection + surface_emissive, out.color.a);
 
     // Soft, warm voxel torch illumination with contact AO, surface-normal
     // micro-relief, and gentle attenuation in bright outdoor daylight.
-    if torch_glow > 0.0001 {
+    if (shader_cfg.enabled == 0u || effect_enabled(14u)) && torch_glow > 0.0001 {
         let warm_far = vec3<f32>(0.98, 0.83, 0.66);
         let warm_near = vec3<f32>(1.00, 0.72, 0.42);
         let torch_tint = mix(warm_far, warm_near, smoothstep(0.08, 0.85, torch_glow));
@@ -422,7 +590,7 @@ fn fragment(
 
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 
-    if shader_cfg.enabled != 0u {
+    if shader_cfg.enabled != 0u && effect_enabled(13u) {
         var rgb = adjust_saturation(out.color.rgb, shader_cfg.saturation);
         rgb = color_grade(rgb, shader_cfg.warmth, shader_cfg.sun_factor, shader_cfg.shadow_boost);
         out.color = vec4<f32>(max(rgb, vec3<f32>(0.0)), out.color.a);

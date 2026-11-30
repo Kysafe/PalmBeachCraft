@@ -1,14 +1,15 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
 use bevy::shader::ShaderRef;
 
-use crate::{lighting, player::Player, shader_pack::ShaderPackState, DayTime};
+use crate::{lighting, player::Player, shader_pack::ShaderPackState, DayTime, RuntimeSettings};
 
 #[derive(Component)]
 pub struct SkyDome;
 
-#[derive(Clone, Copy, Debug, ShaderType, Reflect)]
+#[derive(Component, ExtractComponent, Clone, Copy, Debug, ShaderType, Reflect)]
 pub struct SkyUniform {
     pub sun_dir: Vec4,
     pub horizon_color: Vec4,
@@ -17,6 +18,11 @@ pub struct SkyUniform {
     pub sun_factor: f32,
     pub enabled: u32,
     pub profile_level: u32,
+    pub effects: u32,
+    pub sunshafts_power: f32,
+    pub sunshafts_samples: u32,
+    pub sunshafts_blur: u32,
+    pub cloud_shape: Vec4,
 }
 
 impl Default for SkyUniform {
@@ -29,6 +35,11 @@ impl Default for SkyUniform {
             sun_factor: 1.0,
             enabled: 1,
             profile_level: 2,
+            effects: u32::MAX,
+            sunshafts_power: 1.0,
+            sunshafts_samples: 8,
+            sunshafts_blur: 2,
+            cloud_shape: Vec4::new(0.28, 0.28, 1.0, 0.48),
         }
     }
 }
@@ -37,6 +48,9 @@ impl Default for SkyUniform {
 pub struct SkyMaterial {
     #[uniform(0)]
     pub uniform: SkyUniform,
+    #[texture(1)]
+    #[sampler(2)]
+    pub star_map: Handle<Image>,
 }
 
 impl Material for SkyMaterial {
@@ -90,6 +104,7 @@ pub fn spawn_sky_dome(
     meshes: &mut Assets<Mesh>,
     sky_materials: &mut Assets<SkyMaterial>,
     shader_state: &ShaderPackState,
+    star_map: Handle<Image>,
 ) {
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
     let mesh = meshes.add(Sphere::new(850.0).mesh().uv(32, 16));
@@ -99,6 +114,7 @@ pub fn spawn_sky_dome(
             profile_level,
             ..default()
         },
+        star_map,
     });
     commands.spawn((
         Mesh3d(mesh),
@@ -113,17 +129,14 @@ pub fn update_sky_dome(
     time: Res<Time>,
     day_time: Res<DayTime>,
     shader_state: Res<ShaderPackState>,
-    player_query: Query<&Transform, (With<Player>, Without<SkyDome>)>,
+    settings: Res<RuntimeSettings>,
+    mut player_query: Query<(&Transform, &mut SkyUniform), (With<Player>, Without<SkyDome>)>,
     mut sky_query: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>,
     mut sky_materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let Ok((mut sky_tf, mat_handle)) = sky_query.single_mut() else {
         return;
     };
-    if let Ok(player_tf) = player_query.single() {
-        sky_tf.translation = player_tf.translation;
-    }
-
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let sun_dir = sun_direction(day_time.0);
 
@@ -131,14 +144,33 @@ pub fn update_sky_dome(
     let h_lin = horizon.to_linear();
     let z_lin = zenith.to_linear();
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
+    let effects = settings.0.active_shader_effects();
+    let uniform = SkyUniform {
+        sun_dir: sun_dir.extend(0.0),
+        horizon_color: Vec4::new(h_lin.red, h_lin.green, h_lin.blue, 1.0),
+        zenith_color: Vec4::new(z_lin.red, z_lin.green, z_lin.blue, 1.0),
+        time: time.elapsed_secs(),
+        sun_factor,
+        enabled: u32::from(effects != 0),
+        profile_level,
+        effects,
+        sunshafts_power: settings.0.sunshafts_multiplier(),
+        sunshafts_samples: u32::from(settings.0.sunshafts_samples.clamp(4, 32)),
+        sunshafts_blur: u32::from(settings.0.sunshafts_blur.min(3)),
+        cloud_shape: Vec4::new(
+            f32::from(settings.0.cloud_voronoi.min(100)) / 100.0,
+            f32::from(settings.0.cloud_perlin.min(100)) / 100.0,
+            f32::from(settings.0.cloud_density.clamp(25, 200)) / 100.0,
+            f32::from(settings.0.cloud_density_threshold.clamp(20, 80)) / 100.0,
+        ),
+    };
+
+    if let Ok((player_tf, mut camera_sky)) = player_query.single_mut() {
+        sky_tf.translation = player_tf.translation;
+        *camera_sky = uniform;
+    }
 
     if let Some(mut mat) = sky_materials.get_mut(&mat_handle.0) {
-        mat.uniform.sun_dir = sun_dir.extend(0.0);
-        mat.uniform.horizon_color = Vec4::new(h_lin.red, h_lin.green, h_lin.blue, 1.0);
-        mat.uniform.zenith_color = Vec4::new(z_lin.red, z_lin.green, z_lin.blue, 1.0);
-        mat.uniform.time = time.elapsed_secs();
-        mat.uniform.sun_factor = sun_factor;
-        mat.uniform.enabled = u32::from(shader_state.enabled);
-        mat.uniform.profile_level = profile_level;
+        mat.uniform = uniform;
     }
 }

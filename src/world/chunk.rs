@@ -960,13 +960,6 @@ impl VoxelWorld {
                     }
                 }
 
-                for y in 1..height.saturating_sub(4) {
-                    let cave_hash = hash(world_x as i64, y as i64, world_z as i64, self.seed);
-                    if cave_hash % 181 == 0 {
-                        chunk.set(x, y, z, Block::AIR);
-                    }
-                }
-
                 // Surface features: biome trees, cacti, and ice spikes
                 let feat_hash = hash(world_x as i64, 0, world_z as i64, self.seed);
                 if height > SEA_LEVEL
