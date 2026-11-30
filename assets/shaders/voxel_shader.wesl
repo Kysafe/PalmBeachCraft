@@ -5,7 +5,7 @@ import bevy_pbr::render::pbr_fragment::pbr_input_from_standard_material;
 import bevy_pbr::render::forward_io::{VertexOutput, FragmentOutput};
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
 import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT;
-import bevy_pbr::render::mesh_view_bindings::{globals, view};
+import bevy_pbr::render::mesh_view_bindings as view_bindings;
 
 struct VoxelShaderUniform {
     caustics_threshold: f32,
@@ -128,10 +128,9 @@ fn water_normal_map(wp: vec3<f32>, face_normal: vec3<f32>, t: f32) -> vec3<f32> 
 
 fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     @if(DEPTH_PREPASS) {
-        let tex_limit = max(vec2<i32>(textureDimensions(pbr_bindings::depth_prepass_texture)) - vec2<i32>(1), vec2<i32>(0));
-        let depth_origin = view.main_pass_viewport.xy;
-        let depth_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
-        let tx_dims = max(vec2<f32>(textureDimensions(pbr_bindings::view_transmission_texture)), vec2<f32>(1.0));
+        let tex_limit = max(vec2<i32>(textureDimensions(view_bindings::depth_prepass_texture)) - vec2<i32>(1), vec2<i32>(0));
+        let depth_origin = view_bindings::view.main_pass_viewport.xy;
+        let depth_size = max(view_bindings::view.main_pass_viewport.zw, vec2<f32>(1.0));
         var hit = false;
         var prev_t = 0.25;
         var hit_t = 0.25;
@@ -139,17 +138,17 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
         for (var i = 0; i < 20; i = i + 1) {
             let ray_t = 0.25 + f32(i + 1) * (0.55 + f32(i) * 0.14);
             let sample_pos = origin + reflect_dir * ray_t;
-            let clip = view.clip_from_world * vec4<f32>(sample_pos, 1.0);
+            let clip = view_bindings::view.clip_from_world * vec4<f32>(sample_pos, 1.0);
             if clip.w <= 0.05 { break; }
             let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
             if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) { break; }
             let ray_depth = clip.z / clip.w;
             if ray_depth <= 0.0 || ray_depth >= 1.0 { break; }
             let pixel = clamp(vec2<i32>(depth_origin + uv * depth_size), vec2<i32>(0), tex_limit);
-            let raw_depth = textureLoad(pbr_bindings::depth_prepass_texture, pixel, 0);
+            let raw_depth = textureLoad(view_bindings::depth_prepass_texture, pixel, 0);
             if raw_depth > 0.00001 && raw_depth >= ray_depth {
                 let scene_ndc = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), raw_depth, 1.0);
-                let scene_world = view.world_from_clip * scene_ndc;
+                let scene_world = view_bindings::view.world_from_clip * scene_ndc;
                 let thickness = distance(scene_world.xyz / scene_world.w, sample_pos);
                 if thickness < 1.4 + ray_t * 0.09 {
                     hit = true;
@@ -165,10 +164,10 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
         var high = hit_t;
         for (var j = 0; j < 4; j = j + 1) {
             let mid = (low + high) * 0.5;
-            let clip = view.clip_from_world * vec4<f32>(origin + reflect_dir * mid, 1.0);
+            let clip = view_bindings::view.clip_from_world * vec4<f32>(origin + reflect_dir * mid, 1.0);
             let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
             let pixel = clamp(vec2<i32>(depth_origin + uv * depth_size), vec2<i32>(0), tex_limit);
-            let raw_depth = textureLoad(pbr_bindings::depth_prepass_texture, pixel, 0);
+            let raw_depth = textureLoad(view_bindings::depth_prepass_texture, pixel, 0);
             if raw_depth >= clip.z / clip.w {
                 high = mid;
                 hit_uv = uv;
@@ -178,13 +177,16 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
         }
         let edge = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
         let fade = smoothstep(0.0, 0.09, edge) * (1.0 - smoothstep(26.0, 62.0, high));
-        let color = textureSampleLevel(
-            pbr_bindings::view_transmission_texture,
-            pbr_bindings::view_transmission_sampler,
-            (depth_origin + hit_uv * depth_size) / tx_dims,
-            0.0,
-        ).rgb;
-        return mix(fallback, color, fade * 0.88);
+        @if(VIEW_TRANSMISSION_TEXTURE) {
+            let tx_dims = max(vec2<f32>(textureDimensions(view_bindings::view_transmission_texture)), vec2<f32>(1.0));
+            let color = textureSampleLevel(
+                view_bindings::view_transmission_texture,
+                view_bindings::view_transmission_sampler,
+                (depth_origin + hit_uv * depth_size) / tx_dims,
+                0.0,
+            ).rgb;
+            return mix(fallback, color, fade * 0.88);
+        }
     }
     return fallback;
 }
@@ -274,7 +276,7 @@ fn fragment(
     let wp = in.world_position.xyz;
     let wp_ddx = dpdx(wp);
     let wp_ddy = dpdy(wp);
-    let cam_dist = distance(wp, view.world_position);
+    let cam_dist = distance(wp, view_bindings::view.world_position);
 
     var atlas_uv = in.uv;
     var grad_ddx = dpdx(in.uv);
@@ -310,7 +312,7 @@ fn fragment(
                 total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
             }
             let cycle_ticks = max(total_ticks, 1u);
-            let elapsed_ticks = max(globals.time, 0.0) * 20.0;
+            let elapsed_ticks = max(view_bindings::globals.time, 0.0) * 20.0;
             var frame_elapsed = elapsed_ticks
                 - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
             var frame_index = 0u;
@@ -427,7 +429,7 @@ fn fragment(
     var surface_emissive = vec3<f32>(0.0);
 
     if shader_cfg.enabled != 0u {
-        let t = globals.time;
+        let t = view_bindings::globals.time;
 
         if shader_cfg.is_water != 0u {
             var perturbed_n = normalize(pbr_input.N);
@@ -560,7 +562,7 @@ fn fragment(
     if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && touches_water && effect_enabled(11u) {
         let shadow = clamp(pbr_input.directional_shadow_factor, 0.18, 1.0);
         let sun = (0.14 + 0.86 * shader_cfg.sun_factor) * sky_curve * shadow;
-        out.color = vec4<f32>(out.color.rgb + albedo * caustics(wp, in.world_normal, globals.time) * sun, out.color.a);
+        out.color = vec4<f32>(out.color.rgb + albedo * caustics(wp, in.world_normal, view_bindings::globals.time) * sun, out.color.a);
     }
     out.color = vec4<f32>(out.color.rgb + water_reflection + surface_emissive, out.color.a);
 

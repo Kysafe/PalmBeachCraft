@@ -262,12 +262,11 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
             if camera.is_active && fsr.scale < 0.999 {
                 let mut extracted = *fsr;
                 extracted.temporal_ffx &= ffx_available;
-                if let Some(target_size) = camera
+                let sized_target = camera
                     .physical_target_size()
                     .or_else(|| camera.physical_viewport_size())
-                    && target_size.x >= 64
-                    && target_size.y >= 64
-                {
+                    .filter(|size| size.x >= 64 && size.y >= 64);
+                if let Some(target_size) = sized_target {
                     let scale = extracted.scale.clamp(0.33, 0.99);
                     let render_size = UVec2::new(
                         quantize_render_dim(target_size.x, scale),
@@ -383,19 +382,20 @@ fn prepare_fsr_view(
 
         #[cfg(target_os = "windows")]
         if use_temporal_ffx {
-            if let Some(runtime) = ffx_runtime.as_deref()
-                && let Some((jitter, provider_name)) =
+            if let Some(runtime) = ffx_runtime.as_deref() {
+                if let Some((jitter, provider_name)) =
                     runtime.prepare_view_jitter(entity, render_size, target_size)
-            {
-                set_provider_label(format!("AMD FSR {provider_name} (VK)"));
-                if let Some(mut tj) = temporal_jitter {
-                    tj.offset = jitter;
-                } else {
-                    commands.entity(entity).insert(TemporalJitter { offset: jitter });
+                {
+                    set_provider_label(format!("AMD FSR {provider_name} (VK)"));
+                    if let Some(mut tj) = temporal_jitter {
+                        tj.offset = jitter;
+                    } else {
+                        commands.entity(entity).insert(TemporalJitter { offset: jitter });
+                    }
                 }
             }
         } else {
-            set_provider_label("Spatial EASU+RCAS");
+            set_provider_label(String::from("Spatial EASU+RCAS"));
         }
         #[cfg(not(target_os = "windows"))]
         let _ = temporal_jitter;
@@ -500,14 +500,13 @@ fn fsr_upscale(
     let mut acquired_post_write = None;
 
     #[cfg(target_os = "windows")]
-    if fsr.temporal_ffx
-        && let (Some(runtime), Some(adapter), Some(override_res), Some(prepass)) = (
-            ffx_runtime.as_deref(),
-            render_adapter.as_deref(),
-            resolution_override,
-            prepass_textures,
-        )
-    {
+    if let (true, Some(runtime), Some(adapter), Some(override_res), Some(prepass)) = (
+        fsr.temporal_ffx,
+        ffx_runtime.as_deref(),
+        render_adapter.as_deref(),
+        resolution_override,
+        prepass_textures,
+    ) {
         if let (Some(depth_tex), Some(mv_tex)) = (&prepass.depth, &prepass.motion_vectors) {
             let target_size = camera.physical_target_size.unwrap_or_else(|| {
                 UVec2::new(extracted_view.viewport.z, extracted_view.viewport.w)
