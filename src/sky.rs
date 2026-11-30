@@ -10,6 +10,7 @@ use crate::{lighting, player::Player, shader_pack::ShaderPackState, DayTime, Run
 pub struct SkyDome;
 
 #[derive(Component, ExtractComponent, Clone, Copy, Debug, ShaderType, Reflect)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct SkyUniform {
     pub sun_dir: Vec4,
     pub horizon_color: Vec4,
