@@ -39,6 +39,9 @@ pub struct BuiltMesh {
     pub uvs: Vec<[f32; 2]>,
     pub light_uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// Sorted quad indices hidden from ray tracing: transparent blocks such as
+    /// glass must not block sun shadows or GI/reflection rays.
+    pub rt_hidden_quads: Vec<u32>,
 }
 
 pub struct ChunkMeshes {
@@ -49,12 +52,17 @@ pub struct ChunkMeshes {
 impl BuiltMesh {
     pub fn prepare_opaque(self) -> PreparedChunkMesh {
         if crate::render_engine::rt_active() {
+            // The raster mesh renders everything; the ray-tracing BLAS skips
+            // transparent blocks (glass) so they do not cast shadows or block
+            // GI rays.
+            let rt_proxy = (!self.is_empty() && !self.rt_hidden_quads.is_empty())
+                .then(|| self.to_solari_mesh(true));
             PreparedChunkMesh {
-                primary: self.to_solari_mesh(),
-                rt_proxy: None,
+                primary: self.to_solari_mesh(false),
+                rt_proxy,
             }
         } else if crate::render_engine::rt_bvh_active() {
-            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh());
+            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(true));
             PreparedChunkMesh {
                 primary: self.to_bevy_mesh(),
                 rt_proxy,
@@ -69,7 +77,7 @@ impl BuiltMesh {
 
     pub fn prepare_water(self) -> PreparedChunkMesh {
         let rt_proxy = if crate::render_engine::rt_bvh_active() && !self.is_empty() {
-            Some(self.to_solari_mesh())
+            Some(self.to_solari_mesh(false))
         } else {
             None
         };
@@ -86,12 +94,15 @@ impl BuiltMesh {
     /// Solari samples UVs directly at ray hits. Expand each greedy rectangle at
     /// block boundaries, baking the world-projected atlas mapping into UV_0.
     /// No COLOR / UV_1 attributes: Solari requires exactly POSITION/NORMAL/UV/TANGENT.
-    pub fn to_solari_mesh(&self) -> Mesh {
+    pub fn to_solari_mesh(&self, skip_rt_hidden: bool) -> Mesh {
         let mut positions = Vec::<[f32; 3]>::new();
         let mut normals = Vec::<[f32; 3]>::new();
         let mut uvs = Vec::<[f32; 2]>::new();
         let mut indices = Vec::<u32>::new();
         for q in 0..self.positions.len() / 4 {
+            if skip_rt_hidden && self.rt_hidden_quads.binary_search(&(q as u32)).is_ok() {
+                continue;
+            }
             let first = q * 4;
             let normal = Vec3::from_array(self.normals[first]);
             if self.uvs[first][0] < 5.0 {
@@ -249,6 +260,7 @@ fn empty_built() -> BuiltMesh {
         uvs: Vec::with_capacity(512),
         light_uvs: Vec::with_capacity(512),
         indices: Vec::with_capacity(768),
+        rt_hidden_quads: Vec::new(),
     }
 }
 
@@ -257,6 +269,7 @@ struct MaskCell {
     slot: u16,
     is_translucent: bool,
     is_leaves: bool,
+    rt_hidden: bool,
     touches_water: bool,
     water_depth: u8,
     ao: [u8; 4],
@@ -279,6 +292,7 @@ impl MaskCell {
         if self.slot != other.slot
             || self.is_translucent != other.is_translucent
             || self.is_leaves != other.is_leaves
+            || self.rt_hidden != other.rt_hidden
             || self.touches_water != other.touches_water
             || self.water_depth != other.water_depth
         {
@@ -1217,6 +1231,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
+                        rt_hidden: !block.casts_ray_shadow(),
                         touches_water: neighbour.is_some_and(Block::is_water),
                         water_depth: 0,
                         ao,
@@ -1314,6 +1329,9 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let base = target.positions.len() as u32;
                     let quad_verts = box_quad(x0, y0, z0, x1, y1, z1, face);
                     target.positions.extend(quad_verts);
+                    if cell.rt_hidden {
+                        target.rt_hidden_quads.push(base / 4);
+                    }
                     target.normals.extend([face_normals[face]; 4]);
                     target.colors.extend(face_colors_ao(face, cell.ao));
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
@@ -2156,6 +2174,9 @@ fn emit_shape_box<S: MeshVoxelSource>(
         mesh.light_uvs.extend([face_light; 4]);
         mesh.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        if !block.casts_ray_shadow() {
+            mesh.rt_hidden_quads.push((mesh.positions.len() / 4 - 1) as u32);
+        }
     }
 }
 
@@ -2867,7 +2888,7 @@ mod rt_tests {
 
         // Stone retains all 6 faces (24 verts) and partial lava above emits top + 4 sides (20 verts).
         assert_eq!(mesh.opaque.positions.len(), 44);
-        let solari = mesh.opaque.to_solari_mesh();
+        let solari = mesh.opaque.to_solari_mesh(false);
         assert!(solari.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
     }
 
@@ -2898,7 +2919,7 @@ mod rt_tests {
             source.normals.extend([normal.to_array(); 4]);
             source.uvs.extend(greedy_uv_quad(14));
             source.indices.extend([0, 1, 2, 0, 2, 3]);
-            let mesh = source.to_solari_mesh();
+            let mesh = source.to_solari_mesh(false);
             let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
             let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
             let Some(Indices::U32(indices)) = mesh.indices() else { panic!() };
@@ -2933,7 +2954,7 @@ mod rt_tests {
 
     #[test]
     fn empty_solari_mesh_is_valid_and_has_no_triangles() {
-        let mesh = empty_built().to_solari_mesh();
+        let mesh = empty_built().to_solari_mesh(false);
         assert_eq!(mesh.count_vertices(), 0);
         assert!(matches!(mesh.indices(), Some(Indices::U32(i)) if i.is_empty()));
         assert_eq!(mesh.attributes().count(), 4);

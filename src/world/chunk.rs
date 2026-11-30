@@ -193,6 +193,15 @@ impl Block {
         GENERATED_BLOCKS.get(raw as usize)
     }
 
+    /// False for transparent blocks such as glass: they must not block sun
+    /// shadows or ray-traced GI/reflection rays.
+    pub fn casts_ray_shadow(self) -> bool {
+        match self.generated_info() {
+            Some(info) => !info.item_id.contains("glass"),
+            None => true,
+        }
+    }
+
     /// True for the open variant of a trapdoor or door (see [`TRAPDOOR_OPEN_START`]).
     pub fn is_open_variant(self) -> bool {
         self.0 >= TRAPDOOR_OPEN_START

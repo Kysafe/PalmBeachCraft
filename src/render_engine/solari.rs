@@ -100,7 +100,13 @@ pub fn sync_chunks(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut cached: Option<ResMut<RtMaterials>>,
     solari_chunks: Query<
-        (Entity, &Mesh3d, &ChunkMesh, Option<&Children>),
+        (
+            Entity,
+            &Mesh3d,
+            &ChunkMesh,
+            Option<&Children>,
+            Option<&ChunkRtSourceMesh>,
+        ),
         Or<(Changed<Mesh3d>, Without<RaytracingMesh3d>)>,
     >,
     hybrid_opaque_chunks: Query<
@@ -222,13 +228,19 @@ pub fn sync_chunks(
     };
 
     if super::rt_active() {
-        for (entity, mesh, chunk, children) in &solari_chunks {
+        for (entity, mesh, chunk, children, rt_src) in &solari_chunks {
+            // Prefer the transparent-filtered BLAS proxy when the chunk has
+            // one so glass does not block sun shadows or GI rays; otherwise the
+            // raster mesh is already the full geometry.
+            let blas = rt_src
+                .map(|src| src.0.clone())
+                .unwrap_or_else(|| mesh.0.clone());
             commands
                 .entity(entity)
-                .remove::<(MeshMaterial3d<VoxelMaterial>, ChunkRtSourceMesh)>()
+                .remove::<MeshMaterial3d<VoxelMaterial>>()
                 .insert((
                     MeshMaterial3d(solari_mat.clone()),
-                    RaytracingMesh3d(mesh.0.clone()),
+                    RaytracingMesh3d(blas),
                 ));
 
             if let Some(children) = children {
