@@ -279,8 +279,15 @@ pub fn move_player(
     }
 
     if player.health <= 0.0 || transform.translation.y < -16.0 {
-        let rx = transform.translation.x.floor() as i32;
-        let rz = transform.translation.z.floor() as i32;
+        let mut rx = transform.translation.x.floor() as i32;
+        let mut rz = transform.translation.z.floor() as i32;
+        if world.0.seed == crate::world::SKYBLOCK_SEED {
+            // Void world: falling off the island must respawn ON the island,
+            // not at the fall spot (which would just loop the fall).
+            let (sx, sz) = crate::world::SKYBLOCK_SPAWN_XZ;
+            rx = sx;
+            rz = sz;
+        }
         let mut spawn_y = world.0.terrain_height_at(rx, rz) as f32 + 2.8;
         if world.0.is_chunk_loaded(rx, rz) {
             for y in (1..crate::world::H as i32 - 2).rev() {

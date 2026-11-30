@@ -57,6 +57,8 @@ pub struct FpsTracker {
     pub cached_sys_vram_used: Option<u64>,
     pub cached_sys_vram_total: Option<u64>,
     pub cached_sys_gpu_busy: Option<u8>,
+    /// Throttle for the heavy HUD/debug text block (~10 Hz rebuilds).
+    pub hud_text_refresh: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -421,6 +423,8 @@ pub enum OptionId {
     AmbientVolume,
     MusicAlbum,
     NextTrack,
+    ChunkThreads,
+    DeferChunkUpdates,
 }
 
 #[derive(Resource, Default)]
@@ -755,7 +759,7 @@ pub fn setup_ui(
                                 ));
                             });
 
-                        // Crafting 3x3 + Arrow + Output + Compact Quick Craft
+                        // Crafting 2x2 + Arrow + Output + Compact Quick Craft
                         panel
                             .spawn(Node {
                                 flex_direction: FlexDirection::Row,
@@ -771,7 +775,7 @@ pub fn setup_ui(
                                         ..default()
                                     })
                                     .with_children(|grid_col| {
-                                        for r in 0..3 {
+                                        for r in 0..2 {
                                             grid_col
                                                 .spawn(Node {
                                                     flex_direction: FlexDirection::Row,
@@ -779,8 +783,8 @@ pub fn setup_ui(
                                                     ..default()
                                                 })
                                                 .with_children(|row_node| {
-                                                    for c in 0..3 {
-                                                        let idx = r * 3 + c;
+                                                    for c in 0..2 {
+                                                        let idx = r * 2 + c;
                                                         spawn_slot_visual(
                                                             row_node,
                                                             SlotKind::CraftGrid(idx),
@@ -2728,10 +2732,10 @@ pub fn inventory_interactions(
     // 3. Crafting output slot
     if let Ok(interaction) = output_btn.single() {
         if *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left) {
-            if let Some(recipe_idx) = match_grid(&inv_state.crafting_grid, 3, &inv_state.recipes) {
+            if let Some(recipe_idx) = match_grid(&inv_state.crafting_grid, 2, &inv_state.recipes) {
                 let recipe = inv_state.recipes[recipe_idx].clone();
                 let mut grid = std::mem::take(&mut inv_state.crafting_grid);
-                inv_state.inventory.craft_grid(&mut grid, 3, &recipe);
+                inv_state.inventory.craft_grid(&mut grid, 2, &recipe);
                 inv_state.crafting_grid = grid;
                 audio.play(Cue::UiWoodClick);
             }
@@ -3073,7 +3077,7 @@ pub fn refresh_hud(
     // Prepare slot lookup once per frame
     let craft_output: Option<ItemStack> = if session.screen == AppScreen::Playing && inv_state.open
     {
-        match_grid(&inv_state.crafting_grid, 3, &inv_state.recipes)
+        match_grid(&inv_state.crafting_grid, 2, &inv_state.recipes)
             .map(|idx| inv_state.recipes[idx].output.clone())
     } else {
         None
@@ -3101,6 +3105,14 @@ pub fn refresh_hud(
                 if session.screen != AppScreen::Playing {
                     continue;
                 }
+                // The F3 block is a big multi-line string rebuilt from
+                // diagnostics; refreshing it every frame forces constant text
+                // re-shaping and UI re-extraction. ~10 Hz is plenty.
+                fps_tracker.hud_text_refresh -= time.delta_secs();
+                if fps_tracker.hud_text_refresh > 0.0 {
+                    continue;
+                }
+                fps_tracker.hud_text_refresh = 0.1;
                 if fps_tracker.debug_open {
                     let wx = transform.translation.x.floor() as i32;
                     let wz = transform.translation.z.floor() as i32;
@@ -3605,9 +3617,6 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::OptionsRestartNotice => {
-                if !menu.options_open {
-                    continue;
-                }
                 let api_changed = opt_view.graphics_api != settings.0.graphics_api;
                 let rt_wanted = opt_view.any_rt_requested();
                 let hw_rt_ok = crate::render_engine::rt_hardware_supported();
@@ -3633,14 +3642,20 @@ pub fn refresh_hud(
                 } else if rt_wanted {
                     tr(
                         opt_lang,
-                        "RT/PT Ready: PalmBeachFSR active (recommended for RT). Click Apply Changes to switch live!",
-                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT). Kliknij Zastosuj Zmiany, aby przelaczyc na zywo!",
+                        "RT/PT Ready: PalmBeachFSR active (recommended for RT).",
+                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT).",
+                    )
+                } else if fsr_off && opt_view.window_width >= 3000 {
+                    tr(
+                        opt_lang,
+                        "Tip: at 4K, PalmBeachFSR (Quality) cuts VRAM use ~2x and boosts FPS a lot.",
+                        "Wskazowka: w 4K PalmBeachFSR (Quality) o polowe ogranicza VRAM i mocno zwieksza FPS.",
                     )
                 } else {
                     tr(
                         opt_lang,
-                        "Tip: LMB cycles forward, RMB cycles backward. Click Apply Changes to save.",
-                        "Wskazowka: LPM przelacza w przod, PPM w tyl. Kliknij Zastosuj zmiany aby zapisac.",
+                        "Tip: LMB cycles forward, RMB cycles backward.",
+                        "Wskazowka: LPM przelacza w przod, PPM w tyl.",
                     )
                 };
                 set_text_if_changed(&mut text, next);
@@ -4062,6 +4077,25 @@ fn format_option_label(
                 )
             }
         }
+        OptionId::ChunkThreads => {
+            let val = if s.chunk_threads == 0 {
+                tr(lang, "Auto", "Auto").to_string()
+            } else {
+                s.chunk_threads.to_string()
+            };
+            format!(
+                "{}: {val} {}",
+                tr(lang, "Chunk Threads", "Watki chunkow"),
+                tr(lang, "(restart)", "(restart)")
+            )
+        }
+        OptionId::DeferChunkUpdates => {
+            let st = if s.defer_chunk_updates { "ON" } else { "OFF" };
+            format!(
+                "{}: {st}",
+                tr(lang, "Defer Chunk Updates", "Odl. aktual. chunkow")
+            )
+        }
     }
 }
 
@@ -4296,9 +4330,17 @@ pub fn options_actions(
                 return;
             }
             OptionAction::Cycle(id) => {
-                let draft = menu
-                    .draft_settings
-                    .get_or_insert_with(|| settings.0.clone());
+                // The legacy Options modal edits a draft that "Apply Changes"
+                // commits; the Minecraft-style panels edit the live settings,
+                // so every click takes effect immediately (and is persisted).
+                let live = !menu.options_open;
+                let before = if live { Some(settings.0.clone()) } else { None };
+                let draft: &mut GameSettings = if live {
+                    &mut settings.0
+                } else {
+                    menu.draft_settings
+                        .get_or_insert_with(|| settings.0.clone())
+                };
                 match id {
                     OptionId::GraphicsApi => {
                         draft.step_graphics_api(forward);
@@ -4495,6 +4537,38 @@ pub fn options_actions(
                     }
                     OptionId::NextTrack => {
                         audio.request_next_track(Some(draft.music_album.clone()));
+                    }
+                    OptionId::ChunkThreads => draft.step_chunk_threads(forward),
+                    OptionId::DeferChunkUpdates => {
+                        draft.defer_chunk_updates = !draft.defer_chunk_updates;
+                    }
+                }
+                if let Some(before) = before {
+                    // Minecraft-style panels: apply the change live, the same
+                    // work the legacy modal's "Apply Changes" performs.
+                    let pack_changed = settings.0.selected_pack != before.selected_pack
+                        || settings.0.pbr_format != before.pbr_format;
+                    if settings.0.graphics_api != before.graphics_api {
+                        menu.restart_notice = true;
+                    }
+                    crate::render_engine::sync_atomics_from_settings(&settings.0);
+                    save_settings(&settings.0);
+                    shader_state.enabled = settings.0.shaders_enabled;
+                    shader_state.profile =
+                        crate::shader_pack::ShaderProfile::from_str(&settings.0.shader_profile);
+                    audio.muted = settings.0.muted;
+                    audio.clear_album_override();
+                    if pack_changed {
+                        crate::reload_resource_pack_assets(
+                            &settings.0,
+                            &mut assets.pack,
+                            &mut assets.item_icons,
+                            &mut assets.hud_sprites,
+                            &mut assets.render_assets,
+                            &mut assets.images,
+                            &mut assets.materials,
+                            &mut assets.std_materials,
+                        );
                     }
                 }
                 audio.play(Cue::UiClick);
@@ -4778,6 +4852,12 @@ fn parse_seed(raw: &str) -> u64 {
     if trimmed.eq_ignore_ascii_case("debug") || trimmed.eq_ignore_ascii_case("pbc-debug") {
         return crate::world::DEBUG_SHOWCASE_SEED;
     }
+    if trimmed.eq_ignore_ascii_case("sky") {
+        return crate::world::SKYBLOCK_SEED;
+    }
+    if trimmed.eq_ignore_ascii_case("flat") {
+        return crate::world::SUPERFLAT_SEED;
+    }
     if let Some(hex) = trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
@@ -5042,6 +5122,7 @@ pub fn update_stone_buttons(
 pub fn sync_menu_visibility(
     session: Res<GameSession>,
     menu: Res<MenuState>,
+    mc_ui: Res<crate::ui_mc::McUiState>,
     inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
     mut nodes: Query<
@@ -5087,7 +5168,7 @@ pub fn sync_menu_visibility(
     >,
 ) {
     let loading = session.screen == AppScreen::Loading;
-    let main_menu = session.screen == AppScreen::MainMenu;
+    let main_menu = session.screen == AppScreen::MainMenu && mc_ui.panel.is_none();
     let playing = session.screen == AppScreen::Playing;
 
     for (
@@ -5131,7 +5212,9 @@ pub fn sync_menu_visibility(
         } else if creative_p.is_some() {
             playing && inventory.open && !menu.open && !menu.options_open && settings.0.creative
         } else if pause_m.is_some() {
-            playing && menu.open && !menu.options_open
+            // MC-style settings panels replace the pause screen while open
+            // (otherwise the pause buttons show through the panel's gaps).
+            playing && menu.open && !menu.options_open && mc_ui.panel.is_none()
         } else {
             opts_m.is_some()
                 && menu.options_open

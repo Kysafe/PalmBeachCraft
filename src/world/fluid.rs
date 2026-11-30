@@ -184,6 +184,15 @@ fn spread_from(
                     changed,
                 );
                 return;
+            } else if block.is_falling_fluid() {
+                // Falling columns only fall: they must never spray sideways
+                // while more of the column hangs below them (that runaway
+                // spray is what used to flood edge waterfalls outward
+                // forever). Merge into the pool below; the fan-out happens
+                // once, when the column reaches solid ground (below).
+                if below_block.fluid_kind() == Some(kind) {
+                    return;
+                }
             }
         } else {
             // Do not let fluids leak into chunks that are not loaded yet.
