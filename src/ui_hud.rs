@@ -755,7 +755,7 @@ pub fn setup_ui(
                                 ));
                             });
 
-                        // Crafting 3x3 + Arrow + Output + Compact Quick Craft
+                        // Crafting 2x2 + Arrow + Output + Compact Quick Craft
                         panel
                             .spawn(Node {
                                 flex_direction: FlexDirection::Row,
@@ -771,7 +771,7 @@ pub fn setup_ui(
                                         ..default()
                                     })
                                     .with_children(|grid_col| {
-                                        for r in 0..3 {
+                                        for r in 0..2 {
                                             grid_col
                                                 .spawn(Node {
                                                     flex_direction: FlexDirection::Row,
@@ -779,8 +779,8 @@ pub fn setup_ui(
                                                     ..default()
                                                 })
                                                 .with_children(|row_node| {
-                                                    for c in 0..3 {
-                                                        let idx = r * 3 + c;
+                                                    for c in 0..2 {
+                                                        let idx = r * 2 + c;
                                                         spawn_slot_visual(
                                                             row_node,
                                                             SlotKind::CraftGrid(idx),
@@ -2728,10 +2728,10 @@ pub fn inventory_interactions(
     // 3. Crafting output slot
     if let Ok(interaction) = output_btn.single() {
         if *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left) {
-            if let Some(recipe_idx) = match_grid(&inv_state.crafting_grid, 3, &inv_state.recipes) {
+            if let Some(recipe_idx) = match_grid(&inv_state.crafting_grid, 2, &inv_state.recipes) {
                 let recipe = inv_state.recipes[recipe_idx].clone();
                 let mut grid = std::mem::take(&mut inv_state.crafting_grid);
-                inv_state.inventory.craft_grid(&mut grid, 3, &recipe);
+                inv_state.inventory.craft_grid(&mut grid, 2, &recipe);
                 inv_state.crafting_grid = grid;
                 audio.play(Cue::UiWoodClick);
             }
@@ -3073,7 +3073,7 @@ pub fn refresh_hud(
     // Prepare slot lookup once per frame
     let craft_output: Option<ItemStack> = if session.screen == AppScreen::Playing && inv_state.open
     {
-        match_grid(&inv_state.crafting_grid, 3, &inv_state.recipes)
+        match_grid(&inv_state.crafting_grid, 2, &inv_state.recipes)
             .map(|idx| inv_state.recipes[idx].output.clone())
     } else {
         None
