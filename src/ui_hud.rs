@@ -5042,6 +5042,7 @@ pub fn update_stone_buttons(
 pub fn sync_menu_visibility(
     session: Res<GameSession>,
     menu: Res<MenuState>,
+    mc_ui: Res<crate::ui_mc::McUiState>,
     inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
     mut nodes: Query<
@@ -5087,7 +5088,7 @@ pub fn sync_menu_visibility(
     >,
 ) {
     let loading = session.screen == AppScreen::Loading;
-    let main_menu = session.screen == AppScreen::MainMenu;
+    let main_menu = session.screen == AppScreen::MainMenu && mc_ui.panel.is_none();
     let playing = session.screen == AppScreen::Playing;
 
     for (
