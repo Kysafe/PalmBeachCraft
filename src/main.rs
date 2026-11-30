@@ -1534,12 +1534,14 @@ fn quick_save_shortcut(
 }
 
 fn update_shader_uniforms(
+    mut commands: Commands,
     day_time: Res<DayTime>,
     shader_state: Res<shader_pack::ShaderPackState>,
     settings: Res<RuntimeSettings>,
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
+    cameras: Query<Entity, With<Camera3d>>,
     mut last_sun: Local<f32>,
     mut last_water_ssr: Local<Option<bool>>,
 ) {
@@ -1562,6 +1564,20 @@ fn update_shader_uniforms(
     {
         *last_sun = sun_factor;
         *last_water_ssr = Some(use_water_ssr);
+        // Water SSR samples the screen-space transmission texture, which Bevy only
+        // populates (and binds as `view_transmission_texture`) when the camera has
+        // `ScreenSpaceTransmission`.
+        for cam_entity in &cameras {
+            if use_water_ssr {
+                commands
+                    .entity(cam_entity)
+                    .insert(bevy::pbr::ScreenSpaceTransmission::default());
+            } else {
+                commands
+                    .entity(cam_entity)
+                    .remove::<bevy::pbr::ScreenSpaceTransmission>();
+            }
+        }
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.extension.settings.enabled = enabled;
