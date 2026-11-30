@@ -115,12 +115,18 @@ pub fn chunk_block(c: &ChunkData, x: i32, y: i32, z: i32) -> Block {
     c.get(x, y, z)
 }
 
+/// Axis-aligned collision resolution against solid voxel cells. The
+/// `collision_top_at` callback returns a cell's collision top within its own
+/// cell in cell units (0..=1], or `None` when the cell does not collide.
+/// Partial tops (slabs, closed trapdoors) are walkable surfaces: their sides
+/// only block until the feet clear the top, and landing snaps the feet onto
+/// the surface itself.
 pub fn resolve_aabb(
     pos: Vec3,
     velocity: Vec3,
     half: Vec3,
     dt: f32,
-    solid: impl Fn(IVec3) -> bool,
+    collision_top_at: impl Fn(IVec3) -> Option<f32>,
 ) -> (Vec3, Vec3) {
     let mut position = pos;
     let mut resolved_velocity = velocity;
@@ -141,17 +147,28 @@ pub fn resolve_aabb(
             .floor()
             .as_ivec3();
 
+        let feet = position.y - half.y + epsilon;
         let mut hit_coord: Option<i32> = None;
+        let mut hit_surface: Option<f32> = None;
         for x in min.x..=max.x {
             for y in min.y..=max.y {
                 for z in min.z..=max.z {
                     let cell = IVec3::new(x, y, z);
-                    if !solid(cell) {
+                    let Some(cell_top) = collision_top_at(cell) else {
+                        continue;
+                    };
+                    let top = cell.y as f32 + cell_top;
+                    // Walk over partial blocks whose top face is already at or
+                    // below the feet (climbing onto slabs and trapdoors).
+                    if axis != 1 && feet >= top - 0.01 {
                         continue;
                     }
                     // Ignore blocks we were already penetrating so the player cannot get trapped.
                     let tol = 0.01;
-                    let leading_ok = if step > 0.0 {
+                    let leading_ok = if axis == 1 && step < 0.0 {
+                        // Falling only lands on surfaces at or below the feet.
+                        top <= feet + tol
+                    } else if step > 0.0 {
                         cell[axis] as f32 >= position[axis] + half[axis] - tol
                     } else {
                         (cell[axis] + 1) as f32 <= position[axis] - half[axis] + tol
@@ -159,21 +176,40 @@ pub fn resolve_aabb(
                     if !leading_ok {
                         continue;
                     }
-                    hit_coord = Some(match hit_coord {
-                        None => cell[axis],
-                        Some(prev) => {
-                            if step > 0.0 {
-                                prev.min(cell[axis])
-                            } else {
-                                prev.max(cell[axis])
+                    if axis == 1 && step < 0.0 {
+                        // Landing keeps the highest collision top so partial
+                        // blocks (slabs, trapdoors) support the player.
+                        hit_surface = Some(match hit_surface {
+                            None => top,
+                            Some(prev) => prev.max(top),
+                        });
+                    } else {
+                        hit_coord = Some(match hit_coord {
+                            None => cell[axis],
+                            Some(prev) => {
+                                if step > 0.0 {
+                                    prev.min(cell[axis])
+                                } else {
+                                    prev.max(cell[axis])
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             }
         }
 
-        if let Some(coord) = hit_coord {
+        if axis == 1 && step < 0.0 {
+            if let Some(surface) = hit_surface {
+                let snapped = surface + half.y + epsilon;
+                if snapped < position.y {
+                    position.y = snapped;
+                }
+                resolved_velocity.y = 0.0;
+            } else {
+                position = candidate;
+            }
+        } else if let Some(coord) = hit_coord {
             if step > 0.0 {
                 let snapped = coord as f32 - half[axis] - epsilon;
                 if snapped > position[axis] {
