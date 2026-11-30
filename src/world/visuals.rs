@@ -1,4 +1,4 @@
-use super::chunk::{GENERATED_BLOCKS, GENERATED_BLOCK_START_ID};
+use super::chunk::{GENERATED_BLOCKS, GENERATED_BLOCK_START_ID, TRAPDOOR_OPEN_START};
 
 /// Fixed atlas slot for the appended lava block's still texture.
 pub const LAVA_TEXTURE_SLOT: usize = 59;
@@ -76,8 +76,15 @@ impl Default for BlockTextureLayout {
 }
 
 /// Converts a persisted generated block ID to its append-only catalog index.
+/// Open trapdoor variants (the [`TRAPDOOR_OPEN_START`] range) map to their
+/// closed trapdoor's catalog index: they share its textures and flags.
 pub fn generated_block_index(block_id: u16) -> Option<usize> {
-    let index = block_id.checked_sub(GENERATED_BLOCK_START_ID)? as usize;
+    let raw = if block_id >= TRAPDOOR_OPEN_START {
+        block_id - TRAPDOOR_OPEN_START
+    } else {
+        block_id.checked_sub(GENERATED_BLOCK_START_ID)?
+    };
+    let index = raw as usize;
     (index < GENERATED_BLOCKS.len()).then_some(index)
 }
 

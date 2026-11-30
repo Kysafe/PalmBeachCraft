@@ -1799,6 +1799,7 @@ enum GeneratedGeometry {
     Stairs,
     PressurePlate,
     Trapdoor,
+    TrapdoorOpen,
     Door,
     Button,
     Rail,
@@ -1816,6 +1817,9 @@ enum GeneratedGeometry {
 }
 
 fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
+    if block.is_open_trapdoor() {
+        return Some(GeneratedGeometry::TrapdoorOpen);
+    }
     let id = generated_item_id(block)?;
     Some(if id == "enchanting_table" {
         GeneratedGeometry::EnchantingTable
@@ -1862,6 +1866,22 @@ fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
 
 fn occludes_full_cube_face(block: Block) -> bool {
     block.is_opaque_for_culling() && generated_geometry(block).is_none()
+}
+
+/// Collision box top of `block` within its own cell, in cell units (0..=1],
+/// or `None` when the block does not collide (air, fluids, decorations).
+/// Partial blocks such as slabs and closed trapdoors report their visual top
+/// so the player can stand and walk on their actual top face.
+pub fn collision_top(block: Block) -> Option<f32> {
+    if !block.solid() {
+        return None;
+    }
+    Some(match generated_geometry(block) {
+        Some(GeneratedGeometry::Slab | GeneratedGeometry::Cake) => 0.5,
+        Some(GeneratedGeometry::Trapdoor) => 0.1875,
+        Some(GeneratedGeometry::Farmland) => 0.9375,
+        _ => 1.0,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1940,16 +1960,20 @@ fn emit_generated_shape<S: MeshVoxelSource>(
             add_box!(0.0625, 0.0, 0.0625, 0.9375, 0.0625, 0.9375)
         }
         GeneratedGeometry::Trapdoor => add_box!(0.0, 0.0, 0.0, 1.0, 0.1875, 1.0),
+        GeneratedGeometry::TrapdoorOpen => {
+            // Open trapdoors stand as a thin vertical panel along the +z edge
+            // of the cell, mirroring the closed plate's footprint edge.
+            add_box!(0.0, 0.0, 0.8125, 1.0, 1.0, 1.0)
+        }
         GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625),
         GeneratedGeometry::Button => {
             add_box!(0.3125, 0.3125, 0.8125, 0.6875, 0.6875, 0.9375)
         }
         GeneratedGeometry::Rail => {
-            for x in [0.08, 0.32, 0.56, 0.80] {
-                add_box!(x, 0.0, 0.16, x + 0.12, 0.055, 0.84);
-            }
-            add_box!(0.0, 0.045, 0.19, 1.0, 0.13, 0.29);
-            add_box!(0.0, 0.045, 0.71, 1.0, 0.13, 0.81);
+            // Rails render as a flat sprite on the ground like Minecraft: a
+            // paper-thin plate shows the rail texture on top without building
+            // a raised 3D model with sleepers and side rails.
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.02, 1.0);
         }
         GeneratedGeometry::Fence => {
             add_box!(0.375, 0.0, 0.375, 0.625, 1.0, 0.625);

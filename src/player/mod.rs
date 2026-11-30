@@ -204,7 +204,7 @@ pub fn move_player(
         player.velocity,
         Vec3::new(0.3, 0.9, 0.3),
         dt,
-        |cell| world.0.block_at_world(cell.x, cell.y, cell.z).solid(),
+        |cell| crate::world::collision_top(world.0.block_at_world(cell.x, cell.y, cell.z)),
     );
     if in_water && !player.was_in_water {
         if pre_vy.abs() > 2.2 {
@@ -552,6 +552,27 @@ pub fn block_interaction(
             if let Ok(mut window) = windows.single_mut() {
                 window.visible = true;
                 window.grab_mode = bevy::window::CursorGrabMode::None;
+            }
+            return;
+        }
+
+        // Right-click toggles trapdoors between closed and open, like Minecraft.
+        if let Some(toggled) = target_block.toggle_trapdoor() {
+            if world
+                .0
+                .set_block_world(hit.block.x, hit.block.y, hit.block.z, toggled)
+            {
+                refresh_after_block_edit(
+                    hit.block,
+                    player_chunk,
+                    &mut world.0,
+                    &render_assets,
+                    &mut meshes,
+                    &mut commands,
+                    &chunk_queries,
+                    &mut ctx.entity_map,
+                );
+                ctx.audio.play(crate::audio::Cue::UiWoodClick);
             }
             return;
         }

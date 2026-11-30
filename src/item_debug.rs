@@ -98,6 +98,12 @@ pub fn block_item_id(block: Block) -> String {
     if let Some(&(item, _)) = PLACEABLE_BLOCK_ITEMS.iter().find(|&&(_, b)| b == block) {
         return item.to_string();
     }
+    if let Some(info) = block.generated_info() {
+        if block.is_open_trapdoor() {
+            return format!("{}_open", info.item_id);
+        }
+        return info.item_id.to_string();
+    }
     if let Some(drop) = block.drop_item() {
         return drop.to_string();
     }

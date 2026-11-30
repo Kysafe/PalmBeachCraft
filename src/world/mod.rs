@@ -19,6 +19,6 @@ pub use chunk::{
 pub use fluid::{FluidSimulationClock, FluidTickResult};
 pub(crate) use fluid::simulate_queued as simulate_fluid_updates;
 pub use mesh::{
-    build_chunk_mesh, build_chunk_mesh_with_borders, ChunkBorders, ChunkMesh, ChunkMeshes,
-    ChunkRtSourceMesh, ChunkWaterMesh,
+    build_chunk_mesh, build_chunk_mesh_with_borders, collision_top, ChunkBorders, ChunkMesh,
+    ChunkMeshes, ChunkRtSourceMesh, ChunkWaterMesh,
 };
