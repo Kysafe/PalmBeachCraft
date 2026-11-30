@@ -549,7 +549,6 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(bevy::input::InputPlugin)
         .insert_gizmo_config(
             ChunkWireframeGizmos,
             GizmoConfig {
