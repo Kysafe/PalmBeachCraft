@@ -1919,6 +1919,9 @@ pub fn collision_top(block: Block) -> Option<f32> {
             | GeneratedGeometry::DaylightDetector,
         ) => 0.5,
         Some(GeneratedGeometry::Trapdoor) => 0.1875,
+        // Open doors and trapdoors must let the player walk through — that is
+        // the whole point of opening them.
+        Some(GeneratedGeometry::DoorOpen | GeneratedGeometry::TrapdoorOpen) => return None,
         Some(GeneratedGeometry::Farmland) => 0.9375,
         _ => 1.0,
     })
@@ -2033,8 +2036,10 @@ fn emit_generated_shape<S: MeshVoxelSource>(
             // of the cell, mirroring the closed plate's footprint edge.
             add_box!(0.0, 0.0, 0.8125, 1.0, 1.0, 1.0)
         }
-        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.4375, 1.0, 2.0, 0.5625),
-        GeneratedGeometry::DoorOpen => add_box!(0.4375, 0.0, 0.0, 0.5625, 2.0, 1.0),
+        // Closed doors hang on the +z edge (like Minecraft); open doors swing
+        // flat against the -x wall of the cell so the doorway stays passable.
+        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.8125, 1.0, 2.0, 1.0),
+        GeneratedGeometry::DoorOpen => add_box!(0.0, 0.0, 0.0, 0.1875, 2.0, 1.0),
         GeneratedGeometry::Beacon => {
             // Glass shell (face slots carry block/glass) around the beacon
             // core texture, matching the Minecraft look.
