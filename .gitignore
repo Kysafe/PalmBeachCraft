@@ -5,3 +5,5 @@ resourcepacks/**
 !resourcepacks/.keep
 mods/**
 !mods/.keep
+debug_reports/
+__pycache__/

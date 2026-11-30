@@ -6,6 +6,10 @@ import bevy_render::view::View;
 import bevy_solari::scene::bindings::{
     trace_ray,
     resolve_ray_hit_full,
+    materials,
+    material_ids,
+    textures,
+    samplers,
 };
 
 enable wgpu_ray_query;
@@ -91,6 +95,22 @@ fn eval_sky_radiance(
     return max(sky, vec3<f32>(0.004));
 }
 
+// Alpha of the occluder texel at a ray hit. Cutout blocks (leaves, flowers,
+// grates, panes) and transparent blocks must shape shadows like their textures
+// instead of casting full squares.
+fn occluder_alpha(ray_hit: RayIntersection, uv: vec2<f32>) -> f32 {
+    let material = materials[material_ids[ray_hit.instance_custom_data]];
+    if material.base_color_texture_id == 0xFFFFFFFFu {
+        return 1.0;
+    }
+    return textureSampleLevel(
+        textures[material.base_color_texture_id],
+        samplers[material.base_color_texture_id],
+        uv,
+        0.0,
+    ).a;
+}
+
 fn trace_sun_transmittance(
     origin: vec3<f32>,
     geom_normal: vec3<f32>,
@@ -98,7 +118,7 @@ fn trace_sun_transmittance(
 ) -> vec3<f32> {
     var cur_origin = origin + geom_normal * 0.028;
     var transmittance = vec3<f32>(1.0);
-    for (var step = 0u; step < 2u; step = step + 1u) {
+    for (var step = 0u; step < 3u; step = step + 1u) {
         let hit = trace_ray(cur_origin, ray_dir, 0.015, 220.0, RAY_FLAG_NONE);
         if hit.kind == RAY_QUERY_INTERSECTION_NONE {
             return transmittance;
@@ -107,6 +127,12 @@ fn trace_sun_transmittance(
         if resolved.material.roughness < WATER_ROUGHNESS_CUTOFF {
             // Translucent water surface: tint underwater sunlight cool aqua and continue testing terrain above!
             transmittance *= vec3<f32>(0.74, 0.91, 1.0) * 0.84;
+            cur_origin = resolved.world_position + ray_dir * 0.045;
+            continue;
+        }
+        if occluder_alpha(hit, resolved.uv) < 0.5 {
+            // Cutout texel (leaf hole, flower gaps, grate holes): sunlight
+            // passes through, shaping the shadow like the texture.
             cur_origin = resolved.world_position + ray_dir * 0.045;
             continue;
         }
@@ -135,15 +161,22 @@ fn shade_reflected_hit(
     let ndotl = max(dot(n, sun_dir), 0.0);
     var sun_vis = 0.0;
     if ndotl > 0.01 && sun_factor > 0.02 {
-        let sh = trace_ray(
-            hit.world_position + hit.geometric_world_normal * 0.035,
-            sun_dir,
-            0.02,
-            160.0,
-            RAY_FLAG_TERMINATE_ON_FIRST_HIT,
-        );
-        if sh.kind == RAY_QUERY_INTERSECTION_NONE {
-            sun_vis = 1.0;
+        var shadow_origin = hit.world_position + hit.geometric_world_normal * 0.035;
+        sun_vis = 1.0;
+        for (var step = 0u; step < 3u; step = step + 1u) {
+            let sh = trace_ray(shadow_origin, sun_dir, 0.02, 160.0, RAY_FLAG_NONE);
+            if sh.kind == RAY_QUERY_INTERSECTION_NONE {
+                break;
+            }
+            let sh_resolved = resolve_ray_hit_full(sh);
+            if sh_resolved.material.roughness < WATER_ROUGHNESS_CUTOFF
+                || occluder_alpha(sh, sh_resolved.uv) < 0.5
+            {
+                shadow_origin = sh_resolved.world_position + sun_dir * 0.045;
+                continue;
+            }
+            sun_vis = 0.0;
+            break;
         }
     }
 

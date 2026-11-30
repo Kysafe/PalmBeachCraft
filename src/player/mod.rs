@@ -66,6 +66,7 @@ pub fn mouse_look(
     keys: Res<ButtonInput<KeyCode>>,
     menu: Res<crate::MenuState>,
     inventory_ui: Res<crate::InventoryState>,
+    item_debug: Res<crate::item_debug::ItemDebugState>,
     session: Res<crate::GameSession>,
 ) {
     let Ok((mut transform, mut player)) = query.single_mut() else {
@@ -75,6 +76,7 @@ pub fn mouse_look(
         || keys.just_pressed(KeyCode::Escape)
         || menu.open
         || inventory_ui.open
+        || crate::item_debug::is_open(&item_debug)
     {
         return;
     }
@@ -93,6 +95,7 @@ pub fn move_player(
     settings: Res<crate::RuntimeSettings>,
     menu: Res<crate::MenuState>,
     inventory_ui: Res<crate::InventoryState>,
+    item_debug: Res<crate::item_debug::ItemDebugState>,
     session: Res<crate::GameSession>,
     mut audio: ResMut<crate::audio::AudioState>,
     mut query: Query<(&mut Transform, &mut Player, &mut PlayerInput)>,
@@ -100,7 +103,11 @@ pub fn move_player(
     let Ok((mut transform, mut player, mut input)) = query.single_mut() else {
         return;
     };
-    if session.screen != crate::AppScreen::Playing || menu.open || inventory_ui.open {
+    if session.screen != crate::AppScreen::Playing
+        || menu.open
+        || inventory_ui.open
+        || crate::item_debug::is_open(&item_debug)
+    {
         return;
     }
 
@@ -197,7 +204,7 @@ pub fn move_player(
         player.velocity,
         Vec3::new(0.3, 0.9, 0.3),
         dt,
-        |cell| world.0.block_at_world(cell.x, cell.y, cell.z).solid(),
+        |cell| crate::world::collision_top(world.0.block_at_world(cell.x, cell.y, cell.z)),
     );
     if in_water && !player.was_in_water {
         if pre_vy.abs() > 2.2 {
@@ -318,6 +325,7 @@ pub struct BlockCtx<'w> {
     pub audio: ResMut<'w, crate::audio::AudioState>,
     pub mining_state: ResMut<'w, MiningState>,
     pub entity_map: ResMut<'w, crate::ChunkEntityMap>,
+    pub item_debug: ResMut<'w, crate::item_debug::ItemDebugState>,
 }
 
 pub fn block_interaction(
@@ -338,7 +346,11 @@ pub fn block_interaction(
     let Ok((transform, mut player)) = player_query.single_mut() else {
         return;
     };
-    if ctx.session.screen != crate::AppScreen::Playing || ctx.menu.open || ctx.inventory_ui.open {
+    if ctx.session.screen != crate::AppScreen::Playing
+        || ctx.menu.open
+        || ctx.inventory_ui.open
+        || crate::item_debug::is_open(&ctx.item_debug)
+    {
         player.mining = 0.0;
         ctx.mining_state.target = None;
         ctx.mining_state.dig_sound_timer = 0.0;
@@ -516,12 +528,51 @@ pub fn block_interaction(
 
     // Placing / Interacting (Right Click)
     if mouse.just_pressed(MouseButton::Right) {
+        // Item debug tool: right-click a block with a stone hoe in a creative
+        // debug-seed world to open the item report dialog.
+        let held_path = selected_item_id.as_deref().and_then(|id| id.rsplit(':').next());
+        if held_path == Some(crate::item_debug::TOOL_ITEM_ID)
+            && crate::item_debug::is_debug_tool_world(&settings.0, &ctx.session)
+        {
+            ctx.item_debug.open(
+                crate::item_debug::block_item_id(target_block),
+                target_block.0,
+                (hit.block.x, hit.block.y, hit.block.z),
+                transform.translation,
+            );
+            if let Ok(mut window) = windows.single_mut() {
+                window.visible = true;
+                window.grab_mode = bevy::window::CursorGrabMode::None;
+            }
+            return;
+        }
         if target_block == crate::world::Block::CRAFTING_TABLE && !keys.pressed(KeyCode::ShiftLeft)
         {
             ctx.inventory_ui.open = true;
             if let Ok(mut window) = windows.single_mut() {
                 window.visible = true;
                 window.grab_mode = bevy::window::CursorGrabMode::None;
+            }
+            return;
+        }
+
+        // Right-click toggles trapdoors and doors between closed and open, like Minecraft.
+        if let Some(toggled) = target_block.toggle_openable() {
+            if world
+                .0
+                .set_block_world(hit.block.x, hit.block.y, hit.block.z, toggled)
+            {
+                refresh_after_block_edit(
+                    hit.block,
+                    player_chunk,
+                    &mut world.0,
+                    &render_assets,
+                    &mut meshes,
+                    &mut commands,
+                    &chunk_queries,
+                    &mut ctx.entity_map,
+                );
+                ctx.audio.play(crate::audio::Cue::UiWoodClick);
             }
             return;
         }

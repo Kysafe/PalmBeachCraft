@@ -70,19 +70,21 @@ pub fn active_backend_label() -> String {
 pub struct FsrUpscale {
     pub scale: f32,
     pub sharpness: f32,
+    pub temporal_ffx: bool,
     pub reset: bool,
 }
 
 impl FsrUpscale {
     #[allow(dead_code)]
     pub fn new(scale: f32) -> Self {
-        Self::with_sharpness(scale, 0.45)
+        Self::with_sharpness(scale, 0.45, false)
     }
 
-    pub fn with_sharpness(scale: f32, sharpness: f32) -> Self {
+    pub fn with_sharpness(scale: f32, sharpness: f32, temporal_ffx: bool) -> Self {
         Self {
             scale: scale.clamp(0.33, 0.99),
             sharpness: sharpness.clamp(0.0, 1.0),
+            temporal_ffx,
             reset: true,
         }
     }
@@ -121,7 +123,10 @@ impl Plugin for FsrUpscalePlugin {
         };
         render_app
             .add_systems(RenderStartup, init_fsr_pipeline)
-            .add_systems(ExtractSchedule, extract_fsr)
+            .add_systems(
+                ExtractSchedule,
+                extract_fsr.after(bevy::render::camera::extract_cameras),
+            )
             .add_systems(
                 Render,
                 (
@@ -237,7 +242,16 @@ fn compute_render_and_target_size(
     Some((render_size, target_size))
 }
 
+fn mip_bias_for_sizes(render_size: UVec2, target_size: UVec2, temporal_ffx: bool) -> f32 {
+    if temporal_ffx {
+        (render_size.x as f32 / target_size.x as f32).log2() - 1.0
+    } else {
+        -((target_size.x as f32 / render_size.x as f32).log2()) - 0.25
+    }
+}
+
 fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
+    let ffx_available = ffx_active();
     let mut cameras = main_world
         .query_filtered::<(RenderEntity, &Camera, Option<&mut FsrUpscale>), With<Camera3d>>();
     for (render_entity, camera, fsr) in cameras.iter_mut(&mut main_world) {
@@ -246,7 +260,28 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
         };
         if let Some(mut fsr) = fsr {
             if camera.is_active && fsr.scale < 0.999 {
-                ec.insert(*fsr);
+                let mut extracted = *fsr;
+                extracted.temporal_ffx &= ffx_available;
+                let sized_target = camera
+                    .physical_target_size()
+                    .or_else(|| camera.physical_viewport_size())
+                    .filter(|size| size.x >= 64 && size.y >= 64);
+                if let Some(target_size) = sized_target {
+                    let scale = extracted.scale.clamp(0.33, 0.99);
+                    let render_size = UVec2::new(
+                        quantize_render_dim(target_size.x, scale),
+                        quantize_render_dim(target_size.y, scale),
+                    );
+                    let mip_bias =
+                        mip_bias_for_sizes(render_size, target_size, extracted.temporal_ffx);
+                    ec.insert((
+                        extracted,
+                        MainPassResolutionOverride(render_size),
+                        MipBias(mip_bias),
+                    ));
+                } else {
+                    ec.insert(extracted);
+                }
                 fsr.reset = false;
                 continue;
             }
@@ -276,6 +311,9 @@ fn sync_ffx_contexts(world: &mut World) {
     let desired_views: Vec<(Entity, UVec2, UVec2)> = fsr_query
         .iter(world)
         .filter_map(|(entity, camera, view, fsr)| {
+            if !fsr.temporal_ffx {
+                return None;
+            }
             let (render_size, target_size) = compute_render_and_target_size(camera, view, fsr)?;
             Some((entity, render_size, target_size))
         })
@@ -295,6 +333,7 @@ fn prepare_fsr_view(
         &ExtractedView,
         &FsrUpscale,
         Option<&mut MipBias>,
+        Option<&mut MainPassResolutionOverride>,
         Option<&mut TemporalJitter>,
         Option<&mut FsrGpuUniform>,
     )>,
@@ -304,7 +343,17 @@ fn prepare_fsr_view(
     #[cfg(target_os = "windows")]
     let ffx_enabled = ffx_runtime.is_some();
 
-    for (entity, camera, view, fsr, mip_bias, temporal_jitter, gpu_uniform) in &mut views {
+    for (
+        entity,
+        camera,
+        view,
+        fsr,
+        mip_bias,
+        resolution_override,
+        temporal_jitter,
+        gpu_uniform,
+    ) in &mut views
+    {
         let Some((render_size, target_size)) = compute_render_and_target_size(camera, view, fsr)
         else {
             continue;
@@ -314,12 +363,8 @@ fn prepare_fsr_view(
             + (render_size.y as f32 / target_size.y as f32))
             * 0.5;
 
-        // AMD FSR 3/4 official mip bias formula: log2(render / display) - 1.0
-        let mip_bias_val = if ffx_enabled {
-            (render_size.x as f32 / target_size.x as f32).log2() - 1.0
-        } else {
-            -((target_size.x as f32 / render_size.x as f32).log2()) - 0.25
-        };
+        let use_temporal_ffx = ffx_enabled && fsr.temporal_ffx;
+        let mip_bias_val = mip_bias_for_sizes(render_size, target_size, use_temporal_ffx);
 
         if let Some(mut mb) = mip_bias {
             mb.0 = mip_bias_val;
@@ -327,25 +372,33 @@ fn prepare_fsr_view(
             commands.entity(entity).insert(MipBias(mip_bias_val));
         }
 
+        if let Some(mut res_ov) = resolution_override {
+            res_ov.0 = render_size;
+        } else {
+            commands
+                .entity(entity)
+                .insert(MainPassResolutionOverride(render_size));
+        }
+
         #[cfg(target_os = "windows")]
-        if let Some(runtime) = ffx_runtime.as_deref() {
-            if let Some((jitter, provider_name)) =
-                runtime.prepare_view_jitter(entity, render_size, target_size)
-            {
-                set_provider_label(format!("AMD FSR {provider_name} (VK)"));
-                if let Some(mut tj) = temporal_jitter {
-                    tj.offset = jitter;
-                } else {
-                    commands.entity(entity).insert(TemporalJitter { offset: jitter });
+        if use_temporal_ffx {
+            if let Some(runtime) = ffx_runtime.as_deref() {
+                if let Some((jitter, provider_name)) =
+                    runtime.prepare_view_jitter(entity, render_size, target_size)
+                {
+                    set_provider_label(format!("AMD FSR {provider_name} (VK)"));
+                    if let Some(mut tj) = temporal_jitter {
+                        tj.offset = jitter;
+                    } else {
+                        commands.entity(entity).insert(TemporalJitter { offset: jitter });
+                    }
                 }
             }
+        } else {
+            set_provider_label(String::from("Spatial EASU+RCAS"));
         }
         #[cfg(not(target_os = "windows"))]
         let _ = temporal_jitter;
-
-        commands
-            .entity(entity)
-            .insert(MainPassResolutionOverride(render_size));
 
         // Keep spatial fallback uniform up to date for warm-up frames & non-Vulkan backends.
         let rcas_boost = ((1.0 - eff_scale) * 0.75 + 0.24).clamp(0.25, 0.62);
@@ -447,7 +500,8 @@ fn fsr_upscale(
     let mut acquired_post_write = None;
 
     #[cfg(target_os = "windows")]
-    if let (Some(runtime), Some(adapter), Some(override_res), Some(prepass)) = (
+    if let (true, Some(runtime), Some(adapter), Some(override_res), Some(prepass)) = (
+        fsr.temporal_ffx,
         ffx_runtime.as_deref(),
         render_adapter.as_deref(),
         resolution_override,

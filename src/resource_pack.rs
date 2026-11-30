@@ -1637,26 +1637,68 @@ fn generate_normal_height_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
 }
 
 /// Generate an ORM (R = AO, G = Roughness, B = Metallic, A = 255) tile for PBR.
+/// True for solid metal/gem blocks that should look polished and reflective
+/// in RT/PT (and PBR raster) modes.
+fn is_solid_metal_block(path: &str) -> bool {
+    const METAL_BLOCKS: [&str; 12] = [
+        "gold_block",
+        "iron_block",
+        "copper_block",
+        "netherite_block",
+        "emerald_block",
+        "diamond_block",
+        "lapis_block",
+        "redstone_block",
+        "raw_iron_block",
+        "raw_gold_block",
+        "raw_copper_block",
+        "iron_bars",
+    ];
+    METAL_BLOCKS.iter().any(|name| path.contains(name))
+}
+
+/// True for ore textures whose flecks should catch torchlight like in the
+/// vanilla game (diamonds, metals, redstone and so on).
+fn is_glossy_ore(path: &str) -> bool {
+    const ORE_NAMES: [&str; 9] = [
+        "diamond_ore",
+        "emerald_ore",
+        "gold_ore",
+        "iron_ore",
+        "copper_ore",
+        "redstone_ore",
+        "lapis_ore",
+        "coal_ore",
+        "amethyst",
+    ];
+    ORE_NAMES.iter().any(|name| path.contains(name))
+}
+
 fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
     let w = tile.width();
     let h = tile.height();
     let mut out = RgbaImage::new(w, h);
 
-    let (base_rough, base_metal): (f32, f32) = if path.contains("water") {
-        (0.06, 0.0)
+    let (base_rough, base_metal, solid_metal): (f32, f32, bool) = if path.contains("water") {
+        (0.06, 0.0, false)
     } else if path.contains("ice") {
-        (0.12, 0.0)
-    } else if path.contains("diamond_ore") || path.contains("iron_ore") {
-        (0.62, 0.15)
+        (0.12, 0.0, false)
+    } else if is_solid_metal_block(path) {
+        // Solid metals: polished and fully metallic so they reflect light.
+        (0.22, 1.0, true)
+    } else if is_glossy_ore(path) {
+        // Ore matrices stay stony, but the bright flecks are glossy and
+        // metallic so torchlight glints off them in caves.
+        (0.42, 0.9, false)
     } else if path.contains("stone") || path.contains("cobble") || path.contains("coal") {
-        (0.80, 0.0)
+        (0.80, 0.0, false)
     } else if path.contains("log") || path.contains("planks") || path.contains("crafting_table") {
-        (0.82, 0.0)
+        (0.82, 0.0, false)
     } else if path.contains("snow") {
-        (0.88, 0.0)
+        (0.88, 0.0, false)
     } else {
         // Grass, dirt, sand, leaves, foliage — keep matte so night lighting does not look glossy
-        (0.96, 0.0)
+        (0.96, 0.0, false)
     };
 
     for y in 0..h {
@@ -1665,13 +1707,20 @@ fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
             let lum = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32) / 255.0;
             // Crevices (darker pixels) get slightly higher roughness & subtle micro-AO
             let ao = (0.80 + 0.20 * lum).clamp(0.60, 1.0);
-            let min_rough = if base_rough >= 0.90 { 0.88 } else { 0.04 };
-            let rough = (base_rough + (0.5 - lum) * 0.10).clamp(min_rough, 0.99);
-            // Only shiny ore flecks get metallic boost
-            let metal = if base_metal > 0.0 && lum > 0.62 {
-                0.65
+            let (rough, metal) = if solid_metal {
+                (
+                    (base_rough + (0.5 - lum) * 0.10).clamp(0.04, 0.99),
+                    1.0,
+                )
+            } else if base_metal > 0.0 && lum > 0.62 {
+                // Bright ore flecks: glossy and strongly metallic.
+                ((base_rough - 0.22).clamp(0.04, 0.99), base_metal)
             } else {
-                0.0
+                let min_rough = if base_rough >= 0.90 { 0.88 } else { 0.04 };
+                (
+                    (base_rough + (0.5 - lum) * 0.10).clamp(min_rough, 0.99),
+                    0.0,
+                )
             };
 
             out.put_pixel(

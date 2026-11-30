@@ -125,10 +125,10 @@ pub const GENERATED_BLOCKS: &[GeneratedBlockInfo] = &[
     },
     GeneratedBlockInfo {
         item_id: "amethyst_cluster",
-        solid: true,
+        solid: false,
         opaque: false,
         leaves: false,
-        decoration: false,
+        decoration: true,
     },
     GeneratedBlockInfo {
         item_id: "ancient_debris",

@@ -25,6 +25,11 @@ fn is_foliage(b: Block) -> bool {
     b.is_leaves()
 }
 
+fn is_redstone_ore(b: Block) -> bool {
+    b.generated_info()
+        .is_some_and(|info| info.item_id.ends_with("redstone_ore"))
+}
+
 #[inline]
 fn light_through(b: Block, nl: u8) -> u8 {
     if b.is_opaque() {
@@ -58,6 +63,9 @@ fn seed_chunk_columns(
                     14
                 } else if b.is_lava() {
                     15
+                } else if is_redstone_ore(b) {
+                    // Redstone ore glows faintly in the vanilla game too.
+                    9
                 } else {
                     0
                 };
@@ -223,6 +231,9 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                     14
                 } else if b.is_lava() {
                     15
+                } else if is_redstone_ore(b) {
+                    // Redstone ore glows faintly in the vanilla game too.
+                    9
                 } else {
                     0
                 };

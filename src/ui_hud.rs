@@ -1085,71 +1085,8 @@ pub fn setup_ui(
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
         ))
         .with_children(|root| {
-            root.spawn((
-                DynamicText::TranslatedLabel(LabelKey::PauseTitle),
-                Text::new("Game Menu"),
-                TextFont {
-                    font_size: FontSize::Px(26.0),
-                    ..default()
-                },
-                TextColor(Color::WHITE),
-            ));
-
-            root.spawn((
-                Node {
-                    width: Val::Percent(100.0),
-                    padding: UiRect::vertical(Val::Px(28.0)),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: Val::Px(10.0),
-                    border: UiRect::vertical(Val::Px(1.5)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.04, 0.04, 0.06, 0.68)),
-                BorderColor::all(Color::srgba(0.75, 0.78, 0.85, 0.45)),
-            ))
-            .with_children(|band| {
-                spawn_stone_action_btn(
-                    band,
-                    StoneTextKey::BackToGame,
-                    "Back to Game",
-                    PauseBtn::BackToGame,
-                    Val::Px(340.0),
-                    42.0,
-                );
-                spawn_stone_action_btn(
-                    band,
-                    StoneTextKey::Options,
-                    "Options...",
-                    PauseBtn::OpenOptions,
-                    Val::Px(340.0),
-                    42.0,
-                );
-                spawn_stone_action_btn(
-                    band,
-                    StoneTextKey::SaveWorld,
-                    "Save World",
-                    PauseBtn::SaveWorld,
-                    Val::Px(340.0),
-                    42.0,
-                );
-                spawn_stone_action_btn(
-                    band,
-                    StoneTextKey::SaveAndQuit,
-                    "Save & Main Menu",
-                    PauseBtn::SaveAndQuitToTitle,
-                    Val::Px(340.0),
-                    42.0,
-                );
-                spawn_stone_action_btn(
-                    band,
-                    StoneTextKey::ExitGame,
-                    "Exit Game",
-                    PauseBtn::Quit,
-                    Val::Px(340.0),
-                    42.0,
-                );
-            });
+            // Minecraft-faithful "Menu gry" layout (see TODO/aaa.txt).
+            crate::ui_mc::spawn_pause_menu(root);
         });
 
     // 7. Options Modal (centered title, translucent band with top/bottom dividers, underlined section headers, 2-col stone buttons, bottom Apply/Cancel)
@@ -1585,75 +1522,9 @@ pub fn setup_ui(
                                 });
                         });
 
-                    // Main Menu Stone Buttons: Singleplayer / Multiplayer / Mods / (Options | Language) / Exit
-                    stack
-                        .spawn(Node {
-                            flex_direction: FlexDirection::Column,
-                            width: Val::Px(440.0),
-                            row_gap: Val::Px(10.0),
-                            ..default()
-                        })
-                        .with_children(|col| {
-                            spawn_stone_action_btn(
-                                col,
-                                StoneTextKey::Singleplayer,
-                                "Singleplayer",
-                                MainMenuBtn::OpenSingleplayer,
-                                Val::Percent(100.0),
-                                44.0,
-                            );
-                            spawn_stone_action_btn(
-                                col,
-                                StoneTextKey::Multiplayer,
-                                "Multiplayer",
-                                MainMenuBtn::OpenMultiplayer,
-                                Val::Percent(100.0),
-                                44.0,
-                            );
-                            spawn_stone_action_btn(
-                                col,
-                                StoneTextKey::Mods,
-                                "Mods",
-                                MainMenuBtn::OpenMods,
-                                Val::Percent(100.0),
-                                44.0,
-                            );
-
-                            col.spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                width: Val::Percent(100.0),
-                                column_gap: Val::Px(10.0),
-                                margin: UiRect::top(Val::Px(6.0)),
-                                ..default()
-                            })
-                            .with_children(|row| {
-                                spawn_stone_action_btn(
-                                    row,
-                                    StoneTextKey::Options,
-                                    "Options...",
-                                    MainMenuBtn::OpenOptions,
-                                    Val::Percent(50.0),
-                                    44.0,
-                                );
-                                spawn_stone_action_btn(
-                                    row,
-                                    StoneTextKey::LanguageTitle,
-                                    "Language: EN",
-                                    MainMenuBtn::ToggleLanguage,
-                                    Val::Percent(50.0),
-                                    44.0,
-                                );
-                            });
-
-                            spawn_stone_action_btn(
-                                col,
-                                StoneTextKey::ExitGame,
-                                "Exit",
-                                MainMenuBtn::Quit,
-                                Val::Percent(100.0),
-                                44.0,
-                            );
-                        });
+                    // Minecraft-faithful main menu buttons (see TODO/aaa.txt):
+                    // Jeden gracz / Wielu graczy / Realms / (Opcje… | Wyjdź z gry)
+                    crate::ui_mc::spawn_title_buttons(stack);
                 });
 
                 page.spawn((
@@ -2623,8 +2494,18 @@ pub fn toggle_pause(
     mut session: ResMut<GameSession>,
     mut menu: ResMut<MenuState>,
     mut inventory: ResMut<InventoryState>,
+    mut mc_ui: ResMut<crate::ui_mc::McUiState>,
+    item_debug: Res<crate::item_debug::ItemDebugState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
+    // Minecraft-style menu panels (Opcje/Ustawienia grafiki/Sterowanie) take
+    // Esc first: sub-panel steps back to the hub, hub closes.
+    if mc_ui.panel.is_some() {
+        if keys.just_pressed(KeyCode::Escape) {
+            crate::ui_mc::esc_back(&mut mc_ui);
+        }
+        return;
+    }
     if session.screen == AppScreen::MainMenu {
         if menu.options_open && keys.just_pressed(KeyCode::Escape) {
             menu.options_open = false;
@@ -2644,6 +2525,10 @@ pub fn toggle_pause(
         return;
     }
     if session.screen != AppScreen::Playing {
+        return;
+    }
+    if crate::item_debug::is_open(&item_debug) {
+        // The item-debug dialog handles Escape/E itself; keep gameplay paused.
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -2695,10 +2580,16 @@ pub fn handle_hotbar(
     mut wheel: MessageReader<MouseWheel>,
     session: Res<GameSession>,
     menu: Res<MenuState>,
+    item_debug: Res<crate::item_debug::ItemDebugState>,
     mut inventory: ResMut<InventoryState>,
     mut player_query: Query<&mut Player>,
 ) {
-    if session.screen != AppScreen::Playing || menu.open || menu.options_open || inventory.open {
+    if session.screen != AppScreen::Playing
+        || menu.open
+        || menu.options_open
+        || inventory.open
+        || crate::item_debug::is_open(&item_debug)
+    {
         wheel.clear();
         return;
     }
@@ -3755,9 +3646,6 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, next);
             }
             DynamicText::OptionValue(id) => {
-                if !menu.options_open {
-                    continue;
-                }
                 let next = format_option_label(id, opt_view, &pack, &shader_state, &day_time, &audio);
                 set_text_if_changed(&mut text, &next);
             }
@@ -4380,9 +4268,8 @@ pub fn options_actions(
     btns: Query<(&Interaction, &OptionAction)>,
     mut pages: Query<(&OptionsPage, &mut Node)>,
 ) {
-    if !menu.options_open {
-        return;
-    }
+    // Runs also while the Minecraft-style panels are open (their cycle
+    // buttons reuse OptionAction); hidden buttons never produce clicks.
     let left_click = mouse.just_pressed(MouseButton::Left);
     let right_click = mouse.just_pressed(MouseButton::Right);
     if !left_click && !right_click {

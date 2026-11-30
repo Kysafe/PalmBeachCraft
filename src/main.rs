@@ -3,6 +3,7 @@ use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod render_engine;
 mod inventory_crafting;
+mod item_debug;
 mod lighting;
 mod modding;
 mod physics;
@@ -13,6 +14,7 @@ mod settings;
 mod shader_pack;
 mod sky;
 mod ui_hud;
+mod ui_mc;
 mod world;
 
 use bevy::camera::{
@@ -105,7 +107,9 @@ pub struct WorldState(pub VoxelWorld);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AppScreen {
+    /// Logo video splash — plays before the first loading screen in builds.
     #[default]
+    Logo,
     Loading,
     MainMenu,
     Playing,
@@ -497,6 +501,7 @@ fn main() {
         .insert_resource(MenuMicroscene::default())
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
+        .insert_resource(item_debug::ItemDebugState::default())
         .insert_resource(ui_hud::FpsTracker::default())
         .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
@@ -563,7 +568,18 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
         ))
-        .add_systems(Startup, (render_engine::initialize, setup, ui_hud::setup_ui).chain())
+        .add_systems(
+            Startup,
+            (
+                render_engine::initialize,
+                setup,
+                ui_hud::setup_ui,
+                ui_mc::setup_mc_font,
+                ui_mc::setup_logo_splash,
+                ui_mc::setup_mc_panels,
+            )
+                .chain(),
+        )
         // Evaluate chunk visibility using the last completed frame's camera data.
         // PreUpdate avoids the PostUpdate UI/visibility ordering conflict around
         // UiSystems::PostLayout caused by the former before/after constraints.
@@ -590,6 +606,14 @@ fn main() {
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::handle_hotbar)
                     .after(ui_hud::inventory_interactions),
+                ui_mc::play_logo_splash.before(ui_hud::update_loading_screen),
+                ui_mc::mc_button_hover,
+                ui_mc::apply_mc_font,
+                ui_mc::mc_nav_actions,
+                ui_mc::sync_mc_visibility
+                    .after(ui_mc::mc_nav_actions)
+                    .after(ui_hud::toggle_pause)
+                    .after(ui_hud::sync_menu_visibility),
                 ui_hud::apply_fov,
             ),
         )
@@ -625,6 +649,8 @@ fn main() {
                 sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks,
+                item_debug::handle_report_input.after(ui_hud::toggle_pause),
+                item_debug::sync_dialog_ui,
             ),
         )
         .add_systems(Last, pace_frame_rate)
@@ -905,7 +931,13 @@ fn setup(
 
     let use_water_ssr = shader_state.enabled
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
-        && !render_engine::rt_reflections_active();
+        && !render_engine::rt_reflections_active()
+        && !render_engine::fsr_active_for(&settings.0);
+    let water_effects = if use_water_ssr {
+        active_effects
+    } else {
+        active_effects & !ShaderEffect::WaterSsr.bit()
+    };
     let water_material = materials.add(shader_pack::VoxelMaterial {
         base: StandardMaterial {
             base_color: Color::srgba(1.0, 1.0, 1.0, 0.72),
@@ -933,7 +965,7 @@ fn setup(
                 profile_level,
                 ambient_light,
                 freeze_geometry: 0.0,
-                effects: active_effects,
+                effects: water_effects,
                 caustics_brightness,
             },
             normal_height_atlas: Some(normal_handle),
@@ -1528,13 +1560,16 @@ fn quick_save_shortcut(
 }
 
 fn update_shader_uniforms(
+    mut commands: Commands,
     day_time: Res<DayTime>,
     shader_state: Res<shader_pack::ShaderPackState>,
     settings: Res<RuntimeSettings>,
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
+    cameras: Query<Entity, With<Camera3d>>,
     mut last_sun: Local<f32>,
+    mut last_water_ssr: Local<Option<bool>>,
 ) {
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
@@ -1543,15 +1578,32 @@ fn update_shader_uniforms(
     let effects = settings.0.active_shader_effects();
     let enabled = u32::from(effects != 0);
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
+    let use_water_ssr = shader_state.enabled
+        && settings.0.shader_effect(ShaderEffect::WaterSsr)
+        && !render_engine::rt_reflections_active()
+        && !render_engine::fsr_active_for(&settings.0);
 
     if shader_state.is_changed()
         || settings.is_changed()
+        || *last_water_ssr != Some(use_water_ssr)
         || (sun_factor - *last_sun).abs() >= 0.002
     {
         *last_sun = sun_factor;
-        let use_water_ssr = shader_state.enabled
-            && settings.0.shader_effect(ShaderEffect::WaterSsr)
-            && !render_engine::rt_reflections_active();
+        *last_water_ssr = Some(use_water_ssr);
+        // Water SSR samples the screen-space transmission texture, which Bevy only
+        // populates (and binds as `view_transmission_texture`) when the camera has
+        // `ScreenSpaceTransmission`.
+        for cam_entity in &cameras {
+            if use_water_ssr {
+                commands
+                    .entity(cam_entity)
+                    .insert(bevy::pbr::ScreenSpaceTransmission::default());
+            } else {
+                commands
+                    .entity(cam_entity)
+                    .remove::<bevy::pbr::ScreenSpaceTransmission>();
+            }
+        }
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.extension.settings.enabled = enabled;
@@ -1563,7 +1615,12 @@ fn update_shader_uniforms(
                 mat.extension.settings.ao_strength = ao_strength;
                 mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
                 mat.extension.settings.profile_level = profile_level;
-                mat.extension.settings.effects = effects;
+                mat.extension.settings.effects =
+                    if mat.extension.settings.is_water != 0 && !use_water_ssr {
+                        effects & !ShaderEffect::WaterSsr.bit()
+                    } else {
+                        effects
+                    };
                 mat.extension.settings.caustics_threshold =
                     f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0;
                 mat.extension.settings.caustics_brightness =
@@ -2055,12 +2112,33 @@ fn stream_chunks(
             .last_rt_mesh_signature
             .is_some_and(|prev| prev != rt_mesh_sig);
     if texture_layout_changed || rt_sig_changed {
-        // In-flight workers captured the old slot layout or RT mesh format. Invalidate
-        // their results and queue loaded chunks for clean background remeshing.
+        // Chunk meshes are baked for the current RT mesh format (bevy vs solari
+        // vertex layout and RT proxies) and texture slot layout, so stale meshes
+        // render as garbage once either changes. Invalidate in-flight worker
+        // results and force an immediate rebuild of every loaded chunk (the same
+        // forced reload the menu branch above uses) instead of trickling a few
+        // rebuilds per frame and leaving broken geometry on screen for seconds.
         streamer.reset();
-        for key in world.0.loaded.keys().copied().collect::<Vec<_>>() {
-            entity_map.queue_rebuild(key);
+        for (entity, _) in &chunk_entities {
+            commands.entity(entity).despawn();
         }
+        for (entity, _) in &water_entities {
+            commands.entity(entity).despawn();
+        }
+        entity_map.opaque.clear();
+        entity_map.water.clear();
+        entity_map.rebuild_queue.clear();
+        entity_map.rebuild_set.clear();
+        spawn_loaded_chunk_meshes(
+            &mut commands,
+            &mut meshes,
+            &world.0,
+            &mut entity_map,
+            &render_assets.material,
+            &render_assets.water_material,
+            render_assets.tile_size,
+            render_assets.texture_layout.as_ref(),
+        );
     }
     entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
     entity_map.last_rt_mesh_signature = Some(rt_mesh_sig);

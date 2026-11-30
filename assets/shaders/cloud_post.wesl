@@ -105,10 +105,7 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
 @fragment
 fn composite(in: FullscreenInput) -> @location(0) vec4<f32> {
     let hdr = textureLoad(scene, pixel(in.uv, textureDimensions(scene)), 0);
-    let uv = (in.position.xy - view.viewport.xy) / view.viewport.zw;
-    if any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) {
-        return hdr;
-    }
+    let uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(0.999999));
     let size = textureDimensions(low_volume);
     let low_pos = uv * vec2<f32>(size) - 0.5;
     let center = vec2<i32>(floor(low_pos + 0.5));

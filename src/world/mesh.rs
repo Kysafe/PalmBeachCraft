@@ -39,6 +39,9 @@ pub struct BuiltMesh {
     pub uvs: Vec<[f32; 2]>,
     pub light_uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// Sorted quad indices hidden from ray tracing: transparent blocks such as
+    /// glass must not block sun shadows or GI/reflection rays.
+    pub rt_hidden_quads: Vec<u32>,
 }
 
 pub struct ChunkMeshes {
@@ -49,12 +52,17 @@ pub struct ChunkMeshes {
 impl BuiltMesh {
     pub fn prepare_opaque(self) -> PreparedChunkMesh {
         if crate::render_engine::rt_active() {
+            // The raster mesh renders everything; the ray-tracing BLAS skips
+            // transparent blocks (glass) so they do not cast shadows or block
+            // GI rays.
+            let rt_proxy = (!self.is_empty() && !self.rt_hidden_quads.is_empty())
+                .then(|| self.to_solari_mesh(true));
             PreparedChunkMesh {
-                primary: self.to_solari_mesh(),
-                rt_proxy: None,
+                primary: self.to_solari_mesh(false),
+                rt_proxy,
             }
         } else if crate::render_engine::rt_bvh_active() {
-            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh());
+            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(true));
             PreparedChunkMesh {
                 primary: self.to_bevy_mesh(),
                 rt_proxy,
@@ -69,7 +77,7 @@ impl BuiltMesh {
 
     pub fn prepare_water(self) -> PreparedChunkMesh {
         let rt_proxy = if crate::render_engine::rt_bvh_active() && !self.is_empty() {
-            Some(self.to_solari_mesh())
+            Some(self.to_solari_mesh(false))
         } else {
             None
         };
@@ -86,12 +94,15 @@ impl BuiltMesh {
     /// Solari samples UVs directly at ray hits. Expand each greedy rectangle at
     /// block boundaries, baking the world-projected atlas mapping into UV_0.
     /// No COLOR / UV_1 attributes: Solari requires exactly POSITION/NORMAL/UV/TANGENT.
-    pub fn to_solari_mesh(&self) -> Mesh {
+    pub fn to_solari_mesh(&self, skip_rt_hidden: bool) -> Mesh {
         let mut positions = Vec::<[f32; 3]>::new();
         let mut normals = Vec::<[f32; 3]>::new();
         let mut uvs = Vec::<[f32; 2]>::new();
         let mut indices = Vec::<u32>::new();
         for q in 0..self.positions.len() / 4 {
+            if skip_rt_hidden && self.rt_hidden_quads.binary_search(&(q as u32)).is_ok() {
+                continue;
+            }
             let first = q * 4;
             let normal = Vec3::from_array(self.normals[first]);
             if self.uvs[first][0] < 5.0 {
@@ -249,6 +260,7 @@ fn empty_built() -> BuiltMesh {
         uvs: Vec::with_capacity(512),
         light_uvs: Vec::with_capacity(512),
         indices: Vec::with_capacity(768),
+        rt_hidden_quads: Vec::new(),
     }
 }
 
@@ -257,6 +269,7 @@ struct MaskCell {
     slot: u16,
     is_translucent: bool,
     is_leaves: bool,
+    rt_hidden: bool,
     touches_water: bool,
     water_depth: u8,
     ao: [u8; 4],
@@ -279,6 +292,7 @@ impl MaskCell {
         if self.slot != other.slot
             || self.is_translucent != other.is_translucent
             || self.is_leaves != other.is_leaves
+            || self.rt_hidden != other.rt_hidden
             || self.touches_water != other.touches_water
             || self.water_depth != other.water_depth
         {
@@ -1217,6 +1231,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
+                        rt_hidden: !block.casts_ray_shadow(),
                         touches_water: neighbour.is_some_and(Block::is_water),
                         water_depth: 0,
                         ao,
@@ -1314,6 +1329,9 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let base = target.positions.len() as u32;
                     let quad_verts = box_quad(x0, y0, z0, x1, y1, z1, face);
                     target.positions.extend(quad_verts);
+                    if cell.rt_hidden {
+                        target.rt_hidden_quads.push(base / 4);
+                    }
                     target.normals.extend([face_normals[face]; 4]);
                     target.colors.extend(face_colors_ao(face, cell.ao));
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
@@ -1799,7 +1817,13 @@ enum GeneratedGeometry {
     Stairs,
     PressurePlate,
     Trapdoor,
+    TrapdoorOpen,
     Door,
+    DoorOpen,
+    Beacon,
+    Cauldron,
+    Banner,
+    DaylightDetector,
     Button,
     Rail,
     Fence,
@@ -1816,9 +1840,25 @@ enum GeneratedGeometry {
 }
 
 fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
+    if block.is_open_variant() {
+        let id = block.generated_info()?.item_id;
+        return Some(if id.ends_with("_trapdoor") {
+            GeneratedGeometry::TrapdoorOpen
+        } else {
+            GeneratedGeometry::DoorOpen
+        });
+    }
     let id = generated_item_id(block)?;
     Some(if id == "enchanting_table" {
         GeneratedGeometry::EnchantingTable
+    } else if id == "beacon" {
+        GeneratedGeometry::Beacon
+    } else if id == "cauldron" {
+        GeneratedGeometry::Cauldron
+    } else if id == "daylight_detector" {
+        GeneratedGeometry::DaylightDetector
+    } else if id.ends_with("_banner") {
+        GeneratedGeometry::Banner
     } else if id.ends_with("_slab") {
         GeneratedGeometry::Slab
     } else if id.ends_with("_stairs") {
@@ -1862,6 +1902,29 @@ fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
 
 fn occludes_full_cube_face(block: Block) -> bool {
     block.is_opaque_for_culling() && generated_geometry(block).is_none()
+}
+
+/// Collision box top of `block` within its own cell, in cell units (0..=1],
+/// or `None` when the block does not collide (air, fluids, decorations).
+/// Partial blocks such as slabs and closed trapdoors report their visual top
+/// so the player can stand and walk on their actual top face.
+pub fn collision_top(block: Block) -> Option<f32> {
+    if !block.solid() {
+        return None;
+    }
+    Some(match generated_geometry(block) {
+        Some(
+            GeneratedGeometry::Slab
+            | GeneratedGeometry::Cake
+            | GeneratedGeometry::DaylightDetector,
+        ) => 0.5,
+        Some(GeneratedGeometry::Trapdoor) => 0.1875,
+        // Open doors and trapdoors must let the player walk through — that is
+        // the whole point of opening them.
+        Some(GeneratedGeometry::DoorOpen | GeneratedGeometry::TrapdoorOpen) => return None,
+        Some(GeneratedGeometry::Farmland) => 0.9375,
+        _ => 1.0,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1912,13 +1975,41 @@ fn emit_generated_shape<S: MeshVoxelSource>(
                 source,
                 texture_layout,
                 &normals,
+                None,
+            )
+        };
+    }
+    macro_rules! add_box_tex {
+        ($slot:expr, $x0:expr, $y0:expr, $z0:expr, $x1:expr, $y1:expr, $z1:expr) => {
+            emit_shape_box(
+                mesh,
+                block,
+                fx,
+                fy,
+                fz,
+                $x0,
+                $y0,
+                $z0,
+                $x1,
+                $y1,
+                $z1,
+                tile_size,
+                ix,
+                iy,
+                iz,
+                light,
+                chunk,
+                source,
+                texture_layout,
+                &normals,
+                Some($slot),
             )
         };
     }
 
     match shape {
         GeneratedGeometry::EnchantingTable => {
-            add_box!(0.0, 0.0, 0.0, 1.0, 0.75, 1.0);
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.625, 1.0);
             emit_enchanting_table_book(
                 mesh,
                 fx,
@@ -1940,16 +2031,49 @@ fn emit_generated_shape<S: MeshVoxelSource>(
             add_box!(0.0625, 0.0, 0.0625, 0.9375, 0.0625, 0.9375)
         }
         GeneratedGeometry::Trapdoor => add_box!(0.0, 0.0, 0.0, 1.0, 0.1875, 1.0),
-        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.4375, 1.0, 1.0, 0.5625),
+        GeneratedGeometry::TrapdoorOpen => {
+            // Open trapdoors stand as a thin vertical panel along the +z edge
+            // of the cell, mirroring the closed plate's footprint edge.
+            add_box!(0.0, 0.0, 0.8125, 1.0, 1.0, 1.0)
+        }
+        // Closed doors hang on the +z edge (like Minecraft); open doors swing
+        // flat against the -x wall of the cell so the doorway stays passable.
+        GeneratedGeometry::Door => add_box!(0.0, 0.0, 0.8125, 1.0, 2.0, 1.0),
+        GeneratedGeometry::DoorOpen => add_box!(0.0, 0.0, 0.0, 0.1875, 2.0, 1.0),
+        GeneratedGeometry::Beacon => {
+            // Glass shell (face slots carry block/glass) around the beacon
+            // core texture, matching the Minecraft look.
+            add_box!(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+            let core_slot = generated_block_index(block.0)
+                .map(|index| LEGACY_TEXTURE_COUNT + index)
+                .unwrap_or(0);
+            add_box_tex!(core_slot, 0.25, 0.25, 0.25, 0.75, 0.75, 0.75);
+        }
+        GeneratedGeometry::Cauldron => {
+            // Hollow bowl: outer walls plus a raised inner floor so the
+            // interior walls are visible from inside, like Minecraft.
+            add_box!(0.0, 0.0, 0.0, 0.125, 0.75, 1.0);
+            add_box!(0.875, 0.0, 0.0, 1.0, 0.75, 1.0);
+            add_box!(0.125, 0.0, 0.0, 0.875, 0.75, 0.125);
+            add_box!(0.125, 0.0, 0.875, 0.875, 0.75, 1.0);
+            add_box!(0.125, 0.0, 0.125, 0.875, 0.25, 0.875);
+        }
+        GeneratedGeometry::Banner => {
+            // Two-block-tall flag: thin pole with a hanging cloth panel.
+            add_box!(0.4375, 0.0, 0.4375, 0.5625, 2.0, 0.5625);
+            add_box!(0.25, 0.875, 0.375, 0.75, 1.9375, 0.625);
+        }
+        GeneratedGeometry::DaylightDetector => {
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)
+        }
         GeneratedGeometry::Button => {
             add_box!(0.3125, 0.3125, 0.8125, 0.6875, 0.6875, 0.9375)
         }
         GeneratedGeometry::Rail => {
-            for x in [0.08, 0.32, 0.56, 0.80] {
-                add_box!(x, 0.0, 0.16, x + 0.12, 0.055, 0.84);
-            }
-            add_box!(0.0, 0.045, 0.19, 1.0, 0.13, 0.29);
-            add_box!(0.0, 0.045, 0.71, 1.0, 0.13, 0.81);
+            // Rails render as a flat sprite on the ground like Minecraft: a
+            // paper-thin plate shows the rail texture on top without building
+            // a raised 3D model with sleepers and side rails.
+            add_box!(0.0, 0.0, 0.0, 1.0, 0.02, 1.0);
         }
         GeneratedGeometry::Fence => {
             add_box!(0.375, 0.0, 0.375, 0.625, 1.0, 0.625);
@@ -1978,9 +2102,10 @@ fn emit_generated_shape<S: MeshVoxelSource>(
             add_box!(0.4375, 0.0, 0.4375, 0.5625, 0.34, 0.5625);
         }
         GeneratedGeometry::HangingSign => {
-            add_box!(0.30, 0.68, 0.40, 0.36, 1.0, 0.46);
-            add_box!(0.64, 0.68, 0.54, 0.70, 1.0, 0.60);
-            add_box!(0.10, 0.30, 0.375, 0.90, 0.72, 0.625);
+            // Two thin chains carrying a flat sign board.
+            add_box!(0.25, 0.85, 0.46875, 0.3125, 1.0, 0.53125);
+            add_box!(0.6875, 0.85, 0.46875, 0.75, 1.0, 0.53125);
+            add_box!(0.0625, 0.35, 0.4375, 0.9375, 0.85, 0.5625);
         }
         GeneratedGeometry::Carpet => add_box!(0.0, 0.0, 0.0, 1.0, 0.0625, 1.0),
         GeneratedGeometry::Bed => {
@@ -2019,6 +2144,7 @@ fn emit_shape_box<S: MeshVoxelSource>(
     source: &S,
     texture_layout: &BlockTextureLayout,
     normals: &[[f32; 3]; 6],
+    slot_override: Option<usize>,
 ) {
     if x1 <= x0 || y1 <= y0 || z1 <= z0 {
         return;
@@ -2048,10 +2174,14 @@ fn emit_shape_box<S: MeshVoxelSource>(
         mesh.positions.extend(positions);
         mesh.normals.extend([normals[face]; 4]);
         mesh.colors.extend([face_color(face, 3); 4]);
-        mesh.uvs.extend(uv_quad(texture_slot(block, face, texture_layout), tile_size));
+        let slot = slot_override.unwrap_or_else(|| texture_slot(block, face, texture_layout));
+        mesh.uvs.extend(uv_quad(slot, tile_size));
         mesh.light_uvs.extend([face_light; 4]);
         mesh.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        if !block.casts_ray_shadow() {
+            mesh.rt_hidden_quads.push((mesh.positions.len() / 4 - 1) as u32);
+        }
     }
 }
 
@@ -2763,7 +2893,7 @@ mod rt_tests {
 
         // Stone retains all 6 faces (24 verts) and partial lava above emits top + 4 sides (20 verts).
         assert_eq!(mesh.opaque.positions.len(), 44);
-        let solari = mesh.opaque.to_solari_mesh();
+        let solari = mesh.opaque.to_solari_mesh(false);
         assert!(solari.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
     }
 
@@ -2794,7 +2924,7 @@ mod rt_tests {
             source.normals.extend([normal.to_array(); 4]);
             source.uvs.extend(greedy_uv_quad(14));
             source.indices.extend([0, 1, 2, 0, 2, 3]);
-            let mesh = source.to_solari_mesh();
+            let mesh = source.to_solari_mesh(false);
             let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
             let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
             let Some(Indices::U32(indices)) = mesh.indices() else { panic!() };
@@ -2829,7 +2959,7 @@ mod rt_tests {
 
     #[test]
     fn empty_solari_mesh_is_valid_and_has_no_triangles() {
-        let mesh = empty_built().to_solari_mesh();
+        let mesh = empty_built().to_solari_mesh(false);
         assert_eq!(mesh.count_vertices(), 0);
         assert!(matches!(mesh.indices(), Some(Indices::U32(i)) if i.is_empty()));
         assert_eq!(mesh.attributes().count(), 4);
