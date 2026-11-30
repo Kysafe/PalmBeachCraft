@@ -2086,12 +2086,33 @@ fn stream_chunks(
             .last_rt_mesh_signature
             .is_some_and(|prev| prev != rt_mesh_sig);
     if texture_layout_changed || rt_sig_changed {
-        // In-flight workers captured the old slot layout or RT mesh format. Invalidate
-        // their results and queue loaded chunks for clean background remeshing.
+        // Chunk meshes are baked for the current RT mesh format (bevy vs solari
+        // vertex layout and RT proxies) and texture slot layout, so stale meshes
+        // render as garbage once either changes. Invalidate in-flight worker
+        // results and force an immediate rebuild of every loaded chunk (the same
+        // forced reload the menu branch above uses) instead of trickling a few
+        // rebuilds per frame and leaving broken geometry on screen for seconds.
         streamer.reset();
-        for key in world.0.loaded.keys().copied().collect::<Vec<_>>() {
-            entity_map.queue_rebuild(key);
+        for (entity, _) in &chunk_entities {
+            commands.entity(entity).despawn();
         }
+        for (entity, _) in &water_entities {
+            commands.entity(entity).despawn();
+        }
+        entity_map.opaque.clear();
+        entity_map.water.clear();
+        entity_map.rebuild_queue.clear();
+        entity_map.rebuild_set.clear();
+        spawn_loaded_chunk_meshes(
+            &mut commands,
+            &mut meshes,
+            &world.0,
+            &mut entity_map,
+            &render_assets.material,
+            &render_assets.water_material,
+            render_assets.tile_size,
+            render_assets.texture_layout.as_ref(),
+        );
     }
     entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
     entity_map.last_rt_mesh_signature = Some(rt_mesh_sig);
