@@ -202,12 +202,18 @@ impl Block {
         }
     }
 
+    /// True for door and trapdoor item ids — both toggle between their closed
+    /// and open variants. Note `"_trapdoor"` does NOT end with `"_door"`.
+    fn is_openable_item(item_id: &str) -> bool {
+        item_id.ends_with("_door") || item_id.ends_with("_trapdoor")
+    }
+
     /// True for the open variant of a trapdoor or door (see [`TRAPDOOR_OPEN_START`]).
     pub fn is_open_variant(self) -> bool {
         self.0 >= TRAPDOOR_OPEN_START
             && self
                 .generated_info()
-                .is_some_and(|info| info.item_id.ends_with("_door"))
+                .is_some_and(|info| Self::is_openable_item(info.item_id))
     }
 
     /// Toggle a trapdoor or door between its closed and open variant. Open
@@ -215,7 +221,7 @@ impl Block {
     /// block IDs (including fluids) never shift.
     pub fn toggle_openable(self) -> Option<Self> {
         let info = self.generated_info()?;
-        if !info.item_id.ends_with("_door") {
+        if !Self::is_openable_item(info.item_id) {
             return None;
         }
         if self.is_open_variant() {

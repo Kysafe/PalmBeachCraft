@@ -14,6 +14,7 @@ mod settings;
 mod shader_pack;
 mod sky;
 mod ui_hud;
+mod ui_mc;
 mod world;
 
 use bevy::camera::{
@@ -106,7 +107,9 @@ pub struct WorldState(pub VoxelWorld);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AppScreen {
+    /// Logo video splash — plays before the first loading screen in builds.
     #[default]
+    Logo,
     Loading,
     MainMenu,
     Playing,
@@ -565,7 +568,18 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
         ))
-        .add_systems(Startup, (render_engine::initialize, setup, ui_hud::setup_ui).chain())
+        .add_systems(
+            Startup,
+            (
+                render_engine::initialize,
+                setup,
+                ui_hud::setup_ui,
+                ui_mc::setup_mc_font,
+                ui_mc::setup_logo_splash,
+                ui_mc::setup_mc_panels,
+            )
+                .chain(),
+        )
         // Evaluate chunk visibility using the last completed frame's camera data.
         // PreUpdate avoids the PostUpdate UI/visibility ordering conflict around
         // UiSystems::PostLayout caused by the former before/after constraints.
@@ -592,6 +606,14 @@ fn main() {
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::handle_hotbar)
                     .after(ui_hud::inventory_interactions),
+                ui_mc::play_logo_splash.before(ui_hud::update_loading_screen),
+                ui_mc::mc_button_hover,
+                ui_mc::apply_mc_font,
+                ui_mc::mc_nav_actions,
+                ui_mc::sync_mc_visibility
+                    .after(ui_mc::mc_nav_actions)
+                    .after(ui_hud::toggle_pause)
+                    .after(ui_hud::sync_menu_visibility),
                 ui_hud::apply_fov,
             ),
         )
