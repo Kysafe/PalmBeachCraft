@@ -3853,6 +3853,7 @@ dependencies = [
  "ash",
  "bevy",
  "bincode",
+ "flate2",
  "half",
  "image",
  "libloading",

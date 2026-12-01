@@ -5890,7 +5890,7 @@ pub fn update_option_tooltip(
         return;
     };
     let hovered_id = btns.iter().find_map(|(interaction, action)| {
-        if !matches!(**interaction, Interaction::Hovered | Interaction::Pressed) {
+        if !matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
             return None;
         }
         match action {

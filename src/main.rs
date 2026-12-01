@@ -659,13 +659,16 @@ fn main() {
                 ui_hud::update_option_tooltip,
                 ui_mc::apply_mc_font,
                 ui_mc::mc_nav_actions,
-                ui_mc::update_auto_gui_scale.after(ui_mc::mc_nav_actions),
                 ui_mc::sync_mc_visibility
                     .after(ui_mc::mc_nav_actions)
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::sync_menu_visibility),
                 ui_hud::apply_fov,
             ),
+        )
+        .add_systems(
+            Update,
+            ui_mc::update_auto_gui_scale.after(ui_mc::mc_nav_actions),
         )
         .add_systems(
             Update,
@@ -706,6 +709,11 @@ fn main() {
                     .after(player::block_interaction)
                     .before(stream_chunks),
                 update_day_night,
+            ),
+        )
+        .add_systems(
+            Update,
+            (
                 sky::update_sky_dome,
                 update_shader_uniforms,
                 sync_quality_profile,
