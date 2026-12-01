@@ -7313,246 +7313,176 @@ pub fn update_stone_buttons(
 
 // ---------- Opisy opcji (tooltip podążający za kursorem) ----------
 
-/// Nakładka z opisem najechanej opcji (spawnowana na końcu `setup_mc_panels`,
-/// żeby zawsze rysowała się nad panelami).
+/// Root of the standalone settings tooltip overlay.
 #[derive(Component)]
 pub struct OptionTooltip;
 
-/// Jednozdaniowy opis tego, co robi AKTUALNIE wybrana wartość opcji.
-pub fn option_description(id: OptionId, s: &GameSettings) -> String {
-    use crate::settings::{FsrMode, FsrVersion, RenderEngineMode};
-    let lang = s.ui_language();
-    let desc: &str = match id {
-        OptionId::GraphicsApi => tr(
-            lang,
-            "Rendering backend: Vulkan is fastest; DX12/OpenGL need a restart.",
-            "Backend renderingu: Vulkan najszybszy; DX12/OpenGL wymagają restartu.",
+/// Text lives on a child; the background and position belong to the root.
+#[derive(Component)]
+pub(crate) struct OptionTooltipText;
+
+/// Compare the available choices without changing the setting. Cost guidance
+/// is relative to the other choices, not a prediction of measured FPS.
+fn option_description(id: OptionId, lang: UiLanguage) -> String {
+    use crate::settings::{FsrMode, FsrVersion, GraphicsApi, RenderEngineMode};
+    let desc = match id {
+        OptionId::GraphicsApi => {
+            let choices = GraphicsApi::available().iter().map(|api| {
+                let detail = match api {
+                    GraphicsApi::Vulkan => tr(lang, "supports the native FSR path on Windows.", "obsługuje natywną ścieżkę FSR w Windows."),
+                    GraphicsApi::Dx12 => tr(lang, "Windows alternative; compare on your GPU.", "alternatywa w Windows; porównaj na swoim GPU."),
+                    GraphicsApi::OpenGl => tr(lang, "compatibility option, without Solari.", "opcja zgodności, bez Solari."),
+                    GraphicsApi::Auto => tr(lang, "lets the game select a backend.", "gra wybiera API automatycznie."),
+                };
+                format!("{} — {detail}", api.as_str())
+            }).collect::<Vec<_>>().join("\n");
+            return format!("{}\n{choices}", tr(lang, "Changing the graphics API requires a restart.", "Zmiana API grafiki wymaga restartu."));
+        }
+        OptionId::RenderEngine => {
+            let choices = [
+                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; ogranicza cienie i efekty."),
+                (RenderEngineMode::Raster, "standard lighting; lighter than Solari.", "standardowe oświetlenie; lżejszy niż Solari."),
+                (RenderEngineMode::Raytracing, "real-time indirect lighting; heavy on the GPU.", "oświetlenie pośrednie w czasie rzeczywistym; duży koszt GPU."),
+                (RenderEngineMode::Pathtracing, "reference lighting; usually the heaviest.", "referencyjne oświetlenie; zwykle najcięższy."),
+            ];
+            return choices.iter().map(|&(mode, en, pl)| {
+                format!("{} — {}", mode.label_localized(lang), tr(lang, en, pl))
+            }).collect::<Vec<_>>().join("\n");
+        }
+        OptionId::TerrainLighting => tr(lang,
+            "Terrain lighting (Ultra Performance only)\nLite — faster; keeps sky light, torch light and AO.\nPBR — richer materials and lighting; typically a moderate GPU cost versus Lite.",
+            "Oświetlenie terenu (tylko Ultra wydajność)\nLekki — poprawia wydajność; zostawia światło nieba, pochodni i AO.\nPBR — bogatsze materiały i światło; zwykle umiarkowanie obciąża GPU względem trybu Lekkiego.",
         ),
-        OptionId::RenderEngine => match s.render_engine_mode() {
-            RenderEngineMode::Raster => tr(
-                lang,
-                "Classic raster rendering — fastest, no ray-traced light.",
-                "Klasyczne rysowanie — najszybsze, bez światła RT.",
-            ),
-            RenderEngineMode::UltraPerformance => tr(
-                lang,
-                "Toaster mode: shadows and shader effects off for maximum FPS.",
-                "Tryb pod tostery: cienie i efekty wyłączone, maksymalny FPS.",
-            ),
-            RenderEngineMode::Raytracing => tr(
-                lang,
-                "Solari Raytracing — real-time GI and shadows (use FSR preset!).",
-                "Solari Raytracing — GI i cienie w czasie rzeczywistym (włącz preset FSR!).",
-            ),
-            RenderEngineMode::Pathtracing => tr(
-                lang,
-                "Solari Pathtracing — best light quality, very GPU-heavy.",
-                "Solari Pathtracing — najlepsze światło, bardzo obciąża GPU.",
-            ),
-        },
-        OptionId::TerrainLighting => tr(
-            lang,
-            "Ultra Performance only. Lite keeps sky light, torch light and AO without Forward+ PBR.",
-            "Tylko Ultra Performance. Lekki zachowuje światło nieba, pochodni i AO bez Forward+ PBR.",
+        OptionId::PostProcessPreset => tr(lang,
+            "Current — keeps camera anti-aliasing and sharpening if enabled.\nNo AA — skips camera anti-aliasing; lighter.\nMinimal — also skips camera sharpening (CAS); lightest.\nThese presets do not turn off FSR or the BSL display transform.",
+            "Bieżący — zostawia wygładzanie i wyostrzanie kamery, jeśli są włączone.\nBez AA — pomija wygładzanie kamery; lżejszy.\nMinimalny — pomija też wyostrzanie kamery (CAS); najlżejszy.\nTe presety nie wyłączają FSR ani transformacji obrazu BSL.",
         ),
-        OptionId::PostProcessPreset => tr(
-            lang,
-            "No AA skips camera AA. Minimal also skips camera CAS. Both keep the BSL display transform and FSR.",
-            "Bez AA pomija wygładzanie kamery. Minimalny pomija też CAS kamery. Oba zachowują BSL i FSR.",
+        OptionId::ShadowBudget => tr(lang,
+            "Profile — uses the shadow settings of the shader profile.\n72 m — caps cascade range and map size on higher profiles.\n48 m — shortest range and cheaper filtering; lightest.\nOnly affects raster sun shadows when enabled.",
+            "Profil — używa ustawień cieni z profilu shaderów.\n72 m — ogranicza zasięg kaskad i rozmiar mapy na wyższych profilach.\n48 m — najkrótszy zasięg i tańszy filtr; najlżejszy.\nDziała tylko przy włączonych rastrowych cieniach słońca.",
         ),
-        OptionId::ShadowBudget => tr(
-            lang,
-            "Shorter cascade range and cheaper filtering for raster sun shadows. Requires shadows enabled.",
-            "Krótszy zasięg kaskad i tańszy filtr rastrowych cieni słońca. Wymaga włączonych cieni.",
+        OptionId::FsrVersion => {
+            let choices = FsrVersion::ALL.iter().rev().map(|&version| {
+                let detail = match version {
+                    FsrVersion::V4 => tr(lang, "ML upscaling where supported; the heaviest fallback.", "rekonstrukcja ML na zgodnym sprzęcie; najcięższy tryb zastępczy."),
+                    FsrVersion::V3 => tr(lang, "temporal; fallback adds sharpening.", "korzysta z poprzednich klatek; tryb zastępczy dodaje wyostrzanie."),
+                    FsrVersion::V2 => tr(lang, "temporal; spatial EASU fallback.", "korzysta z poprzednich klatek; zastępczo przestrzenne EASU."),
+                    FsrVersion::V1 => tr(lang, "lightest spatial option; no frame history.", "najlżejsza opcja przestrzenna; bez historii klatek."),
+                };
+                format!("{} — {detail}", version.label())
+            }).collect::<Vec<_>>().join("\n");
+            return format!("{}\n{choices}\n{}",
+                tr(lang, "FSR version", "Wersja FSR"),
+                tr(lang, "If the AMD provider is unavailable, the game uses a spatial fallback. No effect with FSR Off.", "Gdy dostawca AMD jest niedostępny, gra używa skalowania przestrzennego. Bez efektu przy FSR Off."));
+        }
+        OptionId::Fsr => {
+            let choices = FsrMode::ALL.iter().map(|&mode| {
+                let detail = match mode {
+                    FsrMode::Off => tr(lang, "native rendering; no upscaling.", "natywna rozdzielczość; bez skalowania."),
+                    FsrMode::UltraQuality => tr(lang, "closest to native resolution.", "najbliżej natywnej rozdzielczości."),
+                    FsrMode::Quality => tr(lang, "prioritizes detail.", "stawia na szczegóły."),
+                    FsrMode::Balanced => tr(lang, "middle ground.", "kompromis jakości i wydajności."),
+                    FsrMode::Performance => tr(lang, "lighter on the GPU, less detail.", "lżej dla GPU, mniej szczegółów."),
+                    FsrMode::UltraPerformance => tr(lang, "fewest pixels, biggest loss of detail.", "najmniej pikseli i największa utrata detali."),
+                };
+                format!("{} — {detail}", mode.label())
+            }).collect::<Vec<_>>().join("\n");
+            return format!("{}\n{choices}", tr(lang, "Internal resolution (% of width and height)", "Rozdzielczość wewnętrzna (% szerokości i wysokości)"));
+        }
+        OptionId::MotionBlur => tr(lang,
+            "Off — no motion blur; cheapest.\nLow / Medium / High — progressively stronger blur and more samples. High is the most expensive when the effect is active.",
+            "Off — bez rozmycia ruchu; najlżej.\nLow / Medium / High — coraz mocniejsze rozmycie i więcej próbek. High kosztuje najwięcej, gdy efekt jest aktywny.",
         ),
-        OptionId::FsrVersion => match s.fsr_version_enum() {
-            FsrVersion::V1 => tr(
-                lang,
-                "FSR 1.0: spatial 4-tap upscale — cheapest, no frame history.",
-                "FSR 1.0: przestrzenne 4-tap — najtańsze, bez historii klatek.",
-            ),
-            FsrVersion::V2 => tr(
-                lang,
-                "FSR 2.3.4: temporal AMD upscaler; without SDK = EASU 12-tap spatial.",
-                "FSR 2.3.4: temporalny AMD; bez SDK = przestrzenne EASU 12-tap.",
-            ),
-            FsrVersion::V3 => tr(
-                lang,
-                "FSR 3.1.6: newer temporal AMD; without SDK = EASU + sharpening pass.",
-                "FSR 3.1.6: nowszy temporalny AMD; bez SDK = EASU + pass wyostrzający.",
-            ),
-            FsrVersion::V4 => tr(
-                lang,
-                "FSR 4.1.2: ML upscaling (FP8/INT8/Lite per GPU); without SDK = heaviest 2-pass.",
-                "FSR 4.1.2: upscaling ML (FP8/INT8/Lite wg GPU); bez SDK = najcięższy 2-pass.",
-            ),
-        },
-        OptionId::Fsr => match s.fsr_mode_enum() {
-            FsrMode::Off => tr(
-                lang,
-                "Upscaling off — native resolution, heaviest for the GPU.",
-                "Upscaling wyłączony — natywna rozdzielczość, najcięższa dla GPU.",
-            ),
-            FsrMode::UltraQuality => tr(
-                lang,
-                "Render at 77% resolution — almost native sharpness, small FPS gain.",
-                "Render 77% rozdzielczości — prawie natywna ostrość, mały skok FPS.",
-            ),
-            FsrMode::Quality => tr(
-                lang,
-                "Render at 67% resolution — best quality/FPS balance (recommended for RT).",
-                "Render 67% rozdzielczości — najlepszy balans jakości i FPS (zalecane do RT).",
-            ),
-            FsrMode::Balanced => tr(
-                lang,
-                "Render at 59% resolution — clearly more FPS, slight softness.",
-                "Render 59% rozdzielczości — wyraźnie więcej FPS, lekka miękkość.",
-            ),
-            FsrMode::Performance => tr(
-                lang,
-                "Render at 50% resolution — a lot of FPS, visible blur in motion.",
-                "Render 50% rozdzielczości — dużo FPS, widoczne rozmycie w ruchu.",
-            ),
-            FsrMode::UltraPerformance => tr(
-                lang,
-                "Render at 33% resolution — maximum FPS, heavy detail loss.",
-                "Render 33% rozdzielczości — maksymalny FPS, duża utrata detali.",
-            ),
-        },
-        OptionId::MotionBlur => tr(
-            lang,
-            "Camera motion blur — filmic smear when turning (Medium recommended).",
-            "Rozmycie ruchu kamery — filmowy efekt przy obrocie (zalecane Medium).",
+        OptionId::Resolution => {
+            let choices = crate::settings::RESOLUTION_PRESETS.iter()
+                .map(|(w, h)| format!("{w}×{h}"))
+                .collect::<Vec<_>>().join(" · ");
+            return format!("{}\n{choices}", tr(lang,
+                "Window sizes: smaller renders fewer pixels and usually costs less GPU time. Borderless fullscreen uses the monitor output.",
+                "Rozmiary okna: niższa rozdzielczość to mniej pikseli i zwykle mniejszy koszt GPU. Pełny ekran bez ramek używa rozdzielczości monitora."));
+        }
+        OptionId::DisplayMode => tr(lang,
+            "Windowed — uses the selected window size.\nFullscreen — borderless, uses the monitor resolution. At the same resolution neither is inherently faster.",
+            "Okno — używa wybranego rozmiaru okna.\nPełny ekran — bez ramek, używa rozdzielczości monitora. Przy tej samej rozdzielczości żaden tryb nie jest z założenia szybszy.",
         ),
-        OptionId::Resolution => tr(
-            lang,
-            "Game window / output resolution.",
-            "Rozdzielczość okna / wyjścia gry.",
+        OptionId::FrameLimit => {
+            let choices = crate::settings::FRAME_LIMIT_PRESETS.iter().copied()
+                .filter(|value| value.parse::<u32>().is_ok()).collect::<Vec<_>>().join(" / ");
+            return format!("{choices} FPS — {}", tr(lang,
+                "lower caps can save power.\nVSync — syncs to the display; less tearing, may add latency.\nUnlimited — no cap; can use more CPU/GPU.",
+                "niższy limit może ograniczyć zużycie energii.\nVSync — synchronizacja z ekranem; mniej rozrywania obrazu, możliwe większe opóźnienie.\nUnlimited — bez limitu; może bardziej obciążyć CPU/GPU."));
+        }
+        OptionId::Shadows => tr(lang, "Off — lighter.\nOn — sun shadows; can cost GPU time. Ultra Performance disables them.", "Off — lżej.\nOn — cienie słońca; mogą obciążać GPU. Ultra wydajność je wyłącza."),
+        OptionId::Bloom => tr(lang, "Off — no glow; lighter.\nOn — bright surfaces glow; an extra GPU effect when active.", "Off — bez poświaty; lżej.\nOn — poświata jasnych powierzchni; dodatkowy efekt GPU, jeśli jest aktywny."),
+        OptionId::AmbientLight => tr(lang, "0–200%: ambient brightness, 100% is the default. Lowering brightness doesn't turn off lighting calculations.", "0–200%: jasność światła otoczenia, 100% to wartość domyślna. Zmniejszenie jasności nie wyłącza obliczeń oświetlenia."),
+        OptionId::Gamma => tr(lang, "0.6–1.6: adjusts image brightness. No meaningful FPS difference is expected.", "0,6–1,6: zmienia jasność obrazu. Nie powinno istotnie wpływać na FPS."),
+        OptionId::ShaderProfile => tr(lang,
+            "Low — lightest; smallest shadow maps.\nMedium — larger shadow maps.\nHigh — enables higher-tier effects like ambient occlusion and fog when allowed.\nUltra — largest shadow maps; also permits depth of field. Usually the heaviest.",
+            "Low — najlżejszy; najmniejsze mapy cieni.\nMedium — większe mapy cieni.\nHigh — umożliwia m.in. okluzję otoczenia i mgłę wolumetryczną.\nUltra — największe mapy cieni; pozwala też na głębię ostrości. Zwykle najcięższy.",
         ),
-        OptionId::DisplayMode => tr(
-            lang,
-            "Windowed vs borderless fullscreen.",
-            "Okno vs pełny ekran.",
+        OptionId::PbrFormat => tr(lang,
+            "Auto — detects the format.\nlabPBR / seusPBR — force the pack's material format. Match the pack rather than choosing for FPS.",
+            "Auto — wykrywa format.\nlabPBR / seusPBR — wymuszają format materiałów paczki. Wybierz format zgodny z paczką, nie pod FPS.",
         ),
-        OptionId::FrameLimit => tr(
-            lang,
-            "FPS cap — 240 FPS recommended; VSync adds input lag.",
-            "Limit klatek — zalecane 240 FPS; VSync dodaje opóźnienie wejścia.",
+        OptionId::RenderDistance => tr(lang, "Lower — fewer loaded chunks, less CPU/GPU work and memory.\nHigher — see farther, at a higher cost, especially when moving.", "Mniej — mniej wczytanych chunków, pracy CPU/GPU i zużytej pamięci.\nWięcej — widzisz dalej kosztem wydajności, zwłaszcza w ruchu."),
+        OptionId::Fov => tr(lang, "50°–110°: wider view shows more of the world and can render more geometry.", "50°–110°: szerszy kąt odsłania więcej świata i może zwiększyć ilość rysowanej geometrii."),
+        OptionId::GameMode => tr(lang, "Survival — collect resources and survive.\nCreative — free building and flight.", "Survival — zbieranie zasobów i przetrwanie.\nCreative — swobodne budowanie i latanie."),
+        OptionId::Language => tr(lang, "English / Polski — interface language.", "English / Polski — język interfejsu."),
+        OptionId::DaySpeed => tr(lang, "0× pauses the day/night cycle. 0.5× / 1× / 2× / 4× changes its speed, not graphics quality.", "0× zatrzymuje cykl dnia i nocy. 0,5× / 1× / 2× / 4× zmienia jego tempo, nie jakość grafiki."),
+        OptionId::ResourcePack => tr(lang, "Built-in uses the game's textures. High-resolution packs can use more VRAM.", "Built-in używa tekstur gry. Paczki o wyższej rozdzielczości mogą zajmować więcej VRAM."),
+        OptionId::ShaderPack => tr(lang, "Off — disables built-in shader effects, usually lighter.\nOn — enables the effects selected in the shader menu.", "Off — wyłącza wbudowane efekty, zwykle lżej.\nOn — pozwala działać efektom wybranym w menu shaderów."),
+        OptionId::SunshaftsSamples => {
+            let choices = GameSettings::SHAFT_SAMPLE_OPTIONS.map(|n| n.to_string()).join(" / ");
+            return format!("{choices} — {}", tr(lang, "more samples give smoother light shafts but cost GPU time.", "więcej próbek wygładza promienie, ale zwiększa koszt GPU."));
+        }
+        OptionId::SunshaftsBlur => tr(lang, "Off — uses the unblurred path.\nLow / Medium / High — progressively wider blur, not more blur samples.", "Off — promienie bez rozmycia.\nLow / Medium / High — coraz szersze rozmycie, ale bez zwiększania liczby próbek rozmycia."),
+        OptionId::CloudVoronoi => tr(lang,
+            "Cloud Voronoi — blends in rounded cloud cells.\n0% — skips Voronoi calculations; lightest.\n14 / 28 / 50 / 75 / 100% — all use the same Voronoi calculation where needed; the value changes the blend, not the sample count. 100% is not lighter than 0%.",
+            "Voronoi chmur — dodaje zaokrąglone komórki do kształtu chmur.\n0% — pomija obliczenia Voronoi; najlżejsze.\n14 / 28 / 50 / 75 / 100% — uruchamiają te same obliczenia Voronoi tam, gdzie są potrzebne. Zmienia się udział efektu, nie liczba próbek. 100% nie jest lżejsze od 0%.",
         ),
-        OptionId::Shadows => tr(
-            lang,
-            "Sun shadows — OFF gives a large FPS boost.",
-            "Cienie słoneczne — OFF daje duży zastrzyk FPS.",
+        OptionId::CloudPerlin => tr(lang,
+            "0% — ignores the fine noise in the cloud shape.\n14 / 28 / 50 / 75 / 100% — adds more irregularity. The noise is sampled even at 0%, so this is not a direct GPU quality slider.",
+            "0% — drobny szum nie wpływa na kształt chmur.\n14 / 28 / 50 / 75 / 100% — coraz więcej nieregularności. Shader pobiera próbki szumu także przy 0%, więc to nie jest bezpośrednia regulacja kosztu GPU.",
         ),
-        OptionId::Bloom => tr(
-            lang,
-            "Glow around bright light sources (torches, lava, sky).",
-            "Poświata wokół jasnych źródeł (pochodnie, lava, niebo).",
+        OptionId::CloudDensity => tr(lang, "25–200%: low makes clouds thinner, high makes them more opaque. 100% is the default. Cost can vary with coverage; it is not a quality preset.", "25–200%: niskie wartości dają cieńsze chmury, wysokie zwiększają ich nieprzezroczystość. 100% to domyślna gęstość. Koszt może zależeć od pokrycia, to nie preset jakości."),
+        OptionId::CloudThreshold => tr(lang, "25–75%: low allows more cloud coverage; high leaves more clear sky. Cost can vary with the scene.", "25–75%: niższy próg daje więcej chmur, wyższy odsłania więcej nieba. Koszt może się zmieniać zależnie od sceny."),
+        OptionId::CausticsThreshold => tr(lang, "12–70%: higher values keep only the strongest underwater light patterns. Does not change the number of samples.", "12–70%: wyższy próg zostawia tylko najsilniejsze wzory światła pod wodą. Nie zmienia liczby próbek."),
+        OptionId::CausticsBrightness => tr(lang, "15–100%: intensity of underwater light patterns. Lower values don't disable the effect.", "15–100%: siła świetlnych wzorów pod wodą. Niższa wartość nie wyłącza efektu."),
+        OptionId::CausticsSpeed => tr(lang, "50–400%: higher values animate underwater light patterns faster, without adding samples.", "50–400%: wyższe wartości przyspieszają animację świetlnych wzorów pod wodą bez dodawania próbek."),
+        OptionId::Sound => tr(lang, "On — game audio.\nOff — mute the game.", "On — dźwięk gry.\nOff — wyciszenie gry."),
+        OptionId::MusicEnabled => tr(lang, "On — play music.\nOff — no music; leaves other sounds enabled.", "On — odtwarza muzykę.\nOff — wyłącza muzykę, ale nie inne dźwięki."),
+        OptionId::MasterVolume => tr(lang, "0–100%, in steps of 10% — all game audio.", "0–100%, co 10% — wszystkie dźwięki gry."),
+        OptionId::MusicVolume => tr(lang, "0–100%, in steps of 10% — music volume.", "0–100%, co 10% — głośność muzyki."),
+        OptionId::SfxVolume => tr(lang, "0–100%, in steps of 10% — effects such as footsteps and blocks.", "0–100%, co 10% — efekty, np. kroki i dźwięki bloków."),
+        OptionId::AmbientVolume => tr(lang, "0–100%, in steps of 10% — ambient sounds such as wind and caves.", "0–100%, co 10% — dźwięki otoczenia, np. wiatr i jaskinie."),
+        OptionId::MusicAlbum => tr(lang, "All plays from every album. Select an album to limit the playlist.", "All odtwarza utwory ze wszystkich albumów. Wybierz album, by zawęzić listę."),
+        OptionId::NextTrack => tr(lang, "Skip to the next music track.", "Przeskakuje do następnego utworu."),
+        OptionId::ChunkThreads => tr(lang, "Auto — chooses the worker count from your CPU.\n2 / 4 / 6 / 8 — more workers can load terrain faster but compete with the main thread. Applied at startup.", "Auto — dobiera liczbę wątków do procesora.\n2 / 4 / 6 / 8 — więcej wątków może szybciej wczytywać teren, ale zostawia mniej czasu CPU dla gry. Zmiana działa po restarcie."),
+        OptionId::DeferChunkUpdates => tr(lang, "Off — rebuilds are scheduled during loading.\nOn — postpones rebuilds while chunks stream in; can reduce frame spikes, but visible updates may arrive later.", "Off — przebudowy są planowane także podczas wczytywania.\nOn — odracza przebudowy przy wczytywaniu chunków; może zmniejszyć przycięcia, ale teren może odświeżać się później."),
+        OptionId::ShaderEffect(ShaderEffect::SunShafts) => tr(lang, "Off — no light shafts.\n1×–6× — stronger light shafts, not more samples. Use the sample setting to change quality and cost.", "Off — wyłącza promienie.\n1×–6× — wzmacnia smugi, nie zwiększa liczby próbek. Jakość i koszt reguluje opcja próbek."),
+        OptionId::ShaderEffect(ShaderEffect::Clouds) => tr(lang,
+            "Off — skips volumetric clouds; lighter.\nOn — renders three-dimensional clouds; can noticeably cost GPU time.",
+            "Off — pomija chmury wolumetryczne; lżej.\nOn — rysuje trójwymiarowe chmury; może zauważalnie obciążyć GPU.",
         ),
-        OptionId::AmbientLight => tr(
-            lang,
-            "Global ambient light level; 100% = default brightness.",
-            "Globalne światło ambient; 100% = domyślna jasność.",
+        OptionId::ShaderEffect(ShaderEffect::WaterSsr) => tr(lang,
+            "Off — skips screen-space reflections.\nOn — water reflects objects visible on screen; extra GPU work when active.",
+            "Off — pomija odbicia SSR.\nOn — woda odbija obiekty widoczne na ekranie; dodatkowa praca GPU, gdy efekt jest aktywny.",
         ),
-        OptionId::Gamma => tr(lang, "Image brightness gamma.", "Gamma jasności obrazu."),
-        OptionId::ShaderProfile => tr(
-            lang,
-            "Shader quality tier — Ultra prettiest, Low fastest.",
-            "Jakość shaderów — Ultra najładniejsze, Low najszybsze.",
+        OptionId::ShaderEffect(ShaderEffect::Caustics) => tr(lang,
+            "Off — no underwater light patterns; lighter.\nOn — simulates moving highlights cast by waves onto submerged blocks.",
+            "Off — bez świetlnych wzorów pod wodą; lżej.\nOn — symuluje ruchome refleksy rzucane przez fale na bloki pod wodą.",
         ),
-        OptionId::PbrFormat => tr(
-            lang,
-            "PBR texture format for resource packs (Auto detects labPBR/seusPBR).",
-            "Format PBR tekstur dla paczek zasobów (Auto wykrywa labPBR/seusPBR).",
+        OptionId::ShaderEffect(ShaderEffect::WaterDisplacement) => tr(lang,
+            "Off — flat water geometry.\nOn — moves the surface vertices to shape visible waves; adds vertex work.",
+            "Off — płaska geometria wody.\nOn — przesuwa wierzchołki powierzchni, tworząc fale; dodaje pracę shaderowi wierzchołków.",
         ),
-        OptionId::RenderDistance => tr(
-            lang,
-            "Chunk render distance — more chunks = nicer view, slower FPS.",
-            "Zasięg chunków — więcej = ładniejszy widok, wolniejsze FPS.",
-        ),
-        OptionId::Fov => tr(lang, "Camera field of view.", "Pole widzenia kamery."),
-        OptionId::GameMode => tr(
-            lang,
-            "Survival or Creative for the current world.",
-            "Survival albo Creative w bieżącym świecie.",
-        ),
-        OptionId::Language => tr(lang, "UI language.", "Język interfejsu."),
-        OptionId::DaySpeed => tr(
-            lang,
-            "Day/night cycle speed.",
-            "Prędkość cyklu dnia i nocy.",
-        ),
-        OptionId::ResourcePack => tr(
-            lang,
-            "Active resource pack (textures/models).",
-            "Aktywna paczka zasobów (tekstury/modele).",
-        ),
-        OptionId::ShaderPack => tr(
-            lang,
-            "Master switch for built-in shader effects.",
-            "Główny przełącznik wbudowanych efektów shaderowych.",
-        ),
-        OptionId::SunshaftsSamples => tr(
-            lang,
-            "Sun shafts quality — more samples = smoother, slower.",
-            "Jakość promieni słońca — więcej próbek = ładniej, wolniej.",
-        ),
-        OptionId::SunshaftsBlur => tr(lang, "Softness of god rays.", "Miękkość promieni słońca."),
-        OptionId::CloudVoronoi | OptionId::CloudPerlin => tr(
-            lang,
-            "Cloud detail level — higher = prettier, slower.",
-            "Detal chmur — wyższy = ładniejsze, wolniejsze.",
-        ),
-        OptionId::CloudDensity | OptionId::CloudThreshold => tr(
-            lang,
-            "Cloud coverage/density shaping.",
-            "Kształtowanie pokrycia/gęstości chmur.",
-        ),
-        OptionId::CausticsThreshold | OptionId::CausticsBrightness | OptionId::CausticsSpeed => tr(
-            lang,
-            "Underwater caustics look (threshold/brightness/speed).",
-            "Wygląd kaustyki pod wodą (próg/jasność/prędkość).",
-        ),
-        OptionId::Sound | OptionId::MasterVolume => tr(
-            lang,
-            "Master volume of all game audio.",
-            "Głośność ogólna całego dźwięku gry.",
-        ),
-        OptionId::MusicEnabled => tr(lang, "Music on/off.", "Muzyka wł/wył."),
-        OptionId::MusicVolume => tr(lang, "Music volume.", "Głośność muzyki."),
-        OptionId::SfxVolume => tr(
-            lang,
-            "Sound effects volume (blocks, steps, mobs).",
-            "Głośność efektów (bloki, kroki, moby).",
-        ),
-        OptionId::AmbientVolume => tr(
-            lang,
-            "Ambient sounds volume (wind, caves).",
-            "Głośność dźwięków otoczenia (wiatr, jaskinie).",
-        ),
-        OptionId::MusicAlbum => tr(
-            lang,
-            "Soundtrack album selection.",
-            "Wybór albumu ze ścieżką dźwiękową.",
-        ),
-        OptionId::NextTrack => tr(
-            lang,
-            "Skip to the next music track.",
-            "Przeskakuje do następnego utworu.",
-        ),
-        OptionId::ChunkThreads => tr(
-            lang,
-            "Worker threads for world generation (0 = auto).",
-            "Wątki generowania świata (0 = auto).",
-        ),
-        OptionId::DeferChunkUpdates => tr(
-            lang,
-            "Defer chunk rebuilds while chunks stream in — smoother FPS.",
-            "Odkłada przebudowę chunków podczas wczytywania — płynniejsze FPS.",
+        OptionId::ShaderEffect(ShaderEffect::AmbientOcclusion) => tr(lang,
+            "Off — skips material AO.\nOn — darkens crevices using material textures where supported, not the chunk mesh AO setting.",
+            "Off — pomija AO materiałów.\nOn — przyciemnia zagłębienia na podstawie tekstur materiału, jeśli są dostępne. Nie steruje AO zapisanym w siatce chunków.",
         ),
         OptionId::ShaderEffect(effect) => {
             let (en, pl) = effect.labels();
-            return format!("{} {}", tr(lang, "Effect:", "Efekt:"), tr(lang, en, pl));
+            return format!("{}\n{}", tr(lang, en, pl), tr(lang, "Off — skip the effect.\nOn — allows the effect when supported by the current profile and renderer.", "Off — pomija efekt.\nOn — pozwala działać efektowi, jeśli obsługuje go profil i silnik."));
         }
     };
     desc.to_string()
@@ -7832,54 +7762,137 @@ fn is_4k_output(width: u32, height: u32) -> bool {
     width >= 3800 && height >= 2000
 }
 
-/// Wyświetla `option_description` pod kursorem dla najechanego przycisku opcji.
+/// Show a non-interactive comparison card for settings, including the chunk sliders.
 #[allow(deprecated)]
-pub fn update_option_tooltip(
+pub(crate) fn update_option_tooltip(
     settings: Res<RuntimeSettings>,
+    menu: Res<MenuState>,
+    mc_ui: Res<crate::ui_mc::McUiState>,
+    ui_scale: Res<UiScale>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    pack: Res<ResourcePack>,
+    music: Res<crate::audio::MusicLibrary>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    btns: Query<(&Interaction, &OptionAction)>,
-    mut tip: Query<(&mut Text, &mut Visibility, &mut Node), With<OptionTooltip>>,
+    buttons: Query<
+        (
+            &Interaction,
+            &InheritedVisibility,
+            Option<&OptionAction>,
+            Option<&crate::ui_mc::McNav>,
+        ),
+        Or<(With<OptionAction>, With<crate::ui_mc::McNav>)>,
+    >,
+    sliders: Query<(
+        &crate::ui_mc::ChunkDistanceSlider,
+        &bevy::ui::RelativeCursorPosition,
+        &InheritedVisibility,
+    )>,
+    mut tip: Query<(&mut Visibility, &mut Node, &ComputedNode), With<OptionTooltip>>,
+    mut label: Query<&mut Text, With<OptionTooltipText>>,
 ) {
-    let Ok((mut text, mut vis, mut node)) = tip.single_mut() else {
+    use crate::ui_mc::{ChunkDistanceSlider, McNav, McPanel};
+    let (Ok((mut vis, mut node, computed)), Ok(mut text)) = (tip.single_mut(), label.single_mut()) else {
         return;
     };
-    let hovered_id = btns.iter().find_map(|(interaction, action)| {
-        if !matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
+    let content = (|| {
+        let window = windows.single().ok()?;
+        let cursor = window.cursor_position()?;
+        if mc_ui.panel.is_none() && !menu.options_open {
             return None;
         }
-        match action {
-            OptionAction::Cycle(id) => Some(*id),
-            _ => None,
-        }
-    });
-    let Some(id) = hovered_id else {
-        if *vis != Visibility::Hidden {
-            *vis = Visibility::Hidden;
-        }
+        let lang = settings.0.ui_language();
+        let desc = if let Some(id) = buttons.iter().find_map(|(interaction, visible, action, nav)| {
+            if !visible.get() || *interaction != Interaction::Hovered {
+                return None;
+            }
+            match (action, nav) {
+                (Some(OptionAction::Cycle(id)), _) => Some(Some(*id)),
+                (_, Some(McNav::CycleGuiScale)) => Some(None),
+                _ => None,
+            }
+        }) {
+            match id {
+                Some(id) => {
+                    let mut desc = option_description(id, lang);
+                    match id {
+                        OptionId::ResourcePack => {
+                            let packs = pack.available_packs.iter().map(String::as_str)
+                                .filter(|name| *name != "Built-in");
+                            append_tooltip_choices(&mut desc, lang, std::iter::once("Built-in").chain(packs));
+                        }
+                        OptionId::MusicAlbum => {
+                            let albums = music.album_names();
+                            let albums = albums.iter().map(String::as_str)
+                                .filter(|name| !name.eq_ignore_ascii_case("All"));
+                            append_tooltip_choices(&mut desc, lang, std::iter::once("All").chain(albums));
+                        }
+                        _ => {}
+                    }
+                    desc
+                }
+                None => tr(lang,
+                    "Auto — fits the interface to the window.\n1.00× / 1.25× / 1.50× / 1.75× / 2.00× — fixed UI sizes. Does not change 3D resolution.",
+                    "Auto — dopasowuje interfejs do okna.\n1,00× / 1,25× / 1,50× / 1,75× / 2,00× — stałe rozmiary interfejsu. Nie zmienia rozdzielczości 3D.",
+                ).to_string(),
+            }
+        } else if mc_ui.panel == Some(McPanel::Video) && !mouse.pressed(MouseButton::Left) {
+            let (kind, _, _) = sliders.iter().find(|(_, cursor, visible)| visible.get() && cursor.cursor_over())?;
+            match kind {
+                ChunkDistanceSlider::Render => option_description(OptionId::RenderDistance, lang),
+                ChunkDistanceSlider::FullDetail => tr(lang,
+                    "Off — full detail across the entire render distance; highest terrain cost.\n2–32 chunks — simpler terrain beyond this radius. Smaller radii are lighter.\nIgnored in Solari and the fixed benchmark.",
+                    "Wył. — pełne detale w całym zasięgu; największy koszt terenu.\n2–32 chunki — dalej teren jest uproszczony. Mniejszy promień jest lżejszy.\nNie działa w Solari ani w stałym benchmarku.",
+                ).to_string(),
+            }
+        } else {
+            return None;
+        };
+        let scale = ui_scale.0;
+        let viewport = window.size() / scale;
+        let height = computed.size().y * computed.inverse_scale_factor;
+        Some((desc, tooltip_position(cursor / scale, viewport, height)))
+    })();
+    let Some((desc, (position, width))) = content else {
+        vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    let desc = option_description(id, &settings.0);
-    if text.0 != desc {
-        text.0 = desc;
+    set_text_if_changed(&mut text, &desc);
+    let (left, top, width) = (Val::Px(position.x), Val::Px(position.y), Val::Px(width));
+    if (node.left, node.top, node.width) != (left, top, width) {
+        node.left = left;
+        node.top = top;
+        node.width = width;
     }
-    let Ok(window) = windows.single() else {
-        return;
+    vis.set_if_neq(Visibility::Visible);
+}
+
+fn append_tooltip_choices<'a>(text: &mut String, lang: UiLanguage, choices: impl Iterator<Item = &'a str>) {
+    use std::fmt::Write as _;
+    const MAX_SHOWN: usize = 6;
+    let mut count = 0;
+    for name in choices {
+        if count < MAX_SHOWN {
+            let _ = write!(text, "\n• {}", name);
+        }
+        count += 1;
+    }
+    if count > MAX_SHOWN {
+        let _ = write!(text, "\n{} {}", tr(lang, "More choices:", "Dalsze opcje:"), count - MAX_SHOWN);
+    }
+}
+
+/// Cursor, viewport and UI layout share the same unscaled logical units here.
+fn tooltip_position(cursor: Vec2, viewport: Vec2, height: f32) -> (Vec2, f32) {
+    const MARGIN: f32 = 4.0;
+    const GAP: f32 = 16.0;
+    let width = (viewport.x - 2.0 * MARGIN).clamp(0.0, 440.0);
+    let place = |pointer: f32, available: f32, size: f32| {
+        let after = pointer + GAP;
+        let end = (available - size - MARGIN).max(MARGIN);
+        let start = if after <= end { after } else { pointer - GAP - size };
+        start.clamp(MARGIN, end)
     };
-    if let Some(cursor) = window.cursor_position() {
-        let mut x = cursor.x + 18.0;
-        let mut y = cursor.y + 22.0;
-        if x + 440.0 > window.width() {
-            x = (cursor.x - 458.0).max(4.0);
-        }
-        if y + 96.0 > window.height() {
-            y = (cursor.y - 100.0).max(4.0);
-        }
-        node.left = Val::Px(x);
-        node.top = Val::Px(y);
-    }
-    if *vis != Visibility::Visible {
-        *vis = Visibility::Visible;
-    }
+    (Vec2::new(place(cursor.x, viewport.x, width), place(cursor.y, viewport.y, height)), width)
 }
 
 pub fn sync_menu_visibility(
@@ -8080,6 +8093,75 @@ mod tests {
         parse_seed, CatalogCategory,
     };
     use crate::inventory_crafting::{ItemStack, Recipe};
+
+    #[test]
+    #[allow(deprecated)]
+    fn option_tooltip_updates_child_text_and_hides_when_hover_ends() {
+        use super::*;
+        use crate::ui_mc::{McPanel, McUiState};
+
+        let mut app = App::new();
+        let settings = GameSettings { language: "pl".into(), ..default() };
+        app.insert_resource(RuntimeSettings(settings))
+            .insert_resource(McUiState { panel: Some(McPanel::Video), ..default() })
+            .init_resource::<MenuState>()
+            .init_resource::<UiScale>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ResourcePack>()
+            .init_resource::<crate::audio::MusicLibrary>()
+            .add_systems(Update, update_option_tooltip);
+
+        let mut window = Window::default();
+        window.set_cursor_position(Some(Vec2::new(100.0, 100.0)));
+        let world = app.world_mut();
+        world.spawn((window, PrimaryWindow));
+        let button = world.spawn((
+            Interaction::Hovered,
+            InheritedVisibility::VISIBLE,
+            OptionAction::Cycle(OptionId::FsrVersion),
+        )).id();
+        let tip = world.spawn((OptionTooltip, Node::default(), Visibility::Hidden))
+            .with_children(|root| { root.spawn((OptionTooltipText, Text::new(""))); })
+            .id();
+        let label = world.get::<Children>(tip).unwrap().first().copied().unwrap();
+
+        world.run_schedule(Update);
+        assert_eq!(world.get::<Visibility>(tip), Some(&Visibility::Visible));
+        let text = &world.get::<Text>(label).unwrap().0;
+        for version in crate::settings::FsrVersion::ALL {
+            assert!(text.contains(version.label()));
+        }
+        assert!(text.starts_with("Wersja FSR"));
+
+        *world.get_mut::<Interaction>(button).unwrap() = Interaction::None;
+        world.run_schedule(Update);
+        assert_eq!(world.get::<Visibility>(tip), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn cloud_tooltips_distinguish_weight_from_shader_cost() {
+        use super::*;
+
+        let voronoi = option_description(OptionId::CloudVoronoi, UiLanguage::Pl);
+        let perlin = option_description(OptionId::CloudPerlin, UiLanguage::Pl);
+        assert!(voronoi.contains("0% — pomija obliczenia Voronoi"));
+        assert!(voronoi.contains("100% nie jest lżejsze od 0%"));
+        assert!(perlin.contains("także przy 0%"));
+    }
+
+    #[test]
+    fn tooltip_position_flips_near_bottom_right_and_fits_narrow_windows() {
+        use super::*;
+
+        assert_eq!(
+            tooltip_position(Vec2::new(790.0, 590.0), Vec2::new(800.0, 600.0), 180.0),
+            (Vec2::new(334.0, 394.0), 440.0),
+        );
+        assert_eq!(
+            tooltip_position(Vec2::ZERO, Vec2::new(320.0, 240.0), 120.0),
+            (Vec2::new(4.0, 16.0), 312.0),
+        );
+    }
 
     #[test]
     fn debug_seed_alias_and_hex_are_stable() {

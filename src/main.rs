@@ -760,7 +760,7 @@ fn main() {
                 ui_hud::update_photo_mode_hud,
                 ui_mc::play_logo_splash.before(ui_hud::update_loading_screen),
                 ui_mc::mc_button_hover,
-                ui_hud::update_option_tooltip,
+                ui_hud::update_option_tooltip.after(ui_mc::sync_mc_visibility),
                 ui_mc::apply_mc_font,
                 ui_mc::mc_nav_actions,
 
