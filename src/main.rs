@@ -15,6 +15,7 @@ mod shader_pack;
 mod sky;
 mod ui_hud;
 mod ui_mc;
+mod wand;
 mod world;
 
 use bevy::camera::{
@@ -510,6 +511,7 @@ fn main() {
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
         .insert_resource(item_debug::ItemDebugState::default())
+        .insert_resource(wand::WandState::default())
         .insert_resource(ui_hud::FpsTracker::default())
         .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
@@ -660,6 +662,9 @@ fn main() {
                 stream_chunks,
                 item_debug::handle_report_input.after(ui_hud::toggle_pause),
                 item_debug::sync_dialog_ui,
+                wand::handle_wand_hotkeys.after(player::block_interaction),
+                wand::sync_wand_box.after(player::block_interaction),
+                wand::draw_wand_box.after(player::block_interaction),
             ),
         )
         .add_systems(Last, pace_frame_rate)
