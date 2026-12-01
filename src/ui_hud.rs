@@ -6894,6 +6894,30 @@ pub fn options_actions(
                                 // Dla Solari RT preset Max = Path Tracing (legacy PT używa starej gałęzi)
                                 let use_pt = pt;
                                 quality.apply_preset(use_pt, next);
+                                // Path Tracing jako wyznacznik mocy — preset Max musi zawierać pełne 7 elementów fotorealizmu:
+                                // GI 5 odbić + Color Bleeding + AO + Reflections + Emissive + Caustics + Volumetria
+                                // Dlatego gdy wybierasz Max na Solari RT, automatycznie włączamy brakujące efekty shaderowe
+                                // i podbijamy profil na Ultra, żeby AO/Caustics/Volumetric nie były wyłączone przez Low/Medium.
+                                if next == 3 && draft.render_engine_mode() == crate::settings::RenderEngineMode::Raytracing {
+                                    use crate::settings::ShaderEffect as E;
+                                    // GI/Color Bleeding/Emissive są już w SolariQuality (8/8/5/Ultra/192)
+                                    // Uzupełniamy AO, Reflections, Caustics, Volumetria dla prawdziwego PT
+                                    let pt_effects = [
+                                        E::AmbientOcclusion, E::Pbr, E::Environment, E::WaterSsr,
+                                        E::Caustics, E::VolumetricFog, E::SunShafts, E::WaterWaves,
+                                        E::WaterDisplacement, E::WaterDepth, E::Wind, E::Stars,
+                                    ];
+                                    for e in pt_effects {
+                                        draft.shader_effects |= e.bit();
+                                    }
+                                    // Profil Ultra = wszystkie cienie/mgły włączone, bez sztucznych cięć Low
+                                    if draft.shader_profile != "Ultra" {
+                                        draft.shader_profile = "Ultra".into();
+                                        draft.shader_profile_custom = false;
+                                    }
+                                    draft.shadows_enabled = true;
+                                    draft.bloom_enabled = true;
+                                }
                             }
                             OptionId::SolariDenoiser => {
                                 SolariQuality::step(&mut quality.denoiser, &SolariQuality::DENOISER, forward);

@@ -687,6 +687,8 @@ impl SolariQuality {
                 self.rt_reflections = true;
                 self.rt_colored_glass = true;
             }
+            // GI 1-2: GI działa (2 odbicia), Color Bleeding via world_cache Low, AO/Reflections/Caustics/Volumetria zależą od ShaderProfile
+            // PT Max musi mieć wszystkie 7 elementów fotorealizmu — patrz audyt niżej
             (false, 2) => {
                 self.primary = 2;
                 self.secondary = 2;
