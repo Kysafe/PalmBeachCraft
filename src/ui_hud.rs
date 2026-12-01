@@ -992,7 +992,12 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
     let lang = s.ui_language();
     let mode = s.render_engine_mode();
     let compatibility = mode == RenderEngineMode::UltraPerformance;
-    if compatibility && matches!(id, Fsr | FsrVersion | Shadows | Bloom | MotionBlur
+    if id == Resolution && !s.fullscreen {
+        return Some(tr(lang,
+            "In Windowed mode, resolution automatically matches the window size.",
+            "W trybie Okno rozdzielczość automatycznie dopasowuje się do rozmiaru okna."));
+    }
+    if compatibility && matches!(id, FsrVersion | Shadows | Bloom | MotionBlur
         | ShaderPack | ShaderProfile | PbrFormat | TerrainLighting | PostProcessPreset
         | ShadowBudget | ShaderEffect(_) | CloudVoronoi | CloudPerlin | CloudDensity
         | CloudThreshold | SunshaftsSamples | SunshaftsBlur | CausticsThreshold
@@ -5792,6 +5797,13 @@ fn option_impact_badge(
         OptionId::Shadows => if s.shadows_enabled { -1 } else { 2 },
         OptionId::Bloom => if s.bloom_enabled { -1 } else { 1 },
         OptionId::MotionBlur => if s.motion_blur_mode() != crate::settings::MotionBlurMode::Off { -1 } else { 1 },
+        OptionId::FrameLimit => match s.frame_limit {
+            crate::settings::FrameLimit::VSync => -1,
+            crate::settings::FrameLimit::Unlimited => 1,
+            _ => 0,
+        },
+        OptionId::TerrainLighting => if crate::render_engine::lightweight_terrain_for(s) { 2 } else { -1 },
+        OptionId::PostProcessPreset => if s.post_process_preset.camera_aa() { -1 } else { 1 },
         OptionId::ChunkUpdateLimit => match s.chunk_update_limit {
             1 => 1,
             2 => 0,

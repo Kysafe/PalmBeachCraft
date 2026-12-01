@@ -412,7 +412,7 @@ fn mc_setting_btn(
         OptionAction::Cycle(id),
         Node {
             width: Val::Px(w),
-            height: Val::Px(40.0),
+            height: Val::Px(33.0),
             border: UiRect::all(Val::Px(2.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -1074,8 +1074,8 @@ fn spawn_mc_settings_panel(
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::top(Val::Px(16.0)),
+                row_gap: Val::Px(4.0),
+                padding: UiRect::top(Val::Px(8.0)),
                 display: Display::None,
                 overflow: Overflow::scroll_y(),
                 ..default()
@@ -1088,11 +1088,11 @@ fn spawn_mc_settings_panel(
                 flex_shrink: 0.0,
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::bottom(Val::Px(16.0)),
+                row_gap: Val::Px(4.0),
+                padding: UiRect::bottom(Val::Px(8.0)),
                 ..default()
             }).with_children(|form| {
-                form.spawn(mc_label(title, 26.0));
+                form.spawn(mc_label(title, 22.0));
                 build(form);
             });
         });
