@@ -8,6 +8,10 @@ use bevy::{
     ecs::system::SystemParam,
     image::{CompressedImageFormats, ImageSampler, ImageType},
     input::mouse::{MouseScrollUnit, MouseWheel},
+    input::{
+        keyboard::{Key, KeyboardInput},
+        ButtonState,
+    },
     picking::hover::HoverMap,
     prelude::*,
     render::{
@@ -20,14 +24,12 @@ use bevy::{
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
+
 };
 
 use crate::{
     audio::{AudioState, Cue},
+    gpu_telemetry::{GpuMetrics, GpuTelemetry},
     inventory_crafting::{
         all_creative_items, display_name, is_single_stack_item, match_grid, ItemStack,
     },
@@ -46,6 +48,104 @@ use crate::{
 #[inline]
 const fn rgb_u8(r: u8, g: u8, b: u8) -> Color {
     Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+#[derive(Resource)]
+pub struct CpuThreadTracker {
+    system: sysinfo::System,
+    poll_elapsed: f32,
+    samples_seen: u8,
+    usage_percent: Vec<f32>,
+    process_cpu_elapsed: f32,
+    process_cpu_frames: u32,
+    previous_process_cpu_ms: Option<u64>,
+    process_cpu_ms_per_frame: Option<f64>,
+    process_cpu_sample_id: u64,
+    process_warning_reported: bool,
+}
+
+impl Default for CpuThreadTracker {
+    fn default() -> Self {
+        Self {
+            system: sysinfo::System::new_with_specifics(
+                sysinfo::RefreshKind::nothing()
+                    .with_cpu(sysinfo::CpuRefreshKind::nothing().with_cpu_usage()),
+            ),
+            poll_elapsed: 0.0,
+            samples_seen: 0,
+            usage_percent: Vec::new(),
+            process_cpu_elapsed: 0.0,
+            process_cpu_frames: 0,
+            previous_process_cpu_ms: None,
+            process_cpu_ms_per_frame: None,
+            process_cpu_sample_id: 0,
+            process_warning_reported: false,
+        }
+    }
+}
+
+impl CpuThreadTracker {
+    pub fn cpu_work_ms_per_frame(&self) -> Option<f64> {
+        self.process_cpu_ms_per_frame
+    }
+
+    pub fn cpu_work_sample_id(&self) -> u64 {
+        self.process_cpu_sample_id
+    }
+
+    fn reset_process_cpu_sampling(&mut self) {
+        self.process_cpu_elapsed = 0.0;
+        self.process_cpu_frames = 0;
+        self.previous_process_cpu_ms = None;
+        self.process_cpu_ms_per_frame = None;
+    }
+
+    fn poll_process_cpu_time(&mut self, delta_secs: f32) {
+        self.process_cpu_elapsed += delta_secs.max(0.0);
+        self.process_cpu_frames = self.process_cpu_frames.saturating_add(1);
+        if self.process_cpu_elapsed < 0.5 {
+            return;
+        }
+
+        let frame_count = self.process_cpu_frames.max(1);
+        self.process_cpu_elapsed %= 0.5;
+        self.process_cpu_frames = 0;
+        let pid = match sysinfo::get_current_pid() {
+            Ok(pid) => pid,
+            Err(error) => {
+                if !self.process_warning_reported {
+                    bevy::log::warn!(
+                        "Could not read the current process ID for CPU timing: {error}"
+                    );
+                    self.process_warning_reported = true;
+                }
+                self.previous_process_cpu_ms = None;
+                self.process_cpu_ms_per_frame = None;
+                return;
+            }
+        };
+        self.system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_cpu(),
+        );
+        let Some(process) = self.system.process(pid) else {
+            if !self.process_warning_reported {
+                bevy::log::warn!("Could not read accumulated CPU time for the game process.");
+                self.process_warning_reported = true;
+            }
+            self.previous_process_cpu_ms = None;
+            self.process_cpu_ms_per_frame = None;
+            return;
+        };
+        let accumulated_cpu_ms = process.accumulated_cpu_time();
+        if let Some(previous) = self.previous_process_cpu_ms {
+            self.process_cpu_ms_per_frame =
+                Some(accumulated_cpu_ms.saturating_sub(previous) as f64 / f64::from(frame_count));
+            self.process_cpu_sample_id = self.process_cpu_sample_id.wrapping_add(1);
+        }
+        self.previous_process_cpu_ms = Some(accumulated_cpu_ms);
+    }
 }
 
 #[inline]
@@ -85,6 +185,42 @@ mod world_date_tests {
         assert_eq!(format_world_date(0), "—");
         assert_eq!(format_world_date(1_704_067_200), "2024-01-01");
         assert_eq!(format_world_date(951_782_400), "2000-02-29");
+    }
+}
+
+#[cfg(test)]
+mod f3_overlay_tests {
+    use super::{update_f3_overlay, FpsTracker};
+
+    #[test]
+    fn held_performance_overlay_stays_open_after_release() {
+        let mut tracker = FpsTracker::default();
+        update_f3_overlay(&mut tracker, true, true, false, 0.3);
+        assert!(tracker.performance_open);
+        assert!(!tracker.debug_open);
+
+        update_f3_overlay(&mut tracker, true, false, true, 0.01);
+        update_f3_overlay(&mut tracker, true, false, false, 0.01);
+        assert!(tracker.performance_open);
+    }
+
+    #[test]
+    fn short_tap_toggles_debug_and_dismisses_performance() {
+        let mut tracker = FpsTracker::default();
+        update_f3_overlay(&mut tracker, true, true, false, 0.05);
+        update_f3_overlay(&mut tracker, true, false, true, 0.01);
+        assert!(tracker.debug_open);
+
+        update_f3_overlay(&mut tracker, true, true, false, 0.05);
+        update_f3_overlay(&mut tracker, true, false, true, 0.01);
+        assert!(!tracker.debug_open);
+
+        update_f3_overlay(&mut tracker, true, true, false, 0.3);
+        assert!(tracker.performance_open);
+        update_f3_overlay(&mut tracker, true, false, true, 0.01);
+        update_f3_overlay(&mut tracker, true, true, false, 0.05);
+        update_f3_overlay(&mut tracker, true, false, true, 0.01);
+        assert!(!tracker.performance_open);
     }
 }
 
@@ -283,51 +419,47 @@ pub struct FpsTracker {
     pub vram_poll_elapsed: f32,
     pub cached_vram_alloc_bytes: Option<u64>,
     pub cached_vram_reserved_bytes: Option<u64>,
-    pub cached_sys_vram_used: Option<u64>,
-    pub cached_sys_vram_total: Option<u64>,
-    pub cached_sys_gpu_busy: Option<u8>,
+    pub f3_hold_elapsed: f32,
+    pub performance_open: bool,
     /// Throttle for the heavy HUD/debug text block (~10 Hz rebuilds).
     pub hud_text_refresh: f32,
 }
 
-#[derive(Clone, Copy, Default)]
-struct CachedSysGpuMetrics {
-    vram_used_bytes: Option<u64>,
-    vram_total_bytes: Option<u64>,
-    gpu_busy_percent: Option<u8>,
-}
-
-fn read_sysfs_u64(path: &Path) -> Option<u64> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-}
-
-fn poll_linux_drm_gpu_metrics() -> CachedSysGpuMetrics {
-    let mut out = CachedSysGpuMetrics::default();
-    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if !name_str.starts_with("card") || name_str.contains('-') {
-            continue;
-        }
-        let dev = entry.path().join("device");
-        let vram_used = read_sysfs_u64(&dev.join("mem_info_vram_used"));
-        let vram_total = read_sysfs_u64(&dev.join("mem_info_vram_total"));
-        let gpu_busy = read_sysfs_u64(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as u8);
-        if vram_total.is_some() || vram_used.is_some() || gpu_busy.is_some() {
-            out.vram_used_bytes = vram_used;
-            out.vram_total_bytes = vram_total;
-            out.gpu_busy_percent = gpu_busy;
-            break;
-        }
+fn update_f3_overlay(
+    tracker: &mut FpsTracker,
+    available: bool,
+    pressed: bool,
+    just_released: bool,
+    delta_secs: f32,
+) {
+    if !available {
+        tracker.f3_hold_elapsed = 0.0;
+        tracker.performance_open = false;
+        return;
     }
-    out
+
+    if pressed {
+        tracker.f3_hold_elapsed += delta_secs;
+        if tracker.f3_hold_elapsed >= 0.25 && !tracker.performance_open {
+            tracker.vram_poll_elapsed = 1.0;
+            tracker.performance_open = true;
+            tracker.debug_open = false;
+        }
+    } else if just_released {
+        if tracker.f3_hold_elapsed < 0.25 {
+            if tracker.performance_open {
+                tracker.performance_open = false;
+            } else {
+                tracker.debug_open = !tracker.debug_open;
+                if tracker.debug_open {
+                    tracker.vram_poll_elapsed = 1.0;
+                }
+            }
+        }
+        tracker.f3_hold_elapsed = 0.0;
+    } else {
+        tracker.f3_hold_elapsed = 0.0;
+    }
 }
 
 fn format_bytes_iec(bytes: u64) -> String {
@@ -367,6 +499,12 @@ fn sanitize_ascii(input: &str, max_len: usize) -> String {
 
 #[derive(Component)]
 pub struct GameplayHud;
+
+#[derive(Component)]
+pub struct BenchmarkOverlay;
+
+#[derive(Component)]
+pub struct AdvancedStatsOverlay;
 
 #[derive(Component)]
 pub struct PhotoModeHud;
@@ -415,6 +553,51 @@ pub struct CreativeCatalogScroll;
 
 #[derive(Component)]
 pub struct CreativeCatalogBtn(pub usize);
+
+#[derive(Component)]
+pub struct CatalogSearchField;
+
+#[derive(Component)]
+pub struct CatalogSearchText;
+
+#[derive(Component)]
+pub struct CatalogCategoryRow;
+
+#[derive(Component)]
+pub struct CatalogCategoryButton(pub CatalogCategory);
+
+#[derive(Component)]
+pub struct CatalogHeader;
+
+#[derive(Component)]
+pub struct CatalogHint;
+
+#[derive(Component)]
+pub struct SurvivalCraftingRow;
+
+#[derive(Component)]
+pub struct PlayerInventoryPreview;
+
+#[derive(Component)]
+pub struct SurvivalEquipmentPanel;
+
+#[derive(Component)]
+pub struct EquipmentSlotBtn(pub usize);
+
+#[derive(Component)]
+pub struct ExtraEquipmentToggle;
+
+#[derive(Component)]
+pub struct ExtraEquipmentToggleText;
+
+#[derive(Component)]
+pub struct ExtraEquipmentRow;
+
+#[derive(Component)]
+pub struct InventoryTabButton(pub InventoryTab);
+
+#[derive(Component)]
+pub struct InventoryTabStatus;
 
 #[derive(Component)]
 pub struct InventorySlotBtn(pub usize);
@@ -470,6 +653,9 @@ pub struct MainMenuNoticePage;
 #[derive(Component)]
 pub struct MainMenuModsPage;
 
+#[derive(Component)]
+pub struct MainMenuBenchmarkPage;
+
 #[derive(Component, Clone, Copy)]
 pub struct WorldCardSlot(pub usize);
 
@@ -517,6 +703,7 @@ pub struct StonePart {
 pub enum SlotKind {
     Hotbar(usize),
     Inventory(usize),
+    Equipment(usize),
     CraftGrid(usize),
     CraftOutput,
 }
@@ -526,12 +713,16 @@ pub enum SlotKind {
 #[derive(Component, Clone, Copy)]
 pub enum DynamicText {
     HudInfo,
+    /// Pasek własności wioski/struktury pod HUD-em (górny element ekranu).
+    VillageInfo,
     HotbarLabel,
     XpLevel,
     HeldItem,
     CreativeHover,
     SlotCount(SlotKind),
     QuickCraftLabel(usize),
+    InventoryTabLabel(InventoryTab),
+    CatalogCategoryLabel(CatalogCategory),
     LoadingPhase,
     UpscalingFooter,
     SingleplayerStatus,
@@ -544,6 +735,8 @@ pub enum DynamicText {
     ServerWorldName,
     MultiplayerStatus,
     ModsPageList,
+    BenchmarkStatus,
+    AdvancedStats,
     OptionsRestartNotice,
     OptionValue(OptionId),
     TranslatedLabel(LabelKey),
@@ -593,6 +786,7 @@ pub enum StoneTextKey {
     SaveAndQuit,
     ReloadMods,
     OpenModsFolder,
+    StartBenchmark,
 }
 
 // ---------- Interactive Action Enums ----------
@@ -602,10 +796,7 @@ pub enum MainMenuBtn {
     OpenSingleplayer,
     OpenCreateWorld,
     OpenMultiplayer,
-    EditServerAddress,
-    EditServerWorld,
-    HostServer,
-    JoinServer,
+
     OpenMods,
     OpenOptions,
     ToggleLanguage,
@@ -693,6 +884,41 @@ pub struct CreativeHoverState {
     pub hovered_item: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum CatalogCategory {
+    #[default]
+    All,
+    Blocks,
+    Tools,
+    Weapons,
+    Armor,
+    Food,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum InventoryTab {
+    #[default]
+    Quests,
+    Party,
+    Achievements,
+}
+
+#[derive(Resource, Default)]
+pub struct InventoryUiState {
+    pub search: String,
+    pub search_focused: bool,
+    pub category: CatalogCategory,
+    pub selected_tab: InventoryTab,
+    pub extra_equipment_open: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct CatalogFilterCache {
+    search: String,
+    category: Option<CatalogCategory>,
+    creative: Option<bool>,
+}
+
 // ---------- Setup UI ----------
 
 pub fn setup_ui(
@@ -703,6 +929,8 @@ pub fn setup_ui(
     inv: Res<InventoryState>,
 ) {
     commands.init_resource::<CreativeHoverState>();
+    commands.init_resource::<InventoryUiState>();
+    commands.init_resource::<CatalogFilterCache>();
     let splash_lines = [
         "Also try Minecraft",
         "Forgive me, Microsoft",
@@ -723,7 +951,7 @@ pub fn setup_ui(
         GameplayHud,
         DynamicText::HudInfo,
         Text::new(
-            "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug",
+            "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug | Hold F3: performance, tap F3 to close",
         ),
         TextFont {
             font_size: FontSize::Px(15.0),
@@ -739,6 +967,91 @@ pub fn setup_ui(
         },
         BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
     ));
+
+    // 1b. Własność wioski/struktury — pod paskiem HUD u góry ekranu.
+    commands.spawn((
+        GameplayHud,
+        DynamicText::VillageInfo,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(13.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.95, 0.9, 0.72)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(12.0),
+            top: Val::Px(44.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
+    ));
+
+    commands
+        .spawn((
+            BenchmarkOverlay,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(12.0),
+                top: Val::Px(44.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                max_width: Val::Px(540.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.82)),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                DynamicText::BenchmarkStatus,
+                Text::new("Preparing benchmark..."),
+                TextFont {
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.98, 0.84, 0.28)),
+            ));
+        });
+
+    commands
+        .spawn((
+            AdvancedStatsOverlay,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(12.0),
+                top: Val::Px(12.0),
+                width: Val::Px(560.0),
+                max_width: Val::Percent(90.0),
+                max_height: Val::Percent(92.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(14.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.012, 0.022, 0.035, 0.96)),
+            BorderColor::all(Color::srgb(0.12, 0.62, 0.78)),
+            Visibility::Hidden,
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Text::new("PALMBEACH  /  PERFORMANCE MONITOR"),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.32, 0.84, 0.96)),
+            ));
+            panel.spawn((
+                DynamicText::AdvancedStats,
+                Text::new("Collecting performance data..."),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.88, 0.93, 0.97)),
+            ));
+        });
 
     commands
         .spawn((
@@ -1010,19 +1323,83 @@ pub fn setup_ui(
         .with_children(|overlay| {
             overlay
                 .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(18.0),
+                    top: Val::Px(16.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|tabs| {
+                    tabs.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for (tab, label) in [
+                            (InventoryTab::Quests, "Quests"),
+                            (InventoryTab::Party, "Party"),
+                            (InventoryTab::Achievements, "Achievements"),
+                        ] {
+                            row.spawn((
+                                interactive_button(),
+                                InventoryTabButton(tab),
+                                Node {
+                                    min_width: Val::Px(84.0),
+                                    height: Val::Px(32.0),
+                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::srgba(0.10, 0.13, 0.18, 0.94)),
+                                BorderColor::all(Color::srgb(0.45, 0.52, 0.62)),
+                            ))
+                            .with_children(|button| {
+                                button.spawn((
+                                    Text::new(label),
+                                    DynamicText::InventoryTabLabel(tab),
+                                    TextFont {
+                                        font_size: FontSize::Px(13.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::WHITE),
+                                ));
+                            });
+                        }
+                    });
+                    tabs.spawn((
+                        InventoryTabStatus,
+                        Text::new("Quests are not configured yet."),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgba(0.88, 0.91, 0.96, 0.78)),
+                    ));
+                });
+
+            overlay
+                .spawn(Node {
                     flex_direction: FlexDirection::Row,
                     column_gap: Val::Px(14.0),
                     align_items: AlignItems::Stretch,
                     ..default()
                 })
                 .with_children(|both| {
-                    // Left panel: Classic beveled Minecraft inventory + 3x3 crafting + quick craft
+                    // Left panel: inventory grid, survival crafting, equipment, and quick craft.
                     both.spawn((
                         Node {
+                            width: Val::Vw(47.0),
+                            max_width: Val::Px(900.0),
+                            max_height: Val::Vh(82.0),
                             flex_direction: FlexDirection::Column,
                             padding: UiRect::all(Val::Px(14.0)),
                             row_gap: Val::Px(10.0),
                             border: UiRect::all(Val::Px(3.0)),
+                            overflow: Overflow::clip(),
                             ..default()
                         },
                         BackgroundColor(rgb_u8(198, 198, 198)),
@@ -1064,12 +1441,15 @@ pub fn setup_ui(
 
                         // Crafting 2x2 + Arrow + Output + Compact Quick Craft
                         panel
-                            .spawn(Node {
-                                flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(12.0),
-                                align_items: AlignItems::Center,
-                                ..default()
-                            })
+                            .spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Row,
+                                    column_gap: Val::Px(12.0),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                SurvivalCraftingRow,
+                            ))
                             .with_children(|craft_row| {
                                 craft_row
                                     .spawn(Node {
@@ -1205,6 +1585,131 @@ pub fn setup_ui(
                                     });
                             });
 
+                        panel
+                            .spawn(Node {
+                                width: Val::Percent(100.0),
+                                min_height: Val::Px(126.0),
+                                flex_direction: FlexDirection::Row,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(18.0),
+                                padding: UiRect::all(Val::Px(6.0)),
+                                ..default()
+                            })
+                            .insert(SurvivalEquipmentPanel)
+                            .with_children(|preview_row| {
+                                preview_row
+                                    .spawn((
+                                        PlayerInventoryPreview,
+                                        Node {
+                                            width: Val::Px(86.0),
+                                            height: Val::Px(116.0),
+                                            position_type: PositionType::Relative,
+                                            border: UiRect::all(Val::Px(2.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(rgb_u8(91, 91, 91)),
+                                        BorderColor::all(rgb_u8(65, 65, 65)),
+                                    ))
+                                    .with_children(|model| {
+                                        for (left, top, width, height, color) in [
+                                            (31.0, 10.0, 22.0, 22.0, rgb_u8(205, 166, 125)),
+                                            (26.0, 34.0, 32.0, 39.0, rgb_u8(45, 122, 147)),
+                                            (16.0, 37.0, 9.0, 35.0, rgb_u8(45, 122, 147)),
+                                            (59.0, 37.0, 9.0, 35.0, rgb_u8(45, 122, 147)),
+                                            (27.0, 74.0, 12.0, 31.0, rgb_u8(55, 66, 104)),
+                                            (45.0, 74.0, 12.0, 31.0, rgb_u8(55, 66, 104)),
+                                        ] {
+                                            model.spawn((
+                                                Node {
+                                                    position_type: PositionType::Absolute,
+                                                    left: Val::Px(left),
+                                                    top: Val::Px(top),
+                                                    width: Val::Px(width),
+                                                    height: Val::Px(height),
+                                                    ..default()
+                                                },
+                                                BackgroundColor(color),
+                                            ));
+                                        }
+                                    });
+
+                                preview_row
+                                    .spawn(Node {
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: Val::Px(4.0),
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    })
+                                    .with_children(|equipment| {
+                                        for row_start in [0, 2] {
+                                            equipment
+                                                .spawn(Node {
+                                                    flex_direction: FlexDirection::Row,
+                                                    column_gap: Val::Px(5.0),
+                                                    ..default()
+                                                })
+                                                .with_children(|row| {
+                                                    for index in row_start..row_start + 2 {
+                                                        spawn_equipment_slot(
+                                                            row,
+                                                            index,
+                                                            ["Head", "Chest", "Legs", "Feet"]
+                                                                [index],
+                                                        );
+                                                    }
+                                                });
+                                        }
+                                        equipment
+                                            .spawn((
+                                                interactive_button(),
+                                                ExtraEquipmentToggle,
+                                                Node {
+                                                    width: Val::Px(116.0),
+                                                    height: Val::Px(22.0),
+                                                    justify_content: JustifyContent::Center,
+                                                    align_items: AlignItems::Center,
+                                                    border: UiRect::all(Val::Px(1.0)),
+                                                    ..default()
+                                                },
+                                                BackgroundColor(rgb_u8(136, 136, 136)),
+                                                BorderColor::all(rgb_u8(70, 70, 70)),
+                                            ))
+                                            .with_children(|button| {
+                                                button.spawn((
+                                                    ExtraEquipmentToggleText,
+                                                    Text::new("Extra slots +"),
+                                                    TextFont {
+                                                        font_size: FontSize::Px(10.0),
+                                                        ..default()
+                                                    },
+                                                    TextColor(Color::WHITE),
+                                                ));
+                                            });
+                                        equipment
+                                            .spawn((
+                                                ExtraEquipmentRow,
+                                                Node {
+                                                    flex_direction: FlexDirection::Row,
+                                                    column_gap: Val::Px(3.0),
+                                                    display: Display::None,
+                                                    ..default()
+                                                },
+                                            ))
+                                            .with_children(|row| {
+                                                for index in 4..8 {
+                                                    spawn_slot_visual(
+                                                        row,
+                                                        SlotKind::Equipment(index),
+                                                        None,
+                                                        true,
+                                                        false,
+                                                    );
+                                                }
+                                            });
+                                    });
+                            });
+
                         // Main Inventory 3x9 (slots 9..36)
                         panel
                             .spawn(Node {
@@ -1258,11 +1763,13 @@ pub fn setup_ui(
                             });
                     });
 
-                    // Right panel: Creative All-Items Catalog (image-4.png reference)
+                    // Right panel: item browser for Survival and Creative.
                     let items = all_creative_items();
                     both.spawn((
                         CreativeCatalogPanel,
                         Node {
+                            width: Val::Vw(40.0),
+                            max_width: Val::Px(760.0),
                             height: Val::Vh(82.0),
                             min_height: Val::Px(0.0),
                             flex_direction: FlexDirection::Column,
@@ -1285,8 +1792,9 @@ pub fn setup_ui(
                         })
                         .with_children(|hdr| {
                             hdr.spawn((
+                                CatalogHeader,
                                 DynamicText::TranslatedLabel(LabelKey::CreativeHeader),
-                                Text::new("All Items (Creative)"),
+                                Text::new("JEI - Items & Recipes"),
                                 TextFont {
                                     font_size: FontSize::Px(15.0),
                                     ..default()
@@ -1294,6 +1802,7 @@ pub fn setup_ui(
                                 TextColor(Color::WHITE),
                             ));
                             hdr.spawn((
+                                CatalogHint,
                                 DynamicText::TranslatedLabel(LabelKey::CreativeHint),
                                 Text::new("LMB: x64 | RMB: +1 | Scroll"),
                                 TextFont {
@@ -1305,12 +1814,87 @@ pub fn setup_ui(
                         });
 
                         cat.spawn((
+                            interactive_button(),
+                            CatalogSearchField,
+                            Node {
+                                width: Val::Percent(100.0),
+                                height: Val::Px(30.0),
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.95)),
+                            BorderColor::all(Color::srgb(0.42, 0.48, 0.58)),
+                        ))
+                        .with_children(|search| {
+                            search.spawn((
+                                CatalogSearchText,
+                                Text::new("Search item name..."),
+                                TextFont {
+                                    font_size: FontSize::Px(12.0),
+                                    ..default()
+                                },
+                                TextColor(rgb_u8(210, 216, 226)),
+                            ));
+                        });
+
+                        cat.spawn((
+                            CatalogCategoryRow,
+                            Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(4.0),
+                                flex_wrap: FlexWrap::Wrap,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            for (category, label) in [
+                                (CatalogCategory::All, "All"),
+                                (CatalogCategory::Blocks, "Blocks"),
+                                (CatalogCategory::Tools, "Tools"),
+                                (CatalogCategory::Weapons, "Weapons"),
+                                (CatalogCategory::Armor, "Armor"),
+                                (CatalogCategory::Food, "Food"),
+                            ] {
+                                row.spawn((
+                                    interactive_button(),
+                                    CatalogCategoryButton(category),
+                                    Node {
+                                        height: Val::Px(24.0),
+                                        padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgba(0.16, 0.18, 0.22, 0.95)),
+                                    BorderColor::all(Color::srgb(0.32, 0.36, 0.43)),
+                                ))
+                                .with_children(|button| {
+                                    button.spawn((
+                                        Text::new(label),
+                                        DynamicText::CatalogCategoryLabel(category),
+                                        TextFont {
+                                            font_size: FontSize::Px(10.0),
+                                            ..default()
+                                        },
+                                        TextColor(Color::WHITE),
+                                    ));
+                                });
+                            }
+                        });
+
+                        cat.spawn((
                             Node {
                                 width: Val::Percent(100.0),
                                 min_height: Val::Px(0.0),
                                 flex_grow: 1.0,
                                 flex_shrink: 1.0,
-                                flex_direction: FlexDirection::Column,
+                                flex_direction: FlexDirection::Row,
+                                flex_wrap: FlexWrap::Wrap,
+                                align_content: AlignContent::FlexStart,
+                                column_gap: Val::Px(3.0),
                                 row_gap: Val::Px(3.0),
                                 overflow: Overflow::scroll_y(),
                                 ..default()
@@ -1319,45 +1903,33 @@ pub fn setup_ui(
                             CreativeCatalogScroll,
                         ))
                         .with_children(|grid| {
-                            for row_chunk in items.chunks(8).enumerate() {
-                                let (r_idx, slice) = row_chunk;
-                                grid.spawn(Node {
-                                    flex_direction: FlexDirection::Row,
-                                    column_gap: Val::Px(3.0),
-                                    flex_shrink: 0.0,
-                                    ..default()
-                                })
-                                .with_children(|row_node| {
-                                    for (c_idx, item_id) in slice.iter().enumerate() {
-                                        let global_idx = r_idx * 8 + c_idx;
-                                        let mut btn = row_node.spawn((
-                                            interactive_button(),
-                                            CreativeCatalogBtn(global_idx),
+                            for (global_idx, item_id) in items.iter().enumerate() {
+                                let mut btn = grid.spawn((
+                                    interactive_button(),
+                                    CreativeCatalogBtn(global_idx),
+                                    Node {
+                                        width: Val::Px(40.0),
+                                        height: Val::Px(40.0),
+                                        flex_shrink: 0.0,
+                                        border: UiRect::all(Val::Px(1.5)),
+                                        justify_content: JustifyContent::Center,
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgba(0.16, 0.17, 0.21, 0.9)),
+                                    BorderColor::all(Color::srgba(0.32, 0.35, 0.42, 0.9)),
+                                ));
+                                btn.with_children(|slot| {
+                                    if let Some(handle) = icons.icons.get(*item_id) {
+                                        slot.spawn((
+                                            StaticItemIcon((*item_id).to_string()),
+                                            ImageNode::new(handle.clone()),
                                             Node {
-                                                width: Val::Px(40.0),
-                                                height: Val::Px(40.0),
-                                                flex_shrink: 0.0,
-                                                border: UiRect::all(Val::Px(1.5)),
-                                                justify_content: JustifyContent::Center,
-                                                align_items: AlignItems::Center,
+                                                width: Val::Px(32.0),
+                                                height: Val::Px(32.0),
                                                 ..default()
                                             },
-                                            BackgroundColor(Color::srgba(0.16, 0.17, 0.21, 0.9)),
-                                            BorderColor::all(Color::srgba(0.32, 0.35, 0.42, 0.9)),
                                         ));
-                                        btn.with_children(|slot| {
-                                            if let Some(handle) = icons.icons.get(*item_id) {
-                                                slot.spawn((
-                                                    StaticItemIcon((*item_id).to_string()),
-                                                    ImageNode::new(handle.clone()),
-                                                    Node {
-                                                        width: Val::Px(32.0),
-                                                        height: Val::Px(32.0),
-                                                        ..default()
-                                                    },
-                                                ));
-                                            }
-                                        });
                                     }
                                 });
                             }
@@ -1366,6 +1938,10 @@ pub fn setup_ui(
                         cat.spawn((
                             DynamicText::CreativeHover,
                             Text::new("Hover an item to inspect"),
+                            Node {
+                                width: Val::Percent(100.0),
+                                ..default()
+                            },
                             TextFont {
                                 font_size: FontSize::Px(12.0),
                                 ..default()
@@ -2397,6 +2973,91 @@ pub fn setup_ui(
                         );
                     });
             });
+
+            root.spawn((
+                MainMenuBenchmarkPage,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(18.0),
+                    display: Display::None,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.52)),
+            ))
+            .with_children(|overlay| {
+                overlay.spawn((
+                    Text::new("Hardware Benchmark"),
+                    TextFont {
+                        font_size: FontSize::Px(30.0),
+                        ..default()
+                    },
+                    TextColor(Color::WHITE),
+                ));
+                overlay
+                    .spawn((
+                        Node {
+                            width: Val::Px(620.0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(12.0),
+                            padding: UiRect::all(Val::Px(20.0)),
+                            border: UiRect::all(Val::Px(1.5)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.04, 0.05, 0.08, 0.90)),
+                        BorderColor::all(rgb_u8(90, 96, 110)),
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            Text::new(
+                                "Runs a fixed 5-second warm-up and 60-second route through the built-in block showcase. Results are saved under benchmark-results/ as a text report. GPU utilization and total dedicated VRAM may be unavailable on this backend.",
+                            ),
+                            TextFont {
+                                font_size: FontSize::Px(15.0),
+                                ..default()
+                            },
+                            TextColor(rgb_u8(205, 214, 226)),
+                        ));
+                        card.spawn((
+                            DynamicText::BenchmarkStatus,
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.98, 0.84, 0.28)),
+                        ));
+                    });
+                overlay
+                    .spawn(Node {
+                        width: Val::Px(620.0),
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(10.0),
+                        ..default()
+                    })
+                    .with_children(|footer| {
+                        spawn_stone_action_btn(
+                            footer,
+                            StoneTextKey::StartBenchmark,
+                            "Start Benchmark",
+                            MainMenuBtn::StartBenchmark,
+                            Val::Percent(50.0),
+                            42.0,
+                        );
+                        spawn_stone_action_btn(
+                            footer,
+                            StoneTextKey::Back,
+                            "Back",
+                            MainMenuBtn::BackToTitle,
+                            Val::Percent(50.0),
+                            42.0,
+                        );
+                    });
+            });
         });
 
     // 9. Startup Loading Screen ("Built on PalmBeach Engine")
@@ -2452,7 +3113,7 @@ pub fn setup_ui(
                              - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Auto-Recommended for RT/PT)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
-                             - 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
+                             - 29-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
                         ),
                         TextFont {
                             font_size: FontSize::Px(14.0),
@@ -2884,6 +3545,9 @@ fn spawn_slot_visual(
         (true, SlotKind::Inventory(i)) => {
             entity_cmd.insert((interactive_button(), InventorySlotBtn(i)));
         }
+        (true, SlotKind::Equipment(i)) => {
+            entity_cmd.insert((interactive_button(), EquipmentSlotBtn(i)));
+        }
         (true, SlotKind::CraftGrid(i)) => {
             entity_cmd.insert((interactive_button(), CraftGridBtn(i)));
         }
@@ -2938,6 +3602,27 @@ fn spawn_slot_visual(
     });
 }
 
+fn spawn_equipment_slot(parent: &mut ChildSpawnerCommands, index: usize, label: &str) {
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(2.0),
+            ..default()
+        })
+        .with_children(|cell| {
+            cell.spawn((
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(9.0),
+                    ..default()
+                },
+                TextColor(rgb_u8(55, 55, 55)),
+            ));
+            spawn_slot_visual(cell, SlotKind::Equipment(index), None, true, false);
+        });
+}
+
 // ---------- Input & Gameplay Systems ----------
 
 pub fn toggle_pause(
@@ -2946,9 +3631,13 @@ pub fn toggle_pause(
     mut menu: ResMut<MenuState>,
     mut inventory: ResMut<InventoryState>,
     mut mc_ui: ResMut<crate::ui_mc::McUiState>,
+    benchmark: Res<crate::benchmark::BenchmarkState>,
     item_debug: Res<crate::item_debug::ItemDebugState>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
+    if benchmark.is_active() {
+        return;
+    }
     // Minecraft-style menu panels (Opcje/Ustawienia grafiki/Sterowanie) take
     // Esc first: sub-panel steps back to the hub, hub closes.
     if mc_ui.panel.is_some() {
@@ -3024,6 +3713,406 @@ fn close_inventory(inventory: &mut InventoryState) {
     }
 }
 
+#[allow(deprecated)]
+pub fn inventory_ui_interactions(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut keyboard: MessageReader<KeyboardInput>,
+    inventory: Res<InventoryState>,
+    mut state: ResMut<InventoryUiState>,
+    tabs: Query<(&Interaction, &InventoryTabButton)>,
+    search_field: Query<&Interaction, With<CatalogSearchField>>,
+    category_buttons: Query<(&Interaction, &CatalogCategoryButton)>,
+    extra_toggle: Query<&Interaction, With<ExtraEquipmentToggle>>,
+) {
+    if !inventory.open {
+        state.search_focused = false;
+        keyboard.clear();
+        return;
+    }
+
+    if mouse.just_pressed(MouseButton::Left) {
+        for (interaction, tab) in &tabs {
+            if *interaction == Interaction::Pressed {
+                state.selected_tab = tab.0;
+                state.search_focused = false;
+            }
+        }
+        for interaction in &search_field {
+            if *interaction == Interaction::Pressed {
+                state.search_focused = true;
+            }
+        }
+        for (interaction, category) in &category_buttons {
+            if *interaction == Interaction::Pressed {
+                state.category = category.0;
+                state.search_focused = false;
+            }
+        }
+        for interaction in &extra_toggle {
+            if *interaction == Interaction::Pressed {
+                state.extra_equipment_open = !state.extra_equipment_open;
+                state.search_focused = false;
+            }
+        }
+    }
+
+    if !state.search_focused {
+        keyboard.clear();
+        return;
+    }
+    for event in keyboard.read() {
+        if event.state != ButtonState::Pressed {
+            continue;
+        }
+        match &event.logical_key {
+            Key::Backspace => {
+                state.search.pop();
+            }
+            Key::Enter => {
+                state.search_focused = false;
+            }
+            _ => {
+                if let Some(text) = &event.text {
+                    for ch in text.chars() {
+                        if !ch.is_control() && state.search.chars().count() < 64 {
+                            state.search.push(ch);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn sync_inventory_catalog(
+    settings: Res<RuntimeSettings>,
+    state: Res<InventoryUiState>,
+    mut filter_cache: ResMut<CatalogFilterCache>,
+    mut buttons: Query<(&CreativeCatalogBtn, &mut Node)>,
+    mut category_row: Query<
+        &mut Node,
+        (
+            With<CatalogCategoryRow>,
+            Without<CreativeCatalogBtn>,
+            Without<SurvivalCraftingRow>,
+            Without<SurvivalEquipmentPanel>,
+            Without<ExtraEquipmentRow>,
+        ),
+    >,
+    mut crafting_row: Query<
+        &mut Node,
+        (
+            With<SurvivalCraftingRow>,
+            Without<CatalogCategoryRow>,
+            Without<CreativeCatalogBtn>,
+            Without<ExtraEquipmentRow>,
+            Without<SurvivalEquipmentPanel>,
+        ),
+    >,
+    mut equipment_panel: Query<
+        &mut Node,
+        (
+            With<SurvivalEquipmentPanel>,
+            Without<CatalogCategoryRow>,
+            Without<SurvivalCraftingRow>,
+            Without<CreativeCatalogBtn>,
+            Without<ExtraEquipmentRow>,
+        ),
+    >,
+    mut extra_row: Query<
+        &mut Node,
+        (
+            With<ExtraEquipmentRow>,
+            Without<CatalogCategoryRow>,
+            Without<SurvivalCraftingRow>,
+            Without<SurvivalEquipmentPanel>,
+            Without<CreativeCatalogBtn>,
+        ),
+    >,
+    mut search_text: Query<
+        &mut Text,
+        (
+            With<CatalogSearchText>,
+            Without<InventoryTabStatus>,
+            Without<ExtraEquipmentToggleText>,
+        ),
+    >,
+    mut tab_status: Query<
+        &mut Text,
+        (
+            With<InventoryTabStatus>,
+            Without<CatalogSearchText>,
+            Without<ExtraEquipmentToggleText>,
+        ),
+    >,
+    mut extra_toggle_text: Query<
+        &mut Text,
+        (
+            With<ExtraEquipmentToggleText>,
+            Without<CatalogSearchText>,
+            Without<InventoryTabStatus>,
+        ),
+    >,
+    mut category_colors: Query<
+        (&CatalogCategoryButton, &mut BackgroundColor),
+        Without<CreativeCatalogBtn>,
+    >,
+    mut catalog_scroll: Query<&mut ScrollPosition, With<CreativeCatalogScroll>>,
+) {
+    let search = state.search.trim().to_lowercase();
+    let active_category = if settings.0.creative {
+        state.category
+    } else {
+        CatalogCategory::All
+    };
+    let category_changed = filter_cache.category != Some(active_category);
+    if filter_cache.search != search
+        || category_changed
+        || filter_cache.creative != Some(settings.0.creative)
+    {
+        for (button, mut node) in &mut buttons {
+            let visible = all_creative_items()
+                .get(button.0)
+                .map(|item| {
+                    category_matches(active_category, item)
+                        && (search.is_empty()
+                            || item.contains(&search)
+                            || display_name(item).to_lowercase().contains(&search))
+                })
+                .unwrap_or(false);
+            node.display = if visible {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+        filter_cache.search.clone_from(&search);
+        filter_cache.category = Some(active_category);
+        filter_cache.creative = Some(settings.0.creative);
+        if let Ok(mut scroll) = catalog_scroll.single_mut() {
+            scroll.0 = Vec2::ZERO;
+        }
+    }
+
+    if let Ok(mut node) = category_row.single_mut() {
+        let display = if settings.0.creative {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if let Ok(mut node) = crafting_row.single_mut() {
+        let display = if settings.0.creative {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if let Ok(mut node) = equipment_panel.single_mut() {
+        let display = if settings.0.creative {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if let Ok(mut node) = extra_row.single_mut() {
+        let display = if state.extra_equipment_open {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if let Ok(mut text) = search_text.single_mut() {
+        let value = if state.search_focused {
+            format!("{}_", state.search)
+        } else if state.search.is_empty() {
+            tr(
+                settings.0.ui_language(),
+                "Search item name...",
+                "Szukaj przedmiotu...",
+            )
+            .to_string()
+        } else {
+            state.search.clone()
+        };
+        set_text_if_changed(&mut text, &value);
+    }
+    if let Ok(mut text) = tab_status.single_mut() {
+        let (english, polish) = match state.selected_tab {
+            InventoryTab::Quests => (
+                "Quests are not configured yet.",
+                "Zadania nie sa jeszcze skonfigurowane.",
+            ),
+            InventoryTab::Party => (
+                "Party features are not configured yet.",
+                "Funkcje druzyny nie sa jeszcze dostepne.",
+            ),
+            InventoryTab::Achievements => (
+                "Achievements are not configured yet.",
+                "Osiagniecia nie sa jeszcze skonfigurowane.",
+            ),
+        };
+        set_text_if_changed(&mut text, tr(settings.0.ui_language(), english, polish));
+    }
+    if let Ok(mut text) = extra_toggle_text.single_mut() {
+        let (english, polish) = if state.extra_equipment_open {
+            ("Extra slots -", "Dodatkowe sloty -")
+        } else {
+            ("Extra slots +", "Dodatkowe sloty +")
+        };
+        set_text_if_changed(&mut text, tr(settings.0.ui_language(), english, polish));
+    }
+    if category_changed {
+        for (button, mut background) in &mut category_colors {
+            *background = if button.0 == state.category {
+                BackgroundColor(Color::srgba(0.30, 0.39, 0.53, 0.98))
+            } else {
+                BackgroundColor(Color::srgba(0.16, 0.18, 0.22, 0.95))
+            };
+        }
+    }
+}
+
+fn category_matches(category: CatalogCategory, id: &str) -> bool {
+    let id = id.rsplit(':').next().unwrap_or(id);
+    match category {
+        CatalogCategory::All => true,
+        CatalogCategory::Blocks => {
+            [
+                "_block",
+                "_planks",
+                "_log",
+                "_wood",
+                "_leaves",
+                "_stairs",
+                "_slab",
+                "_wall",
+                "_fence",
+                "_door",
+                "_trapdoor",
+                "_button",
+                "_pressure_plate",
+                "_ore",
+                "_glass",
+                "_wool",
+                "_terracotta",
+                "_concrete",
+                "_bricks",
+            ]
+            .iter()
+            .any(|suffix| id.ends_with(suffix))
+                || matches!(
+                    id,
+                    "dirt"
+                        | "grass_block"
+                        | "stone"
+                        | "cobblestone"
+                        | "sand"
+                        | "gravel"
+                        | "netherrack"
+                        | "obsidian"
+                )
+        }
+        CatalogCategory::Tools => [
+            "_pickaxe",
+            "_shovel",
+            "_hoe",
+            "_axe",
+            "_fishing_rod",
+            "_shears",
+            "_flint_and_steel",
+        ]
+        .iter()
+        .any(|suffix| id.ends_with(suffix)),
+        CatalogCategory::Weapons => ["_sword", "_bow", "_crossbow", "_trident", "_mace", "_arrow"]
+            .iter()
+            .any(|suffix| id.ends_with(suffix)),
+        CatalogCategory::Armor => {
+            [
+                "_helmet",
+                "_chestplate",
+                "_leggings",
+                "_boots",
+                "_horse_armor",
+                "_nautilus_armor",
+                "_armor",
+            ]
+            .iter()
+            .any(|suffix| id.ends_with(suffix))
+                || id == "elytra"
+        }
+        CatalogCategory::Food => [
+            "apple",
+            "bread",
+            "carrot",
+            "potato",
+            "beef",
+            "porkchop",
+            "chicken",
+            "mutton",
+            "rabbit",
+            "cod",
+            "salmon",
+            "cookie",
+            "melon_slice",
+            "pumpkin_pie",
+            "rotten_flesh",
+            "spider_eye",
+            "chorus_fruit",
+            "golden_apple",
+            "enchanted_golden_apple",
+            "honey_bottle",
+            "sweet_berries",
+            "glow_berries",
+            "beetroot",
+            "suspicious_stew",
+            "mushroom_stew",
+            "rabbit_stew",
+            "dried_kelp",
+            "poisonous_potato",
+        ]
+        .contains(&id),
+    }
+}
+
+fn catalog_item_description(id: &str, recipes: &[crate::inventory_crafting::Recipe]) -> String {
+    let Some(recipe) = recipes.iter().find(|recipe| recipe.output.id == id) else {
+        return format!(
+            "{} — no recipe listed; gather it in the world or find it in loot.",
+            display_name(id)
+        );
+    };
+
+    let mut ingredients = HashMap::<String, u32>::new();
+    for ingredient in recipe.pattern.iter().flatten().flatten() {
+        *ingredients.entry(ingredient.clone()).or_default() += 1;
+    }
+    let mut ingredients = ingredients.into_iter().collect::<Vec<_>>();
+    ingredients.sort_by(|a, b| a.0.cmp(&b.0));
+    let ingredients = ingredients
+        .into_iter()
+        .map(|(ingredient, count)| format!("{} x{count}", display_name(&ingredient)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} x{} — recipe: {ingredients}",
+        display_name(id),
+        recipe.output.count
+    )
+}
+
 pub fn sync_cursor(windows: &mut Query<&mut CursorOptions, With<PrimaryWindow>>, ui_open: bool) {
     if let Ok(mut window) = windows.single_mut() {
         window.visible = ui_open;
@@ -3091,7 +4180,6 @@ pub fn scroll_creative_catalog(
     session: Res<GameSession>,
     menu: Res<MenuState>,
     inventory: Res<InventoryState>,
-    settings: Res<RuntimeSettings>,
     mut scroll_nodes: Query<(&mut ScrollPosition, &ComputedNode), With<CreativeCatalogScroll>>,
 ) {
     let scroll_delta: f32 = wheel
@@ -3106,7 +4194,6 @@ pub fn scroll_creative_catalog(
         || menu.open
         || menu.options_open
         || !inventory.open
-        || !settings.0.creative
     {
         return;
     }
@@ -3173,6 +4260,7 @@ pub fn inventory_interactions(
     mut hover_state: ResMut<CreativeHoverState>,
     mut audio: ResMut<AudioState>,
     inv_btns: Query<(&Interaction, &InventorySlotBtn)>,
+    equipment_btns: Query<(&Interaction, &EquipmentSlotBtn)>,
     craft_btns: Query<(&Interaction, &CraftGridBtn)>,
     output_btn: Query<&Interaction, With<CraftOutputBtn>>,
     quick_btns: Query<(&Interaction, &QuickCraftBtn)>,
@@ -3193,6 +4281,28 @@ pub fn inventory_interactions(
             let mut held = inv_state.held.take();
             let mut changed = false;
             if let Some(slot) = inv_state.inventory.slots.get_mut(btn.0) {
+                changed = slot.is_some() || held.is_some();
+                if left_click {
+                    handle_slot_left_click(slot, &mut held);
+                } else {
+                    handle_slot_right_click(slot, &mut held);
+                }
+            }
+            inv_state.held = held;
+            if changed {
+                audio.play(Cue::UiClick);
+            }
+        }
+    }
+
+    for (interaction, btn) in &equipment_btns {
+        let left_click =
+            *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
+        let r_click = *interaction == Interaction::Hovered && right_click;
+        if left_click || r_click {
+            let mut held = inv_state.held.take();
+            let mut changed = false;
+            if let Some(slot) = inv_state.equipment.get_mut(btn.0) {
                 changed = slot.is_some() || held.is_some();
                 if left_click {
                     handle_slot_left_click(slot, &mut held);
@@ -3255,48 +4365,42 @@ pub fn inventory_interactions(
         }
     }
 
-    // 5. Creative All-Items Catalog (right panel)
-    if settings.0.creative {
-        let all = all_creative_items();
-        let mut hovered = None;
-        for (interaction, btn) in &creative_btns {
-            let Some(&item_id) = all.get(btn.0) else {
-                continue;
-            };
-            if *interaction != Interaction::None {
-                hovered = Some(item_id);
-            }
-            let left_click =
-                *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
-            let r_click = *interaction == Interaction::Hovered && right_click;
-            if left_click {
-                let count = if is_single_stack_item(item_id) { 1 } else { 64 };
-                inv_state.held = Some(ItemStack {
-                    id: item_id.to_string(),
-                    count,
-                });
-                audio.play(Cue::UiClick);
-            } else if r_click {
-                match &mut inv_state.held {
-                    Some(h)
-                        if h.id == item_id && !is_single_stack_item(item_id) && h.count < 64 =>
-                    {
-                        h.count += 1;
-                    }
-                    _ => {
-                        inv_state.held = Some(ItemStack {
-                            id: item_id.to_string(),
-                            count: 1,
-                        });
-                    }
-                }
-                audio.play(Cue::UiClick);
-            }
+    // 5. Browse items in both modes; only Creative can take items from the catalog.
+    let all = all_creative_items();
+    let mut hovered = None;
+    for (interaction, btn) in &creative_btns {
+        let Some(&item_id) = all.get(btn.0) else {
+            continue;
+        };
+        if *interaction != Interaction::None {
+            hovered = Some(item_id);
         }
-        hover_state.hovered_item = hovered;
-    } else {
-        hover_state.hovered_item = None;
+        let left_click =
+            *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
+        let r_click = *interaction == Interaction::Hovered && right_click;
+        if settings.0.creative && left_click {
+            let count = if is_single_stack_item(item_id) { 1 } else { 64 };
+            inv_state.held = Some(ItemStack {
+                id: item_id.to_string(),
+                count,
+            });
+            audio.play(Cue::UiClick);
+        } else if settings.0.creative && r_click {
+            match &mut inv_state.held {
+                Some(h) if h.id == item_id && !is_single_stack_item(item_id) && h.count < 64 => {
+                    h.count += 1;
+                }
+                _ => {
+                    inv_state.held = Some(ItemStack {
+                        id: item_id.to_string(),
+                        count: 1,
+                    });
+                }
+            }
+            audio.play(Cue::UiClick);
+        }
     }
+    hover_state.hovered_item = hovered;
 }
 
 fn handle_slot_left_click(slot: &mut Option<ItemStack>, held: &mut Option<ItemStack>) {
@@ -3506,7 +4610,10 @@ pub struct HudReadContext<'w, 's> {
     mods: Res<'w, ModManager>,
     inv_state: Res<'w, InventoryState>,
     audio: Res<'w, AudioState>,
+    benchmark: Res<'w, crate::benchmark::BenchmarkState>,
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
+    primary_monitor:
+        Query<'w, 's, &'static bevy::window::Monitor, With<bevy::window::PrimaryMonitor>>,
 }
 
 #[derive(SystemParam)]
@@ -3525,12 +4632,18 @@ pub fn refresh_hud(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut fps_tracker: ResMut<FpsTracker>,
+    mut cpu_threads: ResMut<CpuThreadTracker>,
+    mut gpu_telemetry: ResMut<GpuTelemetry>,
     ctx: HudReadContext,
     debug: DebugStatsParams,
     hover_state: Res<CreativeHoverState>,
     icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
     mut texts: Query<(&DynamicText, &mut Text)>,
+    mut advanced_stats_panel: Query<
+        &mut Visibility,
+        (With<AdvancedStatsOverlay>, Without<PhotoModeHud>),
+    >,
     mut panels: HudPanels,
     mut slots: HudSlots,
 ) {
@@ -3545,8 +4658,11 @@ pub fn refresh_hud(
         mods,
         inv_state,
         audio,
+        benchmark,
         player_query,
+        primary_monitor,
     } = ctx;
+    let primary_monitor = primary_monitor.iter().next();
     fps_tracker.elapsed += time.delta_secs();
     fps_tracker.frames += 1;
     if fps_tracker.elapsed >= 0.4 {
@@ -3554,18 +4670,55 @@ pub fn refresh_hud(
         fps_tracker.elapsed = 0.0;
         fps_tracker.frames = 0;
     }
-    if session.screen == AppScreen::Playing
-        && keys.just_pressed(KeyCode::F3)
+    let f3_available = session.screen == AppScreen::Playing
         && !session.editing_name
         && !session.editing_seed
-    {
-        fps_tracker.debug_open = !fps_tracker.debug_open;
-        if fps_tracker.debug_open {
-            // Poll allocator and DRM sysfs metrics immediately on open.
-            fps_tracker.vram_poll_elapsed = 1.0;
+        && !benchmark.is_active();
+    update_f3_overlay(
+        &mut fps_tracker,
+        f3_available,
+        keys.pressed(KeyCode::F3),
+        keys.just_released(KeyCode::F3),
+        time.delta_secs(),
+    );
+    let advanced_stats_open = f3_available && fps_tracker.performance_open;
+    if let Ok(mut panel) = advanced_stats_panel.single_mut() {
+        *panel = if advanced_stats_open {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+
+    if advanced_stats_open || benchmark.is_active() {
+        cpu_threads.poll_process_cpu_time(time.delta_secs());
+    } else {
+        cpu_threads.reset_process_cpu_sampling();
+    }
+
+    if advanced_stats_open {
+        cpu_threads.poll_elapsed += time.delta_secs();
+        if cpu_threads.poll_elapsed >= 0.5 {
+            cpu_threads.poll_elapsed %= 0.5;
+            cpu_threads
+                .system
+                .refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing().with_cpu_usage());
+            if cpu_threads.samples_seen > 0 {
+                cpu_threads.usage_percent = cpu_threads
+                    .system
+                    .cpus()
+                    .iter()
+                    .map(|cpu| cpu.cpu_usage())
+                    .collect();
+            }
+            cpu_threads.samples_seen = cpu_threads.samples_seen.saturating_add(1);
         }
     }
-    if session.screen == AppScreen::Playing && fps_tracker.debug_open {
+
+    if session.screen == AppScreen::Playing
+        && (fps_tracker.debug_open || advanced_stats_open || benchmark.is_active())
+    {
+        gpu_telemetry.poll_if_due(time.delta_secs());
         fps_tracker.vram_poll_elapsed += time.delta_secs();
         if fps_tracker.vram_poll_elapsed >= 0.35 {
             fps_tracker.vram_poll_elapsed = 0.0;
@@ -3578,13 +4731,18 @@ pub fn refresh_hud(
                     fps_tracker.cached_vram_reserved_bytes = None;
                 }
             }
-            let sys_gpu = poll_linux_drm_gpu_metrics();
-            fps_tracker.cached_sys_vram_used = sys_gpu.vram_used_bytes;
-            fps_tracker.cached_sys_vram_total = sys_gpu.vram_total_bytes;
-            fps_tracker.cached_sys_gpu_busy = sys_gpu.gpu_busy_percent;
         }
     }
     let fps = fps_tracker.displayed_fps;
+    let refresh_debug_text = session.screen == AppScreen::Playing && {
+        fps_tracker.hud_text_refresh -= time.delta_secs();
+        if fps_tracker.hud_text_refresh <= 0.0 {
+            fps_tracker.hud_text_refresh = 0.1;
+            true
+        } else {
+            false
+        }
+    };
     let lang = settings.0.ui_language();
 
     let Ok((transform, player)) = player_query.single() else {
@@ -3605,6 +4763,7 @@ pub fn refresh_hud(
             SlotKind::Hotbar(i) | SlotKind::Inventory(i) => {
                 inv_state.inventory.slots.get(i).and_then(Clone::clone)
             }
+            SlotKind::Equipment(i) => inv_state.equipment.get(i).and_then(Clone::clone),
             SlotKind::CraftGrid(i) => inv_state.crafting_grid.get(i).and_then(Clone::clone),
             SlotKind::CraftOutput => craft_output.clone(),
         }
@@ -3622,14 +4781,12 @@ pub fn refresh_hud(
                 if session.screen != AppScreen::Playing {
                     continue;
                 }
-                // The F3 block is a big multi-line string rebuilt from
-                // diagnostics; refreshing it every frame forces constant text
-                // re-shaping and UI re-extraction. ~10 Hz is plenty.
-                fps_tracker.hud_text_refresh -= time.delta_secs();
-                if fps_tracker.hud_text_refresh > 0.0 {
+                if advanced_stats_open {
                     continue;
                 }
-                fps_tracker.hud_text_refresh = 0.1;
+                if !refresh_debug_text {
+                    continue;
+                }
                 if fps_tracker.debug_open {
                     let wx = transform.translation.x.floor() as i32;
                     let wz = transform.translation.z.floor() as i32;
@@ -3710,34 +4867,33 @@ pub fn refresh_hud(
                         .map(|a| sanitize_ascii(&format!("{:?}", a.backend), 12))
                         .unwrap_or_else(|| settings.0.graphics_api_enum().as_str().to_string());
 
-                    let mut gpu_ms_sum = 0.0f64;
-                    let mut has_gpu_ms = false;
-                    if let Some(store) = diag {
-                        for d in store.iter() {
-                            let path = d.path().as_str();
-                            let mut segs = path.split('/');
-                            if segs.next() == Some("render")
-                                && segs.next().is_some()
-                                && segs.next() == Some("elapsed_gpu")
-                                && segs.next().is_none()
-                            {
-                                if let Some(val) = d.smoothed() {
-                                    gpu_ms_sum += val;
-                                    has_gpu_ms = true;
-                                }
-                            }
+                    let gpu_ms = diag
+                        .map(crate::render_engine::timestamped_gpu_span_ms)
+                        .filter(|milliseconds| *milliseconds > 0.0);
+                    let gpu_metrics = gpu_telemetry.metrics();
+                    let gpu_usage_str = match (gpu_metrics.busy_percent, gpu_ms) {
+                        (Some(pct), Some(ms)) => {
+                            let engine = gpu_metrics
+                                .busy_engine
+                                .as_deref()
+                                .map(|engine| format!(" {engine}"))
+                                .unwrap_or_default();
+                            let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
+                            format!("{pct}%{engine} ({source}) | {ms:.2} ms timestamped spans")
                         }
-                    }
-                    let gpu_ms = has_gpu_ms.then_some(gpu_ms_sum);
-                    let gpu_usage_str = match (fps_tracker.cached_sys_gpu_busy, gpu_ms, frame_ms) {
-                        (Some(pct), Some(ms), _) => format!("{pct}% ({ms:.2} ms)"),
-                        (Some(pct), None, _) => format!("{pct}%"),
-                        (None, Some(ms), Some(fms)) if fms > 0.05 => {
-                            let est = ((ms / fms) * 100.0).clamp(0.0, 100.0);
-                            format!("~{est:.0}% ({ms:.2} ms)")
+                        (Some(pct), None) => {
+                            let engine = gpu_metrics
+                                .busy_engine
+                                .as_deref()
+                                .map(|engine| format!(" {engine}"))
+                                .unwrap_or_default();
+                            let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
+                            format!("{pct}%{engine} ({source})")
                         }
-                        (None, Some(ms), _) => format!("{ms:.2} ms"),
-                        (None, None, _) => "N/A".to_string(),
+                        (None, Some(ms)) => {
+                            format!("utilization N/A | {ms:.2} ms timestamped spans")
+                        }
+                        (None, None) => "N/A".to_string(),
                     };
 
                     let mesh_slabs_bytes = diag
@@ -3760,8 +4916,8 @@ pub fn refresh_hud(
                     if let Some(slabs) = mesh_slabs_bytes {
                         vram_parts.push(format!("MeshSlabs {}", format_bytes_iec(slabs)));
                     }
-                    if let Some(sys_used) = fps_tracker.cached_sys_vram_used {
-                        if let Some(sys_tot) = fps_tracker.cached_sys_vram_total {
+                    if let Some(sys_used) = gpu_metrics.vram_used_bytes {
+                        if let Some(sys_tot) = gpu_metrics.vram_total_bytes {
                             vram_parts.push(format!(
                                 "Sys {} / {}",
                                 format_bytes_iec(sys_used),
@@ -3845,10 +5001,14 @@ pub fn refresh_hud(
                     };
 
                     let eng_dbg = crate::render_engine::active_mode().as_str().to_string();
+                    let display_info = primary_monitor
+                        .map(monitor_output_label)
+                        .unwrap_or_else(|| "Unknown".to_string());
 
                     let dbg = format!(
                         "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
                          FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
+                         Primary display: {}\n\
                          CPU: {} ({}c) | Usage: App {} / Sys {}\n\
                          RAM: App {} | Sys: {}\n\
                          GPU: {} ({}) | Usage: {}\n\
@@ -3869,6 +5029,7 @@ pub fn refresh_hud(
                         settings.0.frame_limit_label(),
                         fsr_dbg,
                         shader_lbl,
+                        display_info,
                         cpu_name,
                         cores_str,
                         app_cpu,
@@ -3887,7 +5048,8 @@ pub fn refresh_hud(
                         updating_chunks,
                         dirty_chunks,
                         transform.translation.x,
-                        transform.translation.y,
+                        // Współrzędne Y pokazujemy jak w Minecraft (storage − 64).
+                        transform.translation.y - crate::world::MC_Y_OFFSET as f32,
                         transform.translation.z,
                         wx.div_euclid(16),
                         wz.div_euclid(16),
@@ -3904,11 +5066,32 @@ pub fn refresh_hud(
                 } else {
                     let next = tr(
                         lang,
-                        "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug",
-                        "WASD ruch | LPM kop | PPM postaw | 1-9 pasek | E ekwipunek | Esc pauza | F3 debug",
+                        "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug | Hold F3: performance, tap F3 to close",
+                        "WASD ruch | LPM kop | PPM postaw | 1-9 pasek | E ekwipunek | Esc pauza | F3 debug | Przytrzymaj F3: statystyki, F3 zamyka",
                     );
                     set_text_if_changed(&mut text, next);
                 }
+            }
+            DynamicText::VillageInfo => {
+                if session.screen != AppScreen::Playing {
+                    continue;
+                }
+                // Wioska/struktura pod graczem + jej właściciel (pasek u góry).
+                let wx = transform.translation.x.floor() as i32;
+                let wz = transform.translation.z.floor() as i32;
+                let label = match crate::world::structure_at(world.0.seed, wx, wz) {
+                    Some(inst) => {
+                        let owner = world.0.structure_owner(&inst);
+                        let name = crate::world::structure_name(world.0.seed, &inst);
+                        if owner == crate::world::StructureOwner::Player {
+                            format!("{name} • Pan wioski: {}", owner.name())
+                        } else {
+                            format!("{name} • Właściciel: {}", owner.name())
+                        }
+                    }
+                    None => String::new(),
+                };
+                set_text_if_changed(&mut text, &label);
             }
             DynamicText::HotbarLabel => {
                 if session.screen != AppScreen::Playing {
@@ -3952,14 +5135,33 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::CreativeHover => {
-                if !inv_state.open || !settings.0.creative {
+                if !inv_state.open {
                     continue;
                 }
                 let next = match hover_state.hovered_item {
-                    Some(id) => display_name(id).to_string(),
+                    Some(id) => catalog_item_description(id, &inv_state.recipes),
                     None => tr(lang, "Hover an item to inspect", "Najedz na przedmiot").to_string(),
                 };
                 set_text_if_changed(&mut text, &next);
+            }
+            DynamicText::InventoryTabLabel(tab) => {
+                let (english, polish) = match tab {
+                    InventoryTab::Quests => ("Quests", "Zadania"),
+                    InventoryTab::Party => ("Party", "Druzyna"),
+                    InventoryTab::Achievements => ("Achievements", "Osiagniecia"),
+                };
+                set_text_if_changed(&mut text, tr(effective_lang, english, polish));
+            }
+            DynamicText::CatalogCategoryLabel(category) => {
+                let (english, polish) = match category {
+                    CatalogCategory::All => ("All", "Wszystko"),
+                    CatalogCategory::Blocks => ("Blocks", "Bloki"),
+                    CatalogCategory::Tools => ("Tools", "Narzedzia"),
+                    CatalogCategory::Weapons => ("Weapons", "Bron"),
+                    CatalogCategory::Armor => ("Armor", "Zbroja"),
+                    CatalogCategory::Food => ("Food", "Jedzenie"),
+                };
+                set_text_if_changed(&mut text, tr(effective_lang, english, polish));
             }
             DynamicText::SlotCount(kind) => {
                 if session.screen != AppScreen::Playing
@@ -4032,8 +5234,7 @@ pub fn refresh_hud(
             DynamicText::NoticeBody => {
                 let next = tr(
                     lang,
-                    "Host a world or join a server using an IP address and port. Default port: 21370.",
-                    "Hostuj swiat lub dolacz do serwera, podajac adres IP i port. Domyslny port: 21370.",
+
                 );
                 set_text_if_changed(&mut text, next);
             }
@@ -4088,11 +5289,42 @@ pub fn refresh_hud(
                 };
                 set_text_if_changed(&mut text, &next);
             }
+            DynamicText::BenchmarkStatus => {
+                set_text_if_changed(&mut text, &benchmark.status);
+            }
+            DynamicText::AdvancedStats => {
+                if !advanced_stats_open || !refresh_debug_text {
+                    continue;
+                }
+                let next = build_advanced_stats_text(
+                    &settings.0,
+                    &shader_state,
+                    primary_monitor,
+                    debug.diagnostics.as_deref(),
+                    debug.sys_info.as_deref(),
+                    debug.adapter_info.as_deref(),
+                    &cpu_threads.usage_percent,
+                    cpu_threads.cpu_work_ms_per_frame(),
+                    fps,
+                    gpu_telemetry.metrics(),
+                    fps_tracker.cached_vram_alloc_bytes,
+                    fps_tracker.cached_vram_reserved_bytes,
+                );
+                set_text_if_changed(&mut text, &next);
+            }
             DynamicText::OptionsRestartNotice => {
                 let api_changed = opt_view.graphics_api != settings.0.graphics_api;
                 let rt_wanted = opt_view.any_rt_requested();
                 let hw_rt_ok = crate::render_engine::rt_hardware_supported();
                 let fsr_off = opt_view.fsr_mode_enum() == crate::settings::FsrMode::Off;
+                let (output_width, output_height) = if opt_view.fullscreen {
+                    primary_monitor
+                        .map(|monitor| (monitor.physical_width, monitor.physical_height))
+                        .unwrap_or((opt_view.window_width, opt_view.window_height))
+                } else {
+                    (opt_view.window_width, opt_view.window_height)
+                };
+                let is_4k_output = is_4k_output(output_width, output_height);
                 let next = if api_changed || menu.restart_notice {
                     tr(
                         opt_lang,
@@ -4117,7 +5349,7 @@ pub fn refresh_hud(
                         "RT/PT Ready: PalmBeachFSR active (recommended for RT).",
                         "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT).",
                     )
-                } else if fsr_off && opt_view.window_width >= 3000 {
+                } else if fsr_off && is_4k_output {
                     tr(
                         opt_lang,
                         "Tip: at 4K, PalmBeachFSR (Quality) cuts VRAM use ~2x and boosts FPS a lot.",
@@ -4133,8 +5365,15 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, next);
             }
             DynamicText::OptionValue(id) => {
-                let next =
-                    format_option_label(id, opt_view, &pack, &shader_state, &day_time, &audio);
+                let next = format_option_label(
+                    id,
+                    opt_view,
+                    &pack,
+                    &shader_state,
+                    &day_time,
+                    &audio,
+                    primary_monitor,
+                );
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::TranslatedLabel(key) => {
@@ -4278,6 +5517,7 @@ fn format_option_label(
     _shader_state: &ShaderPackState,
     day_time: &DayTime,
     audio: &AudioState,
+    primary_monitor: Option<&bevy::window::Monitor>,
 ) -> String {
     let lang = s.ui_language();
     match id {
@@ -4328,11 +5568,23 @@ fn format_option_label(
             )
         }
         OptionId::Resolution => {
-            format!(
-                "{}: {}",
-                tr(lang, "Resolution", "Rozdzielczosc"),
-                s.resolution_label()
-            )
+            if s.fullscreen {
+                let output = primary_monitor
+                    .map(monitor_output_label)
+                    .unwrap_or_else(|| {
+                        tr(lang, "Detecting monitor...", "Wykrywanie monitora...").to_string()
+                    });
+                format!(
+                    "{}: {output}",
+                    tr(lang, "Fullscreen output", "Wyjscie pelnoekranowe")
+                )
+            } else {
+                format!(
+                    "{}: {}",
+                    tr(lang, "Resolution", "Rozdzielczosc"),
+                    s.resolution_label()
+                )
+            }
         }
         OptionId::DisplayMode => {
             let m = if s.fullscreen {
@@ -4606,8 +5858,8 @@ fn translate_label(key: LabelKey, lang: UiLanguage) -> &'static str {
         }
         LabelKey::CreativeHeader => tr(
             lang,
-            "All Items (Creative)",
-            "Wszystkie Przedmioty (Creative)",
+            "JEI - Items & Recipes",
+            "JEI - Przedmioty i receptury",
         ),
         LabelKey::CreativeHint => tr(
             lang,
@@ -4649,6 +5901,7 @@ fn translate_stone_key(key: StoneTextKey, lang: UiLanguage) -> &'static str {
         StoneTextKey::SaveAndQuit => tr(lang, "Save & Main Menu", "Zapisz i Wyjdz"),
         StoneTextKey::ReloadMods => tr(lang, "Reload Mods", "Przeladuj Mody"),
         StoneTextKey::OpenModsFolder => tr(lang, "Open mods/", "Folder mods/"),
+        StoneTextKey::StartBenchmark => tr(lang, "Start Benchmark", "Uruchom benchmark"),
     }
 }
 
@@ -5181,6 +6434,7 @@ pub fn main_menu_actions(
     mut mods: ResMut<ModManager>,
     mut menu: ResMut<MenuState>,
     mut audio: ResMut<AudioState>,
+    mut benchmark: ResMut<crate::benchmark::BenchmarkState>,
     mut p: WorldMenuParams,
     mut exit: MessageWriter<AppExit>,
     btns: Query<(&Interaction, &MainMenuBtn)>,
@@ -5265,6 +6519,13 @@ pub fn main_menu_actions(
             }
             MainMenuBtn::OpenMods => {
                 session.menu_page = MainMenuPage::Mods;
+            }
+            MainMenuBtn::OpenBenchmark => {
+                session.menu_page = MainMenuPage::Benchmark;
+            }
+            MainMenuBtn::StartBenchmark => {
+                benchmark.requested = true;
+                benchmark.status = "Preparing the showcase and warming up the renderer...".into();
             }
             MainMenuBtn::OpenOptions => {
                 menu.draft_settings = Some(settings.0.clone());
@@ -6003,11 +7264,7 @@ pub fn option_description(id: OptionId, s: &GameSettings) -> String {
             "Global ambient light level; 100% = default brightness.",
             "Globalne światło ambient; 100% = domyślna jasność.",
         ),
-        OptionId::Gamma => tr(
-            lang,
-            "Image brightness gamma.",
-            "Gamma jasności obrazu.",
-        ),
+        OptionId::Gamma => tr(lang, "Image brightness gamma.", "Gamma jasności obrazu."),
         OptionId::ShaderProfile => tr(
             lang,
             "Shader quality tier — Ultra prettiest, Low fastest.",
@@ -6023,21 +7280,13 @@ pub fn option_description(id: OptionId, s: &GameSettings) -> String {
             "Chunk render distance — more chunks = nicer view, slower FPS.",
             "Zasięg chunków — więcej = ładniejszy widok, wolniejsze FPS.",
         ),
-        OptionId::Fov => tr(
-            lang,
-            "Camera field of view.",
-            "Pole widzenia kamery.",
-        ),
+        OptionId::Fov => tr(lang, "Camera field of view.", "Pole widzenia kamery."),
         OptionId::GameMode => tr(
             lang,
             "Survival or Creative for the current world.",
             "Survival albo Creative w bieżącym świecie.",
         ),
-        OptionId::Language => tr(
-            lang,
-            "UI language.",
-            "Język interfejsu.",
-        ),
+        OptionId::Language => tr(lang, "UI language.", "Język interfejsu."),
         OptionId::DaySpeed => tr(
             lang,
             "Day/night cycle speed.",
@@ -6058,11 +7307,7 @@ pub fn option_description(id: OptionId, s: &GameSettings) -> String {
             "Sun shafts quality — more samples = smoother, slower.",
             "Jakość promieni słońca — więcej próbek = ładniej, wolniej.",
         ),
-        OptionId::SunshaftsBlur => tr(
-            lang,
-            "Softness of god rays.",
-            "Miękkość promieni słońca.",
-        ),
+        OptionId::SunshaftsBlur => tr(lang, "Softness of god rays.", "Miękkość promieni słońca."),
         OptionId::CloudVoronoi | OptionId::CloudPerlin => tr(
             lang,
             "Cloud detail level — higher = prettier, slower.",
@@ -6073,28 +7318,18 @@ pub fn option_description(id: OptionId, s: &GameSettings) -> String {
             "Cloud coverage/density shaping.",
             "Kształtowanie pokrycia/gęstości chmur.",
         ),
-        OptionId::CausticsThreshold | OptionId::CausticsBrightness | OptionId::CausticsSpeed => {
-            tr(
-                lang,
-                "Underwater caustics look (threshold/brightness/speed).",
-                "Wygląd kaustyki pod wodą (próg/jasność/prędkość).",
-            )
-        }
+        OptionId::CausticsThreshold | OptionId::CausticsBrightness | OptionId::CausticsSpeed => tr(
+            lang,
+            "Underwater caustics look (threshold/brightness/speed).",
+            "Wygląd kaustyki pod wodą (próg/jasność/prędkość).",
+        ),
         OptionId::Sound | OptionId::MasterVolume => tr(
             lang,
             "Master volume of all game audio.",
             "Głośność ogólna całego dźwięku gry.",
         ),
-        OptionId::MusicEnabled => tr(
-            lang,
-            "Music on/off.",
-            "Muzyka wł/wył.",
-        ),
-        OptionId::MusicVolume => tr(
-            lang,
-            "Music volume.",
-            "Głośność muzyki.",
-        ),
+        OptionId::MusicEnabled => tr(lang, "Music on/off.", "Muzyka wł/wył."),
+        OptionId::MusicVolume => tr(lang, "Music volume.", "Głośność muzyki."),
         OptionId::SfxVolume => tr(
             lang,
             "Sound effects volume (blocks, steps, mobs).",
@@ -6127,14 +7362,208 @@ pub fn option_description(id: OptionId, s: &GameSettings) -> String {
         ),
         OptionId::ShaderEffect(effect) => {
             let (en, pl) = effect.labels();
-            return format!(
-                "{} {}",
-                tr(lang, "Effect:", "Efekt:"),
-                tr(lang, en, pl)
-            );
+            return format!("{} {}", tr(lang, "Effect:", "Efekt:"), tr(lang, en, pl));
         }
     };
     desc.to_string()
+}
+
+fn monitor_output_label(monitor: &bevy::window::Monitor) -> String {
+    let refresh = monitor
+        .refresh_rate_millihertz
+        .map(|rate| format!(" @ {:.0} Hz", f64::from(rate) / 1000.0))
+        .unwrap_or_default();
+    format!(
+        "{}x{}{}",
+        monitor.physical_width, monitor.physical_height, refresh
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_advanced_stats_text(
+    settings: &GameSettings,
+    shader_state: &ShaderPackState,
+    monitor: Option<&bevy::window::Monitor>,
+    diagnostics: Option<&DiagnosticsStore>,
+    system_info: Option<&SystemInfo>,
+    adapter_info: Option<&RenderAdapterInfo>,
+    cpu_threads: &[f32],
+    cpu_work_ms_per_frame: Option<f64>,
+    fallback_fps: f32,
+    gpu_metrics: &GpuMetrics,
+    app_vram_allocated: Option<u64>,
+    app_vram_reserved: Option<u64>,
+) -> String {
+    let fps = diagnostics
+        .and_then(|store| store.get(&FrameTimeDiagnosticsPlugin::FPS))
+        .and_then(|diagnostic| diagnostic.smoothed())
+        .unwrap_or(f64::from(fallback_fps));
+    let average_fps = diagnostics
+        .and_then(|store| store.get(&FrameTimeDiagnosticsPlugin::FPS))
+        .and_then(|diagnostic| diagnostic.average())
+        .unwrap_or(fps);
+    let frame_ms = diagnostics
+        .and_then(|store| store.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME))
+        .and_then(|diagnostic| diagnostic.smoothed())
+        .or_else(|| (fps > 0.0).then_some(1000.0 / fps));
+    let frame_time = frame_ms
+        .map(|milliseconds| format!("{milliseconds:.2} ms"))
+        .unwrap_or_else(|| "N/A".to_string());
+
+    let app_cpu = diagnostics
+        .and_then(|store| store.get(&SystemInformationDiagnosticsPlugin::PROCESS_CPU_USAGE))
+        .and_then(|diagnostic| diagnostic.smoothed())
+        .map(|usage| format!("{usage:.1}%"))
+        .unwrap_or_else(|| "N/A".to_string());
+    let system_cpu = diagnostics
+        .and_then(|store| store.get(&SystemInformationDiagnosticsPlugin::SYSTEM_CPU_USAGE))
+        .and_then(|diagnostic| diagnostic.smoothed())
+        .map(|usage| format!("{usage:.1}%"))
+        .unwrap_or_else(|| "N/A".to_string());
+    let app_ram = diagnostics
+        .and_then(|store| store.get(&SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE))
+        .and_then(|diagnostic| diagnostic.value())
+        .map(|memory| format!("{memory:.2} GiB"))
+        .unwrap_or_else(|| "N/A".to_string());
+    let system_ram = diagnostics
+        .and_then(|store| store.get(&SystemInformationDiagnosticsPlugin::SYSTEM_MEM_USAGE))
+        .and_then(|diagnostic| diagnostic.value())
+        .map(|usage| format!("{usage:.1}%"))
+        .unwrap_or_else(|| "N/A".to_string());
+    let total_ram = system_info
+        .map(|info| sanitize_ascii(&info.memory, 20))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "N/A".to_string());
+    let cpu_name = system_info
+        .map(|info| sanitize_ascii(&info.cpu, 40))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "CPU".to_string());
+
+    let thread_count = if cpu_threads.is_empty() {
+        system_info
+            .and_then(|info| info.core_count.parse::<usize>().ok())
+            .map(|count| format!("{count} logical threads"))
+            .unwrap_or_else(|| "logical threads".to_string())
+    } else {
+        format!("{} logical threads", cpu_threads.len())
+    };
+    let thread_lines = format_cpu_thread_lines(cpu_threads);
+    let cpu_work = cpu_work_ms_per_frame
+        .map(|milliseconds| format!("{milliseconds:.2} ms/frame (aggregate)"))
+        .unwrap_or_else(|| "sampling...".to_string());
+
+    let gpu_name = adapter_info
+        .map(|info| sanitize_ascii(&info.name, 44))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "GPU".to_string());
+    let gpu_ms = diagnostics
+        .map(crate::render_engine::timestamped_gpu_span_ms)
+        .unwrap_or_default();
+    let gpu_usage = match (gpu_metrics.busy_percent, gpu_ms > 0.0, frame_ms) {
+        (Some(usage), true, _) => {
+            let engine = gpu_metrics
+                .busy_engine
+                .as_deref()
+                .map(|engine| format!(" {engine}"))
+                .unwrap_or_default();
+            let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
+            format!("{usage}%{engine} ({source}) | {gpu_ms:.2} ms timestamped spans")
+        }
+        (Some(usage), false, _) => format!("{usage}% | timestamped spans N/A"),
+        (None, true, _) => format!("utilization N/A | {gpu_ms:.2} ms timestamped spans"),
+        (None, false, _) => "N/A".to_string(),
+    };
+    let app_vram = match (app_vram_allocated, app_vram_reserved) {
+        (Some(allocated), Some(reserved)) => format!(
+            "App {} allocated / {} reserved",
+            format_bytes_iec(allocated),
+            format_bytes_iec(reserved)
+        ),
+        _ => "App allocation N/A".to_string(),
+    };
+    let system_vram = match (gpu_metrics.vram_used_bytes, gpu_metrics.vram_total_bytes) {
+        (Some(used), Some(total)) => format!(
+            "System {} / {}",
+            format_bytes_iec(used),
+            format_bytes_iec(total)
+        ),
+        (Some(used), None) => format!("System {}", format_bytes_iec(used)),
+        _ => "System VRAM N/A".to_string(),
+    };
+
+    let requested_engine = settings.render_engine_mode().as_str();
+    let active_engine = crate::render_engine::active_mode().as_str();
+    let rt_enabled = crate::render_engine::rt_active();
+    let fsr_enabled = crate::render_engine::fsr_active_for(settings);
+    let fsr_status = if fsr_enabled {
+        format!(
+            "ON | {} | {} | {}",
+            settings.fsr_version_enum().label(),
+            settings.fsr_mode_enum().short_label(),
+            crate::render_engine::fsr::active_backend_label()
+        )
+    } else {
+        "OFF".to_string()
+    };
+    let shader_status = if shader_state.enabled {
+        format!(
+            "ON | requested {} | active {}",
+            settings.shader_profile,
+            shader_state.profile.as_str()
+        )
+    } else {
+        format!("OFF | requested {}", settings.shader_profile)
+    };
+    let display = monitor
+        .map(monitor_output_label)
+        .unwrap_or_else(|| "Display N/A".to_string());
+    let frame_cap = settings.frame_limit_label();
+
+    format!(
+        "FRAME  FPS {fps:.0} (avg {average_fps:.0})  |  {frame_time}  |  cap {frame_cap}\n\
+         DISPLAY  {display}\n\
+         CPU  {cpu_name}  |  App {app_cpu}  |  System {system_cpu}  |  {thread_count}\n\
+         CPU WORK  {cpu_work}\n\
+         CPU THREADS  host utilization\n\
+         {thread_lines}\n\
+         GPU  {gpu_name}  |  Utilization {gpu_usage}\n\
+         MEMORY  RAM {app_ram} app / {system_ram} system of {total_ram}\n\
+         VRAM  {app_vram}  |  {system_vram}\n\
+         ENGINE  requested {requested_engine}  |  active {active_engine}\n\
+         RAY TRACING  enabled {}  |  hardware supported {}\n\
+         SHADERS  {shader_status}\n\
+         FSR  enabled {fsr_enabled}  |  {fsr_status}",
+        if rt_enabled { "true" } else { "false" },
+        if crate::render_engine::rt_hardware_supported() {
+            "true"
+        } else {
+            "false"
+        },
+    )
+}
+
+fn format_cpu_thread_lines(usage_percent: &[f32]) -> String {
+    if usage_percent.is_empty() {
+        return "  Waiting for per-thread CPU samples...".to_string();
+    }
+
+    usage_percent
+        .chunks(4)
+        .enumerate()
+        .map(|(row, values)| {
+            values
+                .iter()
+                .enumerate()
+                .map(|(column, usage)| format!("CPU {:02} {:>3.0}%", row * 4 + column, usage))
+                .collect::<Vec<_>>()
+                .join("  |  ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n         ")
+}
+
+fn is_4k_output(width: u32, height: u32) -> bool {
+    width >= 3800 && height >= 2000
 }
 
 /// Wyświetla `option_description` pod kursorem dla najechanego przycisku opcji.
@@ -6194,7 +7623,20 @@ pub fn sync_menu_visibility(
     mc_ui: Res<crate::ui_mc::McUiState>,
     inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
+    benchmark: Res<crate::benchmark::BenchmarkState>,
     mut photo_hud_nodes: Query<(&mut Node, &mut Visibility), With<PhotoModeHud>>,
+    mut benchmark_nodes: Query<
+        (
+            &mut Node,
+            &mut Visibility,
+            Option<&MainMenuBenchmarkPage>,
+            Option<&BenchmarkOverlay>,
+        ),
+        (
+            Or<(With<MainMenuBenchmarkPage>, With<BenchmarkOverlay>)>,
+            Without<PhotoModeHud>,
+        ),
+    >,
     mut nodes: Query<
         (
             &mut Node,
@@ -6235,6 +7677,8 @@ pub fn sync_menu_visibility(
             Without<XpBarFill>,
             Without<SlotIcon>,
             Without<PhotoModeHud>,
+            Without<MainMenuBenchmarkPage>,
+            Without<BenchmarkOverlay>,
         ),
     >,
 ) {
@@ -6281,23 +7725,53 @@ pub fn sync_menu_visibility(
         } else if mods_p.is_some() {
             main_menu && !menu.options_open && session.menu_page == MainMenuPage::Mods
         } else if hud.is_some() {
-            playing
+            playing && !benchmark.is_active()
         } else if surv_bars.is_some() {
             playing && !settings.0.creative
         } else if inv_m.is_some() {
             playing && inventory.open && !menu.open && !menu.options_open
         } else if creative_p.is_some() {
-            playing && inventory.open && !menu.open && !menu.options_open && settings.0.creative
+            playing && inventory.open && !menu.open && !menu.options_open
         } else if pause_m.is_some() {
             // MC-style settings panels replace the pause screen while open
             // (otherwise the pause buttons show through the panel's gaps).
-            playing && menu.open && !menu.options_open && mc_ui.panel.is_none()
+            playing
+                && menu.open
+                && !menu.options_open
+                && mc_ui.panel.is_none()
+                && !benchmark.is_active()
         } else {
             opts_m.is_some()
                 && menu.options_open
                 && matches!(session.screen, AppScreen::Playing | AppScreen::MainMenu)
         };
 
+        let display = if show { Display::Flex } else { Display::None };
+        let visible = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if *visibility != visible {
+            *visibility = visible;
+        }
+    }
+
+    for (mut node, mut visibility, benchmark_page, benchmark_overlay) in &mut benchmark_nodes {
+        let show = if session.returning_to_title
+            || session.thumbnail_capture_requested
+            || session.thumbnail_capture_in_flight
+            || session.photo_mode_active
+        {
+            false
+        } else if benchmark_page.is_some() {
+            main_menu && !menu.options_open && session.menu_page == MainMenuPage::Benchmark
+        } else {
+            benchmark_overlay.is_some() && benchmark.is_active()
+        };
         let display = if show { Display::Flex } else { Display::None };
         let visible = if show {
             Visibility::Inherited
@@ -6335,9 +7809,11 @@ pub fn sync_menu_visibility(
 #[cfg(test)]
 mod tests {
     use super::{
-        handle_slot_left_click, handle_slot_right_click, next_scroll_position, parse_seed,
+        catalog_item_description, category_matches, handle_slot_left_click,
+        handle_slot_right_click, is_4k_output, monitor_output_label, next_scroll_position,
+        parse_seed, CatalogCategory,
     };
-    use crate::inventory_crafting::ItemStack;
+    use crate::inventory_crafting::{ItemStack, Recipe};
 
     #[test]
     fn debug_seed_alias_and_hex_are_stable() {
@@ -6349,11 +7825,51 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_output_reports_ultrawide_resolution_and_refresh() {
+        let monitor = bevy::window::Monitor {
+            name: Some("Ultrawide".into()),
+            physical_width: 3440,
+            physical_height: 1440,
+            physical_position: bevy::math::IVec2::ZERO,
+            refresh_rate_millihertz: Some(175_000),
+            scale_factor: 1.0,
+            video_modes: Vec::new(),
+        };
+        assert_eq!(monitor_output_label(&monitor), "3440x1440 @ 175 Hz");
+        assert!(!is_4k_output(3440, 1440));
+        assert!(is_4k_output(3840, 2160));
+    }
+
+    #[test]
     fn creative_catalog_scroll_moves_and_stays_within_content_bounds() {
         assert_eq!(next_scroll_position(100.0, 40.0, 200.0), 60.0);
         assert_eq!(next_scroll_position(10.0, 40.0, 200.0), 0.0);
         assert_eq!(next_scroll_position(190.0, -40.0, 200.0), 200.0);
         assert_eq!(next_scroll_position(40.0, -1.0, -1.0), 0.0);
+    }
+
+    #[test]
+    fn catalog_categories_match_expected_equipment_and_items() {
+        assert!(category_matches(CatalogCategory::Armor, "iron_chestplate"));
+        assert!(category_matches(CatalogCategory::Weapons, "diamond_sword"));
+        assert!(category_matches(CatalogCategory::Tools, "iron_pickaxe"));
+        assert!(category_matches(CatalogCategory::Food, "apple"));
+        assert!(category_matches(CatalogCategory::Blocks, "oak_planks"));
+        assert!(!category_matches(CatalogCategory::Food, "oak_planks"));
+    }
+
+    #[test]
+    fn catalog_description_lists_recipe_ingredients() {
+        let recipe = Recipe {
+            pattern: vec![vec![Some("oak_planks".to_string())]],
+            output: ItemStack {
+                id: "stick".to_string(),
+                count: 4,
+            },
+        };
+        let description = catalog_item_description("stick", &[recipe]);
+        assert!(description.contains("Stick x4"));
+        assert!(description.contains("Oak Planks x1"));
     }
 
     #[test]

@@ -315,8 +315,7 @@ fn sync_ffx_contexts(world: &mut World) {
     let mut cam_query = world.query_filtered::<Entity, With<ExtractedCamera>>();
     let live_cameras: EntityHashSet = cam_query.iter(world).collect();
 
-    let mut fsr_query =
-        world.query::<(Entity, &ExtractedCamera, &ExtractedView, &FsrUpscale)>();
+    let mut fsr_query = world.query::<(Entity, &ExtractedCamera, &ExtractedView, &FsrUpscale)>();
     let desired_views: Vec<(Entity, UVec2, UVec2, u32)> = fsr_query
         .iter(world)
         .filter_map(|(entity, camera, view, fsr)| {
@@ -437,7 +436,9 @@ fn prepare_fsr_view(
             let mut refine = UniformBuffer::from(refine_params);
             refine.set_label(Some("fsr_refine_uniform"));
             refine.write_buffer(&render_device, &render_queue);
-            commands.entity(entity).insert(FsrGpuUniform { main, refine });
+            commands
+                .entity(entity)
+                .insert(FsrGpuUniform { main, refine });
         }
     }
 }

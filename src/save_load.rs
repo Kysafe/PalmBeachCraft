@@ -41,7 +41,13 @@ pub struct WorldMetadata {
     #[serde(default)]
     pub xp_progress: f32,
     pub inventory: Vec<Option<SavedItemStack>>,
+    #[serde(default)]
+    pub equipment: Vec<Option<SavedItemStack>>,
     pub last_played_epoch: u64,
+    /// Stan struktur świata (własność wiosek: wieśniacy / gracz-Pan).
+    /// Klucz to `StructureInstance::id`; brak wpisu = właściciel domyślny.
+    #[serde(default)]
+    pub structures: std::collections::HashMap<String, crate::world::StructureOwnership>,
 }
 
 impl WorldMetadata {
@@ -62,7 +68,9 @@ impl WorldMetadata {
             xp_level: 0,
             xp_progress: 0.0,
             inventory: Vec::new(),
+            equipment: Vec::new(),
             last_played_epoch: current_epoch(),
+            structures: Default::default(),
         }
     }
 }
@@ -107,6 +115,10 @@ pub fn chunk_delta_path(world_id: &str, cx: i32, cz: i32) -> PathBuf {
     world_dir(world_id)
         .join("chunks")
         .join(format!("c_{cx}_{cz}.bin"))
+}
+
+pub fn screenshot_to_rgb(image: image::DynamicImage) -> image::DynamicImage {
+    image::DynamicImage::ImageRgb8(image.into_rgb8())
 }
 
 fn ensure_world_thumbnail(world_id: &str, seed: u64) -> Result<(), String> {
@@ -158,11 +170,14 @@ fn ensure_world_thumbnail(world_id: &str, seed: u64) -> Result<(), String> {
 }
 
 pub fn thumbnail_has_scene(image: &image::DynamicImage) -> bool {
-    let sample = image.thumbnail(32, 18).to_rgb8();
+    let sample = image.thumbnail(32, 18).to_rgba8();
     let mut colors = std::collections::HashSet::new();
     let mut lit_pixels = 0;
     for pixel in sample.pixels() {
-        let [red, green, blue] = pixel.0;
+        let [red, green, blue, alpha] = pixel.0;
+        if alpha < 128 {
+            continue;
+        }
         colors.insert((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue));
         if red.max(green).max(blue) > 3 {
             lit_pixels += 1;
@@ -264,6 +279,9 @@ pub fn load_delta(path: impl AsRef<Path>, chunk: &mut ChunkData) -> Result<bool,
             *slot = Block(b);
         }
     }
+    // Zapis pisał bloki z pominięciem set() — przelicz statystyki
+    // zasłaniania (skipy meshera) i max_nonair_y.
+    chunk.recount_opacity();
     Ok(true)
 }
 
@@ -336,6 +354,24 @@ pub fn deserialize_inventory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_screenshots_become_opaque_rgb_without_losing_scene_color() {
+        let transparent =
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(32, 18, |x, y| {
+                image::Rgba([(x * 7) as u8, (y * 13) as u8, 180, 0])
+            }));
+
+        assert!(!thumbnail_has_scene(&transparent));
+
+        let screenshot = screenshot_to_rgb(transparent);
+        assert_eq!(screenshot.color(), image::ColorType::Rgb8);
+        assert_eq!(
+            screenshot.to_rgb8().get_pixel(7, 9),
+            &image::Rgb([49, 117, 180])
+        );
+        assert!(thumbnail_has_scene(&screenshot));
+    }
 
     #[test]
     fn legacy_world_metadata_defaults_creation_time() {

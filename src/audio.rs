@@ -715,8 +715,13 @@ pub fn update_audio_and_music(
         .as_deref()
         .unwrap_or(&cfg.music_album)
         .to_string();
-    let music_allowed =
-        cfg.music_enabled && !cfg.muted && cfg.master_volume > 0.001 && cfg.music_volume > 0.001;
+    let music_allowed = matches!(
+        session.screen,
+        crate::AppScreen::MainMenu | crate::AppScreen::Playing
+    ) && cfg.music_enabled
+        && !cfg.muted
+        && cfg.master_volume > 0.001
+        && cfg.music_volume > 0.001;
 
     if !music_allowed {
         for entity in &music_entities {

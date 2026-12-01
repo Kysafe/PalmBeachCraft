@@ -62,12 +62,14 @@ half = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 bincode = "1.3"
+sysinfo = "=0.39.6"
 
 [target.'cfg(windows)'.dependencies]
 bevy = { version = "=0.20.1", default-features = false, features = ["raw_vulkan_init"] }
 ash = "0.38"
 libloading = "0.8"
 wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+windows-sys = { version = "0.61.2", features = ["Win32_System_Performance"] }
 
 [profile.dev]
 opt-level = 1

@@ -92,6 +92,41 @@ pub fn fsr_active_for(settings: &GameSettings) -> bool {
     settings.fsr_mode_enum() != FsrMode::Off
 }
 
+pub(crate) fn timestamped_gpu_span_ms(diagnostics: &bevy::diagnostic::DiagnosticsStore) -> f64 {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            let path = diagnostic.path().as_str();
+            // Some render spans, including Solari scopes, contain nested path segments.
+            path.starts_with("render/") && path.ends_with("/elapsed_gpu")
+        })
+        .filter_map(|diagnostic| diagnostic.smoothed())
+        .sum()
+}
+
+fn needs_depth_prepass(
+    settings: &GameSettings,
+    mode: RenderEngineMode,
+    ffx_temporal: bool,
+) -> bool {
+    if mode.uses_solari_gi() || ffx_temporal {
+        return true;
+    }
+
+    if !settings.shaders_enabled {
+        return false;
+    }
+
+    let fsr_active = fsr_active_for(settings);
+    settings.shader_effect(ShaderEffect::Clouds)
+        || (!fsr_active
+            && (settings.shader_effect(ShaderEffect::WaterSsr)
+                || settings.shader_effect(ShaderEffect::VolumetricFog)
+                || settings.shader_effect(ShaderEffect::DepthOfField)
+                || (mode != RenderEngineMode::UltraPerformance
+                    && settings.motion_blur_mode() != crate::settings::MotionBlurMode::Off)))
+}
+
 pub struct RenderEnginePlugin;
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
@@ -171,17 +206,19 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     let fsr_mode = settings.fsr_mode_enum();
     let use_fsr = fsr_active_for(settings);
     let aa = settings.anti_aliasing.to_ascii_lowercase();
+    let mode = active_mode();
+    let ffx_temporal =
+        use_fsr && fsr::ffx_active() && settings.fsr_version_enum() != FsrVersion::V1;
 
-    // Always allow UAV storage access on main HDR targets and keep `DepthPrepass`
-    // active for Volumetric Clouds, Water SSR, AMD FSR SDK, and Hardware RT passes.
-    camera.insert((
-        DepthPrepass,
-        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING),
-    ));
+    camera.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
+    if needs_depth_prepass(settings, mode, ffx_temporal) {
+        camera.insert(DepthPrepass);
+    } else {
+        camera.remove::<DepthPrepass>();
+    }
 
     #[cfg(feature = "solari")]
     {
-        let mode = active_mode();
         if mode.uses_solari_gi() {
             camera.insert(solari::solari_lighting_for(mode));
             if aa == "taa" && !use_fsr {
@@ -189,9 +226,6 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
             }
         }
     }
-
-    let ffx_temporal =
-        use_fsr && fsr::ffx_active() && settings.fsr_version_enum() != FsrVersion::V1;
 
     camera.insert(ContrastAdaptiveSharpening {
         sharpening_strength: if ffx_temporal {
@@ -276,6 +310,7 @@ fn sync_post_settings(
     let fsr_version = settings.0.fsr_version_enum();
     let use_fsr = fsr_active_for(&settings.0);
     let ffx_temporal = use_fsr && fsr::ffx_active() && fsr_version != FsrVersion::V1;
+    let need_depth_prepass = needs_depth_prepass(&settings.0, eff_mode, ffx_temporal);
     let aa = settings.0.anti_aliasing.to_ascii_lowercase();
     let want_taa = eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
     let want_smaa = aa != "off" && !want_taa && !ffx_temporal;
@@ -364,7 +399,11 @@ fn sync_post_settings(
             ec.remove::<(fsr::FsrUpscale, MipBias)>();
         }
 
-        ec.insert(DepthPrepass);
+        if need_depth_prepass {
+            ec.insert(DepthPrepass);
+        } else {
+            ec.remove::<DepthPrepass>();
+        }
 
         if need_mv_prepass {
             ec.insert(MotionVectorPrepass);

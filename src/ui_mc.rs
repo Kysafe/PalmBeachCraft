@@ -51,6 +51,9 @@ pub struct LogoModal;
 #[derive(Component)]
 pub struct LogoFrameImage;
 
+#[derive(Component)]
+pub(crate) struct LogoSplashAudio;
+
 /// Marks a full-screen settings panel and tells `sync_mc_visibility` which
 /// `McPanel` it belongs to.
 #[derive(Component)]
@@ -204,7 +207,7 @@ pub fn setup_logo_splash(mut commands: Commands, assets: Res<AssetServer>) {
 
 /// Plays `logowideo.mp4` (pre-extracted frames + ogg audio) after loading.
 /// Any key/click skips to the title screen.
-pub fn play_logo_splash(
+pub(crate) fn play_logo_splash(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
@@ -213,8 +216,10 @@ pub fn play_logo_splash(
     mut session: ResMut<GameSession>,
     mut commands: Commands,
     mut images: Query<&mut ImageNode, With<LogoFrameImage>>,
+    splash_audio: Query<Entity, With<LogoSplashAudio>>,
 ) {
     if session.screen != AppScreen::Logo {
+        stop_logo_splash_audio(&mut commands, &splash_audio);
         return;
     }
 
@@ -223,14 +228,6 @@ pub fn play_logo_splash(
     splash.waited += time.delta_secs();
     if !matches!(assets.load_state(&splash.frames[0]), LoadState::Loaded) && splash.waited < 20.0 {
         return;
-    }
-
-    if !splash.audio_started {
-        splash.audio_started = true;
-        commands.spawn((
-            AudioPlayer::new(splash.audio.clone()),
-            PlaybackSettings::ONCE,
-        ));
     }
 
     let skip = keys.just_pressed(KeyCode::Space)
@@ -242,7 +239,17 @@ pub fn play_logo_splash(
     if skip {
         session.screen = AppScreen::MainMenu;
         session.menu_page = crate::MainMenuPage::Title;
+        stop_logo_splash_audio(&mut commands, &splash_audio);
         return;
+    }
+
+    if !splash.audio_started {
+        splash.audio_started = true;
+        commands.spawn((
+            LogoSplashAudio,
+            AudioPlayer::new(splash.audio.clone()),
+            PlaybackSettings::ONCE,
+        ));
     }
 
     splash.time += time.delta_secs().min(0.05);
@@ -250,6 +257,7 @@ pub fn play_logo_splash(
     if idx >= splash.frames.len() {
         session.screen = AppScreen::MainMenu;
         session.menu_page = crate::MainMenuPage::Title;
+        stop_logo_splash_audio(&mut commands, &splash_audio);
         return;
     }
     if let Ok(mut node) = images.single_mut() {
@@ -257,6 +265,15 @@ pub fn play_logo_splash(
         if node.image != handle {
             node.image = handle;
         }
+    }
+}
+
+fn stop_logo_splash_audio(
+    commands: &mut Commands,
+    splash_audio: &Query<Entity, With<LogoSplashAudio>>,
+) {
+    for entity in splash_audio.iter() {
+        commands.entity(entity).despawn();
     }
 }
 
@@ -485,6 +502,13 @@ pub fn spawn_title_buttons(stack: &mut ChildSpawnerCommands) {
             })
             .with_children(|r| {
                 mc_wide(r, "Wielu graczy", MainMenuBtn::OpenMultiplayer);
+            });
+            col.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
+                mc_wide(r, "Benchmark", MainMenuBtn::OpenBenchmark);
             });
             gap(col);
             col.spawn(Node {
@@ -1018,6 +1042,8 @@ pub fn setup_mc_panels(mut commands: Commands) {
 
 pub fn update_auto_gui_scale(
     mode: Res<GuiScaleMode>,
+    session: Res<GameSession>,
+    mc_ui: Res<McUiState>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut ui_scale: ResMut<UiScale>,
 ) {
@@ -1028,18 +1054,22 @@ pub fn update_auto_gui_scale(
     let Ok(window) = windows.single() else {
         return;
     };
-    let next = auto_gui_scale_for(window.width(), window.height());
+    let is_title_menu = session.screen == AppScreen::MainMenu
+        && session.menu_page == crate::MainMenuPage::Title
+        && mc_ui.panel.is_none();
+    let max_scale = if is_title_menu { 1.0 } else { 3.0 };
+    let next = auto_gui_scale_for(window.width(), window.height(), max_scale);
     if (ui_scale.0 - next).abs() > 0.01 {
         ui_scale.0 = next;
     }
 }
 
-fn auto_gui_scale_for(width: f32, height: f32) -> f32 {
+fn auto_gui_scale_for(width: f32, height: f32, max_scale: f32) -> f32 {
     const SCALES: [f32; 11] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
     let fit_scale = (width / 1060.0).min(height / 700.0);
     SCALES
         .into_iter()
-        .filter(|scale| *scale <= fit_scale)
+        .filter(|scale| *scale <= fit_scale && *scale <= max_scale)
         .last()
         .unwrap_or(SCALES[0])
 }
@@ -1168,9 +1198,10 @@ pub fn mc_nav_actions(
 
                     #[test]
                     fn auto_gui_scale_chooses_largest_fit_for_common_displays() {
-                        assert_eq!(auto_gui_scale_for(1280.0, 720.0), 1.0);
-                        assert_eq!(auto_gui_scale_for(1920.0, 1080.0), 1.5);
-                        assert_eq!(auto_gui_scale_for(3440.0, 1440.0), 2.0);
+                        assert_eq!(auto_gui_scale_for(1280.0, 720.0, 3.0), 1.0);
+                        assert_eq!(auto_gui_scale_for(1920.0, 1080.0, 3.0), 1.5);
+                        assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 3.0), 2.0);
+                        assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 1.0), 1.0);
                     }
                 }
             }

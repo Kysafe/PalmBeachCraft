@@ -1,6 +1,8 @@
 use crate::settings::ShaderEffect;
 use bevy::gizmos::AppGizmoBuilder;
 mod audio;
+mod benchmark;
+mod gpu_telemetry;
 mod inventory_crafting;
 mod item_debug;
 mod lighting;
@@ -154,6 +156,7 @@ pub enum MainMenuPage {
     CreateWorld,
     Multiplayer,
     Mods,
+    Benchmark,
 }
 
 #[derive(Resource)]
@@ -243,6 +246,7 @@ pub struct InventoryState {
     pub open: bool,
     pub inventory: inventory_crafting::Inventory,
     pub crafting_grid: Vec<Option<inventory_crafting::ItemStack>>,
+    pub equipment: Vec<Option<inventory_crafting::ItemStack>>,
     pub held: Option<inventory_crafting::ItemStack>,
     pub recipes: Vec<inventory_crafting::Recipe>,
 }
@@ -253,6 +257,7 @@ impl Default for InventoryState {
             open: false,
             inventory: inventory_crafting::Inventory::default(),
             crafting_grid: vec![None; 4],
+            equipment: vec![None; 8],
             held: None,
             recipes: inventory_crafting::basic_recipes(),
         }
@@ -587,6 +592,8 @@ fn main() {
         .insert_resource(item_debug::ItemDebugState::default())
         .insert_resource(wand::WandState::default())
         .insert_resource(ui_hud::FpsTracker::default())
+        .insert_resource(ui_hud::CpuThreadTracker::default())
+        .insert_resource(gpu_telemetry::GpuTelemetry::default())
         .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
         .insert_resource(ChunkEntityMap::default())
@@ -610,6 +617,7 @@ fn main() {
         .insert_resource(audio::MusicPlayerState::default())
         .insert_resource(audio::AmbientSoundState::default())
         .init_resource::<ui_mc::McUiState>()
+        .init_resource::<benchmark::BenchmarkState>()
         .add_plugins(render_engine::ffx_vk::FfxVulkanInitPlugin)
         .add_plugins(
             DefaultPlugins
@@ -690,6 +698,8 @@ fn main() {
                     .after(ui_hud::pause_menu_actions)
                     .after(ui_hud::options_actions)
                     .after(ui_hud::toggle_pause)
+                    .after(benchmark::start_requested)
+                    .after(benchmark::finish_requested)
                     .after(ui_hud::handle_hotbar)
                     .after(ui_hud::inventory_interactions),
                 ui_hud::update_photo_mode_hud,
@@ -707,7 +717,27 @@ fn main() {
         )
         .add_systems(
             Update,
-            ui_mc::update_auto_gui_scale.after(ui_mc::mc_nav_actions),
+            ui_hud::inventory_ui_interactions.before(ui_hud::inventory_interactions),
+        )
+        .add_systems(
+            Update,
+            ui_hud::sync_inventory_catalog.after(ui_hud::inventory_ui_interactions),
+        )
+        .add_systems(
+            Update,
+            (
+                benchmark::start_requested,
+                benchmark::tick.after(ui_hud::toggle_pause),
+                benchmark::finish_requested,
+            )
+                .chain()
+                .after(ui_hud::main_menu_actions),
+        )
+        .add_systems(
+            Update,
+            ui_mc::update_auto_gui_scale
+                .after(ui_mc::mc_nav_actions)
+                .after(ui_hud::main_menu_actions),
         )
         .add_systems(
             Update,
@@ -831,7 +861,6 @@ fn setup(
     let mut cam = commands.spawn((
         Camera3d::default(),
         sky::SkyUniform::default(),
-        bevy::core_pipeline::prepass::DepthPrepass,
         Transform::from_translation(cam_pos).looking_at(cam_look, Vec3::Y),
         Msaa::Off,
         Tonemapping::None,
@@ -1465,7 +1494,7 @@ pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
     spawn
 }
 
-fn spawn_loaded_chunk_meshes(
+pub(crate) fn spawn_loaded_chunk_meshes(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     world: &VoxelWorld,
@@ -1543,6 +1572,8 @@ pub fn enter_world(
     entity_map.last_world_id = Some(meta.id.clone());
 
     world.0.seed = meta.seed;
+    // Stan struktur (własność wiosek: wieśniacy / gracz-Pan) — z zapisu.
+    world.0.structure_meta = meta.structures.clone();
     settings.0.creative = meta.creative;
     day_time.0 = meta.day_time;
 
@@ -1618,6 +1649,7 @@ pub fn enter_world(
         let len = inventory.inventory.slots.len();
         inventory.inventory.slots = save_load::deserialize_inventory(&meta.inventory, len);
     }
+    inventory.equipment = save_load::deserialize_inventory(&meta.equipment, 8);
     inventory.open = false;
 
     let mut saved_meta = meta;
@@ -1665,7 +1697,10 @@ pub fn save_current_world(
     meta.creative = settings.0.creative;
     meta.day_time = day_time.0;
     meta.inventory = save_load::serialize_inventory(&inventory.inventory.slots);
+    meta.equipment = save_load::serialize_inventory(&inventory.equipment);
     meta.last_played_epoch = save_load::current_epoch();
+    // Własność struktur (wioski) z powrotem do zapisu.
+    meta.structures = world.0.structure_meta.clone();
 
     save_load::save_all_dirty_chunks(&meta.id, &mut world.0)?;
     save_load::save_world_meta(&meta)?;
@@ -1748,16 +1783,18 @@ fn capture_world_thumbnail(
                 move |event: On<bevy::render::view::screenshot::ScreenshotCaptured>,
                       mut session: ResMut<GameSession>| {
                     let result = match event.image.clone().try_into_dynamic() {
-                        Ok(image) if save_load::thumbnail_has_scene(&image) => {
-                            let thumbnail = image.resize_to_fill(
-                                480,
-                                270,
-                                image::imageops::FilterType::Triangle,
-                            );
-                            thumbnail.save(&path).map_err(|err| err.to_string())
-                        }
-                        Ok(_) => {
-                            Err("captured frame was blank; keeping the previous thumbnail".into())
+                        Ok(image) => {
+                            let image = save_load::screenshot_to_rgb(image);
+                            if save_load::thumbnail_has_scene(&image) {
+                                let thumbnail = image.resize_to_fill(
+                                    480,
+                                    270,
+                                    image::imageops::FilterType::Triangle,
+                                );
+                                thumbnail.save(&path).map_err(|err| err.to_string())
+                            } else {
+                                Err("captured frame did not contain a visible scene".into())
+                            }
                         }
                         Err(err) => Err(err.to_string()),
                     };
@@ -2411,6 +2448,7 @@ fn stream_chunks(
     mut entity_map: ResMut<ChunkEntityMap>,
     render_assets: Res<ChunkRenderAssets>,
     settings: Res<RuntimeSettings>,
+    benchmark: Res<benchmark::BenchmarkState>,
     session: Res<GameSession>,
     mut meshes: ResMut<Assets<Mesh>>,
     player: Query<&Transform, With<Player>>,
@@ -2418,6 +2456,9 @@ fn stream_chunks(
     chunk_entities: Query<(Entity, &ChunkMesh), Without<ChunkWaterMesh>>,
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
 ) {
+    if benchmark.is_active() {
+        return;
+    }
     let rt_mesh_sig = (render_engine::rt_active(), render_engine::rt_bvh_active());
     if session.screen != AppScreen::Playing {
         if entity_map

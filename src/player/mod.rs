@@ -237,6 +237,7 @@ pub fn photo_mode_controls(
                       mut session: ResMut<crate::GameSession>| {
                     match event.image.clone().try_into_dynamic() {
                         Ok(image) => {
+                            let image = crate::save_load::screenshot_to_rgb(image);
                             if !crate::save_load::thumbnail_has_scene(&image) {
                                 eprintln!("Screenshot was blank; no files were overwritten");
                                 session.status_message =
@@ -704,7 +705,10 @@ pub fn block_interaction(
     // Diamentowa motyka = WorldEdit //wand: LPM = pozycja 1, PPM = pozycja 2.
     // Ręka z motyką zjada oba kliknięcia, więc nigdy nie kopie i nie stawia bloków.
     if settings.0.creative
-        && selected_item_id.as_deref().and_then(|id| id.rsplit(':').next()) == Some("diamond_hoe")
+        && selected_item_id
+            .as_deref()
+            .and_then(|id| id.rsplit(':').next())
+            == Some("diamond_hoe")
     {
         if mouse.just_pressed(MouseButton::Left) {
             ctx.wand.pos1 = Some(hit.block);

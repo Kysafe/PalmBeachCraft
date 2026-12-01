@@ -6,7 +6,7 @@ use bevy::{
 
 use crate::resource_pack::ATLAS_COLS;
 
-use super::chunk::{Block, ChunkData, FluidKind, D, GENERATED_BLOCKS, H, W};
+use super::chunk::{Block, ChunkData, FluidKind, D, GENERATED_BLOCKS, H, W, Y_BANDS, Y_BAND_H};
 use super::visuals::generated_block_index;
 use super::{BlockTextureLayout, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT};
 
@@ -1212,10 +1212,64 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
         };
         mask.resize(u_len * v_len, None);
 
+        let is_side_face = matches!(face, 0 | 1 | 4 | 5);
         for s in 0..slice_len {
             mask.fill(None);
             let mut has_any = false;
+            let mut band_skip = [false; Y_BANDS];
+            let s_idx = s as usize;
+            if is_side_face {
+                // Pasma 16 y zasłonięte po OBU stronach płaszczyzny (pełne
+                // kolumny `occludes_full_face`) nie mają żadnych ścian —
+                // pomijamy je bez skanowania komórek maski.
+                let nplane = match face {
+                    0 => s_idx.checked_add(1).filter(|&n| n < W),
+                    1 => s_idx.checked_sub(1),
+                    4 => s_idx.checked_add(1).filter(|&n| n < D),
+                    _ => s_idx.checked_sub(1),
+                };
+                if let Some(n) = nplane {
+                    let (limit, x_face) = if matches!(face, 0 | 1) {
+                        (D, true)
+                    } else {
+                        (W, false)
+                    };
+                    for b in 0..Y_BANDS {
+                        let mut all = true;
+                        for t in 0..limit {
+                            let (ax, az, bx, bz) = if x_face {
+                                (s_idx, t, n, t)
+                            } else {
+                                (t, s_idx, t, n)
+                            };
+                            let ca = chunk.col_band_opaque[(az * W + ax) * Y_BANDS + b];
+                            let cb = chunk.col_band_opaque[(bz * W + bx) * Y_BANDS + b];
+                            if ca < Y_BAND_H as u8 || cb < Y_BAND_H as u8 {
+                                all = false;
+                                break;
+                            }
+                        }
+                        band_skip[b] = all;
+                    }
+                }
+            } else {
+                // Poziom y zasłonięty w całości u góry i u dołu (256/256) —
+                // zero ścian w obie strony.
+                let nb = if face == 2 {
+                    s_idx.checked_add(1).filter(|&n| n < H)
+                } else {
+                    s_idx.checked_sub(1)
+                };
+                if chunk.layer_opaque[s_idx] == (W * D) as u16
+                    && nb.is_some_and(|n| chunk.layer_opaque[n] == (W * D) as u16)
+                {
+                    continue;
+                }
+            }
             for v in 0..v_len {
+                if is_side_face && band_skip[v / Y_BAND_H] {
+                    continue;
+                }
                 for u in 0..u_len {
                     let (x, y, z) = match face {
                         0 | 1 => (s, v as i32, u as i32),
@@ -1899,7 +1953,9 @@ fn generated_geometry(block: Block) -> Option<GeneratedGeometry> {
 }
 
 fn occludes_full_cube_face(block: Block) -> bool {
-    block.is_opaque_for_culling() && generated_geometry(block).is_none()
+    // Pojedyncza definicja predykatu cullingu — używana też przez liczniki
+    // `col_band_opaque`/`layer_opaque` w ChunkData (skipy poniżej).
+    block.occludes_full_face()
 }
 
 /// Collision box top of `block` within its own cell, in cell units (0..=1],

@@ -179,15 +179,12 @@ fn spread_from(
             } else if can_fluid_displace(below_block) {
                 flow_into(world, below, kind, 1, true, changed);
                 return;
-            } else if block.is_falling_fluid() {
-                // Falling columns only fall: they must never spray sideways
-                // while more of the column hangs below them (that runaway
-                // spray is what used to flood edge waterfalls outward
-                // forever). Merge into the pool below; the fan-out happens
-                // once, when the column reaches solid ground (below).
-                if below_block.fluid_kind() == Some(kind) {
-                    return;
-                }
+            } else if below_block.fluid_kind() == Some(kind)
+                && (block.is_falling_fluid() || below_block.is_falling_fluid())
+            {
+                // A waterfall column must not fan sideways at each level.
+                // Resume horizontal spreading only when it reaches solid ground.
+                return;
             }
         } else {
             // Do not let fluids leak into chunks that are not loaded yet.
@@ -196,7 +193,7 @@ fn spread_from(
     }
 
     let below = world.block_at_world(x, y - 1, z);
-    let supported = !can_fluid_displace(below) || below.is_fluid();
+    let supported = below.solid() || below.is_source_fluid();
     if !supported {
         return;
     }
@@ -515,5 +512,20 @@ mod tests {
         assert_eq!(world.block_at_world(7, 6, 8), Block::AIR);
         assert_eq!(world.block_at_world(8, 6, 8), Block::AIR);
         assert_eq!(world.block_at_world(11, 6, 8), Block::AIR);
+    }
+
+    #[test]
+    fn water_at_a_ledge_does_not_spread_horizontally_over_its_falling_column() {
+        let mut world = flat_test_world();
+        assert!(world.set_block_world(9, 5, 8, Block::AIR));
+        assert!(world.set_block_world(8, 6, 8, Block::WATER));
+        drain_updates(&mut world);
+
+        assert_eq!(
+            world.block_at_world(9, 6, 8),
+            Block::flowing_water(1, false)
+        );
+        assert_eq!(world.block_at_world(9, 5, 8), Block::flowing_water(1, true));
+        assert_eq!(world.block_at_world(10, 6, 8), Block::AIR);
     }
 }
