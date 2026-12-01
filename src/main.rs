@@ -310,6 +310,12 @@ impl ChunkEntityMap {
         }
     }
 
+    fn invalidate_rebuild(&mut self, key: (i32, i32)) {
+        let revision = self.edit_revisions.entry(key).or_default();
+        *revision = revision.wrapping_add(1);
+        self.queue_rebuild(key);
+    }
+
     pub fn clear(&mut self) {
         self.opaque.clear();
         self.water.clear();
@@ -323,6 +329,38 @@ impl ChunkEntityMap {
         self.all_loaded_at = None;
         self.last_world_id = None;
         self.last_texture_layout_revision = None;
+        self.simplified_chunks.clear();
+        self.last_lod_origin = None;
+    }
+}
+
+// A small session-local cache of evicted voxel data (~37 MiB at 96 chunks).
+// Render meshes are not cached: their borders, LOD and pipeline may change.
+const CHUNK_CACHE_CAPACITY: usize = 96;
+
+#[derive(Default)]
+struct ChunkDataCache {
+    recent: VecDeque<ChunkData>,
+    hits: u64,
+}
+
+impl ChunkDataCache {
+    fn remember(&mut self, chunk: ChunkData) {
+        let key = (chunk.cx, chunk.cz);
+        if let Some(index) = self.recent.iter().position(|c| (c.cx, c.cz) == key) {
+            self.recent.remove(index);
+        }
+        if self.recent.len() >= CHUNK_CACHE_CAPACITY {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(chunk);
+    }
+
+    fn take(&mut self, key: (i32, i32)) -> Option<ChunkData> {
+        let index = self.recent.iter().position(|c| (c.cx, c.cz) == key)?;
+        let chunk = self.recent.remove(index)?;
+        self.hits = self.hits.saturating_add(1);
+        Some(chunk)
     }
 }
 
@@ -335,6 +373,7 @@ enum ChunkJob {
         texture_layout: Arc<world::BlockTextureLayout>,
         world_id: Option<String>,
         server_address: Option<String>,
+        cached: Option<ChunkData>,
         generation: u64,
         mesh_signature: (bool, bool),
         simplified: bool,
@@ -419,6 +458,7 @@ pub struct ChunkStreamer {
     ready: Vec<GeneratedChunk>,
     ready_set: HashSet<(i32, i32)>,
     ready_rebuilds: Vec<RebuiltChunk>,
+    cache: ChunkDataCache,
     pub pending: HashSet<(i32, i32)>,
     pub rebuilding: HashSet<(i32, i32)>,
     pub generation: u64,
@@ -435,7 +475,16 @@ impl ChunkStreamer {
         self.ready_rebuilds.len()
     }
 
+    pub fn cache_stats(&self) -> (usize, u64) {
+        (self.cache.recent.len(), self.cache.hits)
+    }
+
     pub fn reset(&mut self) {
+        self.cache = ChunkDataCache::default();
+        self.reset_jobs();
+    }
+
+    fn reset_jobs(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.active_generation.store(self.generation, Ordering::Relaxed);
         self.pending.clear();
@@ -479,22 +528,28 @@ impl ChunkStreamer {
                             texture_layout,
                             world_id,
                             server_address,
+                            cached,
                             generation,
                             mesh_signature,
                             simplified,
                         } => {
                             let generator = VoxelWorld::new(seed, Default::default());
-                            let data = server_address
-                                .as_deref()
-                                .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
-                                .unwrap_or_else(|| {
-                                    save_load::generate_or_load_chunk(
-                                        world_id.as_deref(),
-                                        &generator,
-                                        cx,
-                                        cz,
-                                    )
-                                });
+                            let data = if let Some(mut cached) = cached {
+                                // The old light arrays include incoming light from the previous
+                                // neighbours. Start with local light and stitch the current borders
+                                // after insertion, rather than retaining old torches/sky shadows.
+                                lighting::compute_chunk_light(&mut cached);
+                                cached
+                            } else {
+                                server_address
+                                    .as_deref()
+                                    .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
+                                    .unwrap_or_else(|| {
+                                        save_load::generate_or_load_chunk(
+                                            world_id.as_deref(), &generator, cx, cz,
+                                        )
+                                    })
+                            };
                             let mesh = world::build_stream_chunk_mesh(
                                 &data,
                                 &generator,
@@ -554,6 +609,7 @@ impl ChunkStreamer {
             ready: Vec::new(),
             ready_set: HashSet::new(),
             ready_rebuilds: Vec::new(),
+            cache: ChunkDataCache::default(),
             pending: HashSet::new(),
             rebuilding: HashSet::new(),
             generation: 0,
@@ -574,7 +630,12 @@ fn main() {
     }
 
     let settings = GameSettings::load_or_default("settings.json");
-    let rt_config = RayTracingConfig::from_settings(&settings);
+    let chosen_backends = render_backends(&settings);
+    let mut rt_config = RayTracingConfig::from_settings(&settings);
+    if chosen_backends == Backends::GL {
+        rt_config.allow_hardware_rt = false;
+        rt_config.enabled = false;
+    }
     let mod_registry = modding::ModManager::discover("mods");
     for issue in &mod_registry.issues {
         warn!("mod loader: {issue}");
@@ -630,11 +691,12 @@ fn main() {
         FrameLimit::VSync => PresentMode::AutoVsync,
         FrameLimit::Fps(_) | FrameLimit::Unlimited => PresentMode::AutoNoVsync,
     };
-    let chosen_backends = render_backends(&settings);
+    let manual_gui_scale = ui_mc::gui_manual_scale(settings.gui_scale_step);
 
     App::new()
         .insert_resource(rt_config)
         .insert_resource(RuntimeSettings(settings))
+        .insert_resource(ui_mc::GuiScaleMode { manual_scale: manual_gui_scale })
         .insert_resource(WorldState(VoxelWorld::new(
             0xC0FFEE,
             mod_registry.blocks.clone(),
@@ -771,7 +833,10 @@ fn main() {
                 ui_hud::apply_fov,
             ),
         )
-        .add_systems(Update, ui_mc::sync_chunk_distance_sliders.after(ui_mc::mc_nav_actions))
+        .add_systems(Update, (
+            ui_mc::sync_graphics_sliders.after(ui_mc::sync_mc_visibility),
+            ui_mc::scroll_settings_panel.after(ui_mc::sync_mc_visibility),
+        ))
         .add_systems(
             Update,
             ui_hud::inventory_ui_interactions.before(ui_hud::inventory_interactions),
@@ -793,7 +858,7 @@ fn main() {
         .add_systems(
             Update,
             ui_mc::update_auto_gui_scale
-                .after(ui_mc::mc_nav_actions)
+                .after(ui_mc::sync_graphics_sliders)
                 .after(ui_hud::main_menu_actions),
         )
         .add_systems(
@@ -835,6 +900,7 @@ fn main() {
                     .after(player::block_interaction)
                     .before(stream_chunks),
                 update_day_night,
+                update_object_shadow_and_lod,
             ),
         )
         .add_systems(
@@ -845,7 +911,10 @@ fn main() {
                 sync_quality_profile,
                 sync_window_settings,
                 quick_save_shortcut,
-                stream_chunks.after(render_engine::RenderEngineSyncSet),
+                stream_chunks
+                    .after(render_engine::RenderEngineSyncSet)
+                    .after(ui_hud::toggle_pause)
+                    .after(ui_hud::pause_menu_actions),
                 item_debug::handle_report_input.after(ui_hud::toggle_pause),
                 item_debug::sync_dialog_ui,
                 wand::handle_wand_hotkeys.after(player::block_interaction),
@@ -877,12 +946,43 @@ fn render_backends(settings: &GameSettings) -> Backends {
             }
         };
     }
-    match settings.graphics_api_enum() {
+    let requested = match settings.graphics_api_enum() {
         GraphicsApi::Vulkan => Backends::VULKAN,
         GraphicsApi::Dx12 => Backends::DX12,
         GraphicsApi::OpenGl => Backends::GL,
         GraphicsApi::Auto => Backends::PRIMARY,
+    };
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if requested != Backends::GL {
+        // Probe the primary backends before Bevy's renderer initialization,
+        // which otherwise aborts if the requested instance has no adapter.
+        // Keep the existing FidelityFX raw Vulkan path whenever it is available.
+        let available = |backends| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = backends;
+            let instance = wgpu::Instance::new(descriptor);
+            bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })).is_ok()
+        };
+        #[cfg(target_os = "windows")]
+        let candidates = if requested == Backends::DX12 {
+            [Backends::DX12, Backends::VULKAN]
+        } else {
+            [Backends::VULKAN, Backends::DX12]
+        };
+        #[cfg(target_os = "linux")]
+        let candidates = [Backends::VULKAN];
+        if let Some(backend) = candidates.into_iter().find(|&backend| available(backend)) {
+            return backend;
+        }
+        eprintln!("No Vulkan/DX12 adapter found; trying OpenGL Compatibility Mode.");
+        return Backends::GL;
     }
+    requested
 }
 
 fn setup(
@@ -2219,6 +2319,52 @@ fn shadow_caster_radius_sq(budget: ShadowBudget) -> i32 {
     radius * radius
 }
 
+fn update_object_shadow_and_lod(
+    mut commands: Commands,
+    settings: Res<RuntimeSettings>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    mut objects: Query<
+        (Entity, &GlobalTransform, &mut Visibility, Option<&NotShadowCaster>),
+        (With<Mesh3d>, With<player::PhotoModeAvatar>),
+    >,
+) {
+    let Ok(cam_tf) = cameras.single() else {
+        return;
+    };
+    let cam_pos = cam_tf.translation();
+    let shadow_dist = settings.0.object_shadow_distance;
+    let lod_dist = settings.0.object_lod_distance;
+
+    for (entity, tf, mut vis, has_no_shadow) in &mut objects {
+        let dist_sq = cam_pos.distance_squared(tf.translation());
+        if lod_dist > 0 {
+            let max_sq = f32::from(lod_dist) * f32::from(lod_dist);
+            let target_vis = if dist_sq <= max_sq {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != target_vis {
+                *vis = target_vis;
+            }
+        } else if *vis == Visibility::Hidden {
+            *vis = Visibility::Inherited;
+        }
+
+        let want_no_shadow = if shadow_dist == 0 {
+            true
+        } else {
+            let max_sq = f32::from(shadow_dist) * f32::from(shadow_dist);
+            dist_sq > max_sq
+        };
+        if want_no_shadow && has_no_shadow.is_none() {
+            commands.entity(entity).insert(NotShadowCaster);
+        } else if !want_no_shadow && has_no_shadow.is_some() {
+            commands.entity(entity).remove::<NotShadowCaster>();
+        }
+    }
+}
+
 fn update_day_night(
     time: Res<Time>,
     settings: Res<RuntimeSettings>,
@@ -2636,6 +2782,53 @@ fn terrain_lod_upgrades_inside_full_radius_and_has_hysteresis_outside_it() {
     assert!(!wants_simplified_mesh(10 * 10, None, true));
 }
 
+const NEAR_REBUILD_RADIUS_SQ: i32 = 4;
+
+fn chunk_rebuild_priority(distance_sq: i32, detail_upgrade: bool, on_screen: bool) -> (u8, i32) {
+    let band = if distance_sq <= NEAR_REBUILD_RADIUS_SQ {
+        0
+    } else if detail_upgrade {
+        1
+    } else if !on_screen {
+        2
+    } else {
+        3
+    };
+    (band, distance_sq)
+}
+
+#[cfg(test)]
+#[test]
+fn chunk_rebuilds_under_the_player_beat_distant_detail_upgrades() {
+    let underfoot = chunk_rebuild_priority(0, false, false);
+    let nearby_offscreen = chunk_rebuild_priority(2, false, false);
+    let distant_upgrade = chunk_rebuild_priority(25, true, true);
+    let distant_normal = chunk_rebuild_priority(25, false, true);
+    assert!(underfoot < nearby_offscreen);
+    assert!(nearby_offscreen < distant_upgrade);
+    assert!(distant_upgrade < distant_normal);
+}
+
+#[cfg(test)]
+#[test]
+fn chunk_ram_cache_is_bounded_and_returns_the_most_recent_voxel_data() {
+    let mut cache = ChunkDataCache::default();
+    for x in 0..=CHUNK_CACHE_CAPACITY as i32 {
+        cache.remember(ChunkData::new(x, 0));
+    }
+    assert_eq!(cache.recent.len(), CHUNK_CACHE_CAPACITY);
+    assert!(cache.take((0, 0)).is_none());
+
+    let mut edited = ChunkData::new(1, 0);
+    edited.set(0, 0, 0, world::Block::STONE);
+    cache.remember(edited);
+    assert_eq!(cache.recent.len(), CHUNK_CACHE_CAPACITY);
+    let restored = cache.take((1, 0)).unwrap();
+    assert!(restored.blocks[0] == world::Block::STONE);
+    assert!(cache.take((1, 0)).is_none());
+    assert_eq!(cache.hits, 1);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_chunks(
     mut commands: Commands,
@@ -2646,6 +2839,7 @@ fn stream_chunks(
     settings: Res<RuntimeSettings>,
     benchmark: Res<benchmark::BenchmarkState>,
     session: Res<GameSession>,
+    menu: Res<MenuState>,
     mut meshes: ResMut<Assets<Mesh>>,
     player: Query<&Transform, With<Player>>,
     cam_query: Query<&Frustum, With<Camera3d>>,
@@ -2689,7 +2883,17 @@ fn stream_chunks(
         return;
     };
     let frame_start = Instant::now();
-    const STREAM_TIME_BUDGET: Duration = Duration::from_micros(2_200);
+    let paused = menu.open || menu.options_open;
+    let stream_budget = if paused {
+        Duration::from_millis(8)
+    } else {
+        Duration::from_micros(2_200)
+    };
+    let worker_count = streamer.worker_count;
+    let (base_spawn, base_rebuild, base_pending) = settings.0.chunk_update_caps();
+    let spawn_limit = if paused { worker_count.clamp(4, 12) } else { base_spawn };
+    let pending_limit = if paused { (worker_count * 2).max(10) } else { base_pending };
+    let rebuild_limit = if paused { worker_count.clamp(4, 12) } else { base_rebuild };
     let view_fwd = player_transform.forward();
     let fwd_len = (view_fwd.x * view_fwd.x + view_fwd.z * view_fwd.z).sqrt();
     let (fx, fz) = if fwd_len > 1e-4 {
@@ -2754,7 +2958,7 @@ fn stream_chunks(
         // results and force an immediate rebuild of every loaded chunk (the same
         // forced reload the menu branch above uses) instead of trickling a few
         // rebuilds per frame and leaving broken geometry on screen for seconds.
-        streamer.reset();
+        streamer.reset_jobs();
         for (entity, _) in &chunk_entities {
             commands.entity(entity).despawn();
         }
@@ -2810,34 +3014,46 @@ fn stream_chunks(
         entity_map.last_evict_radius = radius;
         entity_map.all_loaded_at = None;
 
+        let mut candidates: Vec<_> = world.0.loaded.keys().copied()
+            .filter(|&key| chunk_distance_sq(key) > retain_sq)
+            .collect();
+        // If many leave at once, keep the closest of that batch in RAM.
+        candidates.sort_unstable_by_key(|&key| std::cmp::Reverse(chunk_distance_sq(key)));
         let mut removed_chunks = Vec::new();
-        for (entity, chunk) in &chunk_entities {
-            let dx = chunk.cx - player_cx;
-            let dz = chunk.cz - player_cz;
-            if dx * dx + dz * dz > retain_sq {
-                let key = (chunk.cx, chunk.cz);
-                commands.entity(entity).despawn();
-                entity_map.opaque.remove(&key);
-                if world.0.dirty_chunks.remove(&key) {
-                    if let (Some(world_id), Some(data)) =
-                        (active_world_id.as_deref(), world.0.loaded.get(&key))
-                    {
-                        let _ = save_load::save_chunk_delta(world_id, &world.0, data);
+        for key in candidates {
+            if world.0.dirty_chunks.contains(&key) {
+                if let (Some(world_id), Some(data)) =
+                    (active_world_id.as_deref(), world.0.loaded.get(&key))
+                {
+                    if let Err(err) = save_load::save_chunk_delta(world_id, &world.0, data) {
+                        eprintln!("Could not save chunk {key:?} before eviction: {err}");
+                        continue;
                     }
                 }
-                world.0.deactivate_fluid_updates_in_chunk(key.0, key.1);
-                world.0.loaded.remove(&key);
-                entity_map.simplified_chunks.remove(&key);
-                removed_chunks.push(key);
+                world.0.dirty_chunks.remove(&key);
             }
-        }
-        for (entity, water) in &water_entities {
-            let dx = water.cx - player_cx;
-            let dz = water.cz - player_cz;
-            if dx * dx + dz * dz > retain_sq {
+            if let Some(entity) = entity_map.opaque.remove(&key) {
                 commands.entity(entity).despawn();
-                entity_map.water.remove(&(water.cx, water.cz));
             }
+            if let Some(entity) = entity_map.water.remove(&key) {
+                commands.entity(entity).despawn();
+            }
+            world.0.deactivate_fluid_updates_in_chunk(key.0, key.1);
+            if let Some(data) = world.0.loaded.remove(&key) {
+                // A server remains authoritative; do not replace fetches with old local copies.
+                if session.connected_server.is_none() {
+                    streamer.cache.remember(data);
+                }
+            }
+            streamer.ready_rebuilds.retain(|r| (r.cx, r.cz) != key);
+            if streamer.rebuilding.contains(&key) {
+                let revision = entity_map.edit_revisions.entry(key).or_default();
+                *revision = revision.wrapping_add(1);
+            } else {
+                entity_map.edit_revisions.remove(&key);
+            }
+            entity_map.simplified_chunks.remove(&key);
+            removed_chunks.push(key);
         }
         for (cx, cz) in removed_chunks {
             for (dx, dz) in [
@@ -2854,7 +3070,7 @@ fn stream_chunks(
                 let ndx = neighbour_key.0 - player_cx;
                 let ndz = neighbour_key.1 - player_cz;
                 if ndx * ndx + ndz * ndz <= 12 * 12 && world.0.loaded.contains_key(&neighbour_key) {
-                    entity_map.queue_rebuild(neighbour_key);
+                    entity_map.invalidate_rebuild(neighbour_key);
                 }
             }
         }
@@ -2944,7 +3160,7 @@ fn stream_chunks(
                 let dx = (r.cx - player_cx) as f32;
                 let dz = (r.cz - player_cz) as f32;
                 let d2 = dx * dx + dz * dz;
-                if d2 <= 16.0 || fwd_len <= 1e-4 {
+                if paused || d2 <= 16.0 || fwd_len <= 1e-4 {
                     d2
                 } else {
                     let dot = (dx * fx + dz * fz) / d2.sqrt();
@@ -2955,9 +3171,9 @@ fn stream_chunks(
         });
     }
 
-    const MAX_SPAWNS_PER_FRAME: usize = 2;
-    for _ in 0..MAX_SPAWNS_PER_FRAME {
-        if frame_start.elapsed() >= STREAM_TIME_BUDGET {
+    let mut border_rebuilds = HashSet::new();
+    for _ in 0..spawn_limit {
+        if frame_start.elapsed() >= stream_budget {
             break;
         }
         let Some(result) = streamer.ready.pop() else {
@@ -2988,8 +3204,17 @@ fn stream_chunks(
         world.0.activate_fluid_updates_in_chunk(cx, cz);
 
         let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
-        for lkey in lit_dirty {
-            entity_map.queue_rebuild(lkey);
+        for (lx, lz) in lit_dirty {
+            // Corner light also samples adjacent chunks, so changing one light
+            // array can invalidate a neighbour's already prepared mesh.
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let affected = (lx + dx, lz + dz);
+                    if world.0.loaded.contains_key(&affected) {
+                        border_rebuilds.insert(affected);
+                    }
+                }
+            }
         }
 
         if let Some(prep) = built.opaque {
@@ -3042,35 +3267,44 @@ fn stream_chunks(
                 let n_near = n_dx * n_dx + n_dz * n_dz <= 12 * 12;
                 let n_water = entity_map.water.contains_key(&neighbour_key);
                 if near_border || n_near || has_water || n_water {
-                    entity_map.queue_rebuild(neighbour_key);
+                    border_rebuilds.insert(neighbour_key);
                     any_important_neighbour = true;
                 }
             }
         }
         if any_important_neighbour {
-            entity_map.queue_rebuild(key);
+            border_rebuilds.insert(key);
         }
+    }
+    for key in border_rebuilds {
+        entity_map.invalidate_rebuild(key);
     }
 
     let needs_detail_upgrade = |key: (i32, i32), map: &ChunkEntityMap| {
         map.simplified_chunks.contains(&key)
             && !wants_simplified_mesh(chunk_distance_sq(key), lod_radius, true)
     };
-    // Rebuilds are view-gated: only chunks on screen + a border ring get
-    // re-meshed now; the rest wait in `deferred_rebuilds` until the player
-    // looks their way (no CPU on unseen terrain, no backlog storms).
-    // Border-ring entries run before on-screen ones so geometry settles
-    // "just off-screen" instead of visibly recalculating in the middle of
-    // the view. Player edits are meshed synchronously and bypass this queue.
+    // Never leave the chunk under the player (or its immediate neighbours)
+    // waiting for camera visibility. Pause uses the time to catch up in all directions.
     let in_zone = |key: (i32, i32)| chunk_in_view_zone(frustum, key.0, key.1, VIEW_ZONE_MARGIN);
     let in_interior = |key: (i32, i32)| chunk_in_view_zone(frustum, key.0, key.1, 0.75);
+    let eligible = |key| {
+        paused || chunk_distance_sq(key) <= NEAR_REBUILD_RADIUS_SQ || in_zone(key)
+    };
+    let priority = |key, map: &ChunkEntityMap| {
+        chunk_rebuild_priority(
+            chunk_distance_sq(key),
+            needs_detail_upgrade(key, map),
+            paused || in_interior(key),
+        )
+    };
     if !entity_map.deferred_rebuilds.is_empty() {
         let deferred = std::mem::take(&mut entity_map.deferred_rebuilds);
         for key in deferred {
             if !world.0.loaded.contains_key(&key) {
                 continue;
             }
-            if in_zone(key) {
+            if eligible(key) {
                 entity_map.queue_rebuild(key);
             } else {
                 entity_map.deferred_rebuilds.insert(key);
@@ -3085,47 +3319,39 @@ fn stream_chunks(
                 entity_map.rebuild_set.remove(&key);
                 continue;
             }
-            if in_zone(key) {
+            if eligible(key) {
                 in_view.push(key);
             } else {
                 entity_map.rebuild_set.remove(&key);
                 entity_map.deferred_rebuilds.insert(key);
             }
         }
-        in_view.sort_by_key(|&key| {
-            (!needs_detail_upgrade(key, &entity_map), in_interior(key) as u8)
-        });
+        in_view.sort_unstable_by_key(|&key| priority(key, &entity_map));
         for key in in_view {
             entity_map.rebuild_queue.push_back(key);
         }
     }
 
-    // Dispatch neighbor-culled rebuilds to worker threads (zero main-thread meshing!).
-    // "Always Defer Chunk Updates": while chunks are still streaming in, hold the
-    // rebuild queue back entirely — new spawns would otherwise storm the workers
-    // with up-to-9-neighbor rebuilds each. The queue drains once loading settles.
-    let defer_active = settings.0.defer_chunk_updates
+    // Even with deferred updates, repair close light/borders and visible detail
+    // upgrades. In pause, allow the rest of the rebuild queue to catch up.
+    let defer_active = !paused && settings.0.defer_chunk_updates
         && (!streamer.pending.is_empty() || !streamer.ready.is_empty());
     let mut dispatched = 0usize;
-    let max_attempts = if defer_active {
-        // Do not strand a nearby low-detail mesh while exploration continually
-        // generates more distant chunks. Allow one visible upgrade per frame.
-        usize::from(entity_map.rebuild_queue.front().is_some_and(|&key| {
-            needs_detail_upgrade(key, &entity_map)
-        }))
-    } else {
-        entity_map.rebuild_queue.len().min(6)
-    };
-    for _ in 0..max_attempts {
-        if dispatched >= 3
-            || streamer.rebuilding.len() >= 10
-            || frame_start.elapsed() >= STREAM_TIME_BUDGET
+    let mut dispatched_urgent = false;
+    let max_attempts = if paused { 24 } else { 8 };
+    for _ in 0..entity_map.rebuild_queue.len().min(max_attempts) {
+        let Some(&key) = entity_map.rebuild_queue.front() else {
+            break;
+        };
+        let urgent = chunk_distance_sq(key) <= NEAR_REBUILD_RADIUS_SQ;
+        if dispatched >= rebuild_limit
+            || streamer.rebuilding.len() >= pending_limit
+            || (frame_start.elapsed() >= stream_budget && (!urgent || dispatched_urgent))
+            || (defer_active && !urgent && !needs_detail_upgrade(key, &entity_map))
         {
             break;
         }
-        let Some(key) = entity_map.rebuild_queue.pop_front() else {
-            break;
-        };
+        entity_map.rebuild_queue.pop_front();
         entity_map.rebuild_set.remove(&key);
         let Some(data) = world.0.loaded.get(&key) else {
             continue;
@@ -3152,13 +3378,19 @@ fn stream_chunks(
         if streamer.jobs.send(job).is_ok() {
             streamer.rebuilding.insert(key);
             dispatched += 1;
+            dispatched_urgent |= urgent;
         }
     }
 
-    // Apply finished worker-thread mesh rebuilds.
-    const MAX_REBUILDS_PER_FRAME: usize = 2;
-    for _ in 0..MAX_REBUILDS_PER_FRAME {
-        if frame_start.elapsed() >= STREAM_TIME_BUDGET {
+    // Apply the closest finished repairs first, not in reverse completion order.
+    streamer.ready_rebuilds.sort_unstable_by_key(|r| {
+        std::cmp::Reverse(priority((r.cx, r.cz), &entity_map))
+    });
+    let mut uploaded_urgent = false;
+    for _ in 0..spawn_limit {
+        let urgent = streamer.ready_rebuilds.last()
+            .is_some_and(|r| chunk_distance_sq((r.cx, r.cz)) <= NEAR_REBUILD_RADIUS_SQ);
+        if frame_start.elapsed() >= stream_budget && (!urgent || uploaded_urgent) {
             break;
         }
         let Some(res) = streamer.ready_rebuilds.pop() else {
@@ -3175,6 +3407,7 @@ fn stream_chunks(
             entity_map.queue_rebuild(key);
             continue;
         }
+        uploaded_urgent |= urgent;
         if simplified {
             entity_map.simplified_chunks.insert(key);
         } else {
@@ -3268,11 +3501,14 @@ fn stream_chunks(
     }
 
     if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
-        && streamer.pending.len() < 10
-        && streamer.ready.len() < 14
-        && frame_start.elapsed() < STREAM_TIME_BUDGET
+        && streamer.pending.len() < pending_limit
+        && streamer.ready.len() < pending_limit + 4
+        && frame_start.elapsed() < stream_budget
     {
-        let mut best: [(i32, i32, f32); 4] = [(0, 0, f32::INFINITY); 4];
+        let mut candidates = [(0, 0, f32::INFINITY); 12];
+        let batch = if paused { worker_count.clamp(4, 12) } else { 4 };
+        let free_slots = batch.min(pending_limit - streamer.pending.len());
+        let best = &mut candidates[..free_slots];
         let mut any_missing = false;
         for &(dx, dz) in &entity_map.cached_spiral {
             let cx = player_cx + dx;
@@ -3284,7 +3520,7 @@ fn stream_chunks(
             {
                 any_missing = true;
                 let d2 = (dx * dx + dz * dz) as f32;
-                let score = if d2 <= 16.0 || fwd_len <= 1e-4 {
+                let score = if paused || d2 <= 16.0 || fwd_len <= 1e-4 {
                     d2
                 } else {
                     let dot = (dx as f32 * fx + dz as f32 * fz) / d2.sqrt();
@@ -3293,22 +3529,27 @@ fn stream_chunks(
                 // Fill holes on screen + border first, so the loading frontier
                 // sits just off-screen; out-of-zone chunks generate afterwards
                 // (keeps terrain ready ahead without pop-in in view).
-                let score = if in_zone((cx, cz)) {
+                let score = if paused || d2 <= NEAR_REBUILD_RADIUS_SQ as f32 || in_zone((cx, cz)) {
                     score
                 } else {
                     score + 4096.0
                 };
-                if score < best[3].2 {
-                    best[3] = (cx, cz, score);
+                if score < best[free_slots - 1].2 {
+                    best[free_slots - 1] = (cx, cz, score);
                     best.sort_by(|a, b| a.2.total_cmp(&b.2));
                 }
             }
         }
-        for (cx, cz, score) in best {
+        for &(cx, cz, score) in best.iter() {
             if !score.is_finite() {
                 break;
             }
             let key = (cx, cz);
+            let cached = if session.connected_server.is_none() {
+                streamer.cache.take(key)
+            } else {
+                None
+            };
             let job = ChunkJob::Generate {
                 cx,
                 cz,
@@ -3317,6 +3558,7 @@ fn stream_chunks(
                 texture_layout: Arc::clone(&render_assets.texture_layout),
                 world_id: active_world_id.clone(),
                 server_address: session.connected_server.clone(),
+                cached,
                 generation: streamer.generation,
                 mesh_signature: rt_mesh_sig,
                 simplified: lod_radius.is_some_and(|r| chunk_distance_sq(key) > r * r),

@@ -341,7 +341,7 @@ impl RenderEngineMode {
             // Legacy hybrid-RT name from old settings files: that mode is gone,
             // fall back to plain raster (it looked like raster anyway).
             "rtshadows" | "rt_shadows" | "shadows_rt" | "shadowsrt" | "shadows" => Self::Raster,
-            "ultra" | "ultraperformance" | "ultra_performance" | "performance" | "fast"
+            "compatibility" | "ultra" | "ultraperformance" | "ultra_performance" | "performance" | "fast"
             | "potato" => Self::UltraPerformance,
             "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
             "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
@@ -362,8 +362,8 @@ impl RenderEngineMode {
         match self {
             Self::Raster => "Raster (Forward+)",
             Self::UltraPerformance => match lang {
-                UiLanguage::En => "Ultra Performance",
-                UiLanguage::Pl => "Ultra wydajność",
+                UiLanguage::En => "Compatibility Mode",
+                UiLanguage::Pl => "Tryb kompatybilności",
             },
             Self::Raytracing => "Raytracing (Solari RT)",
             Self::Pathtracing => "Pathtracing (Solari PT)",
@@ -460,10 +460,11 @@ pub enum ShaderEffect {
     Vignette = 21,
     WaterDepth = 22,
     TerrainVariation = 23,
+    IceNormals = 24,
 }
 
 impl ShaderEffect {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Clouds,
         Self::Stars,
         Self::SkyLights,
@@ -488,6 +489,7 @@ impl ShaderEffect {
         Self::Vignette,
         Self::WaterDepth,
         Self::TerrainVariation,
+        Self::IceNormals,
     ];
 
     pub fn labels(self) -> (&'static str, &'static str) {
@@ -515,6 +517,7 @@ impl ShaderEffect {
             Self::LensFlare => ("Lens flare", "Flara obiektywu"),
             Self::Vignette => ("Vignette", "Winieta"),
             Self::WaterDepth => ("Water depth tint / opacity", "Kolor i krycie glebin"),
+            Self::IceNormals => ("Ice normal maps", "Normalmapy lodu"),
             Self::TerrainVariation => ("Terrain color variation", "Zroznicowanie terenu"),
         }
     }
@@ -578,6 +581,151 @@ impl ShadowBudget {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SolariQuality {
+    /// Zero selects the renderer's preset rather than a fixed value.
+    pub primary: u8,
+    pub secondary: u8,
+    pub bounces: u8,
+    /// 0 = Auto, 1 = On, 2 = Off.
+    pub restir: u8,
+    /// 0 = Auto, 1 = Low, 2 = Medium, 3 = High, 4 = Ultra.
+    pub world_cache: u8,
+    /// 0 = Auto, otherwise GI ray distance in meters (48, 96, 144, 192).
+    pub gi_distance: u8,
+    #[serde(default = "default_true")]
+    pub rt_shadows: bool,
+    #[serde(default = "default_true")]
+    pub rt_reflections: bool,
+    #[serde(default = "default_true")]
+    pub rt_colored_glass: bool,
+    /// 0 = Auto, 1 = Temporal, 2 = Strong, 3 = Off.
+    pub denoiser: u8,
+    /// 0 = Custom/Auto, 1 = Lite, 2 = Balance, 3 = Max.
+    pub preset: u8,
+}
+
+impl Default for SolariQuality {
+    fn default() -> Self {
+        Self {
+            primary: 0,
+            secondary: 0,
+            bounces: 0,
+            restir: 0,
+            world_cache: 0,
+            gi_distance: 0,
+            rt_shadows: true,
+            rt_reflections: true,
+            rt_colored_glass: true,
+            denoiser: 0,
+            preset: 0,
+        }
+    }
+}
+
+impl SolariQuality {
+    pub const SAMPLES: [u8; 5] = [0, 1, 2, 4, 8];
+    pub const BOUNCES: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    pub const RESTIR: [u8; 3] = [0, 1, 2];
+    pub const WORLD_CACHE: [u8; 5] = [0, 1, 2, 3, 4];
+    pub const GI_DISTANCE: [u8; 5] = [0, 48, 96, 144, 192];
+    pub const DENOISER: [u8; 4] = [0, 1, 2, 3];
+
+    pub fn apply_preset(&mut self, pathtracing: bool, preset: u8) {
+        self.preset = preset;
+        match (pathtracing, preset) {
+            (false, 1) => {
+                self.primary = 1;
+                self.secondary = 1;
+                self.bounces = 2;
+                self.restir = 1;
+                self.world_cache = 1;
+                self.gi_distance = 48;
+                self.denoiser = 2;
+                self.rt_shadows = true;
+                self.rt_reflections = false;
+                self.rt_colored_glass = false;
+            }
+            (false, 2) => {
+                self.primary = 2;
+                self.secondary = 2;
+                self.bounces = 3;
+                self.restir = 1;
+                self.world_cache = 2;
+                self.gi_distance = 96;
+                self.denoiser = 1;
+                self.rt_shadows = true;
+                self.rt_reflections = true;
+                self.rt_colored_glass = true;
+            }
+            (false, 3) => {
+                self.primary = 4;
+                self.secondary = 4;
+                self.bounces = 4;
+                self.restir = 1;
+                self.world_cache = 4;
+                self.gi_distance = 144;
+                self.denoiser = 1;
+                self.rt_shadows = true;
+                self.rt_reflections = true;
+                self.rt_colored_glass = true;
+            }
+            (true, 1) => {
+                self.primary = 2;
+                self.secondary = 2;
+                self.bounces = 3;
+                self.restir = 1;
+                self.world_cache = 2;
+                self.gi_distance = 96;
+                self.denoiser = 2;
+                self.rt_shadows = true;
+                self.rt_reflections = true;
+                self.rt_colored_glass = false;
+            }
+            (true, 2) => {
+                self.primary = 4;
+                self.secondary = 4;
+                self.bounces = 4;
+                self.restir = 1;
+                self.world_cache = 3;
+                self.gi_distance = 144;
+                self.denoiser = 1;
+                self.rt_shadows = true;
+                self.rt_reflections = true;
+                self.rt_colored_glass = true;
+            }
+            (true, 3) => {
+                self.primary = 8;
+                self.secondary = 8;
+                self.bounces = 5;
+                self.restir = 1;
+                self.world_cache = 4;
+                self.gi_distance = 192;
+                self.denoiser = 1;
+                self.rt_shadows = true;
+                self.rt_reflections = true;
+                self.rt_colored_glass = true;
+            }
+            _ => {
+                self.preset = 0;
+            }
+        }
+    }
+
+    pub fn step(value: &mut u8, choices: &[u8], forward: bool) {
+        let index = choices.iter().position(|&n| n == *value).unwrap_or(0);
+        let step = if forward { 1 } else { choices.len() - 1 };
+        *value = choices[(index + step) % choices.len()];
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
@@ -610,12 +758,16 @@ pub struct GameSettings {
     pub caustics_brightness: u8,
     pub caustics_speed: u16,
     pub shader_profile: String,
+    pub shader_profile_custom: bool,
+    pub gui_scale_step: u8,
+    pub solari_rt: SolariQuality,
+    pub solari_pt: SolariQuality,
     pub pbr_format: String,
     /// "smaa", "taa" (Solari only), or "off"; applied at startup.
     pub anti_aliasing: String,
     pub post_process_preset: PostProcessPreset,
     pub shadow_budget: ShadowBudget,
-    /// Optional baked-light voxel shader, only in Ultra Performance.
+    /// Opt into the baked-light voxel shader in Raster; mandatory in Compatibility Mode.
     pub lightweight_terrain: bool,
     pub cas_strength: f32,
     pub bsl_exposure: f32,
@@ -646,6 +798,9 @@ pub struct GameSettings {
     /// Pause mesh-rebuild dispatch while chunks are still streaming in (Sodium-style
     /// "Always Defer Chunk Updates"): fewer rebuild storms while moving.
     pub defer_chunk_updates: bool,
+    pub chunk_update_limit: u8,
+    pub object_shadow_distance: u8,
+    pub object_lod_distance: u8,
 }
 
 impl Default for GameSettings {
@@ -679,6 +834,10 @@ impl Default for GameSettings {
             caustics_brightness: 48,
             caustics_speed: 200,
             shader_profile: "High".into(),
+            shader_profile_custom: false,
+            gui_scale_step: 0,
+            solari_rt: SolariQuality::default(),
+            solari_pt: SolariQuality::default(),
             pbr_format: "Auto".into(),
             anti_aliasing: "smaa".into(),
             post_process_preset: PostProcessPreset::Current,
@@ -703,11 +862,29 @@ impl Default for GameSettings {
             language: "en".into(),
             chunk_threads: 0,
             defer_chunk_updates: true,
+            chunk_update_limit: 2,
+            object_shadow_distance: 48,
+            object_lod_distance: 72,
         }
     }
 }
 
 impl GameSettings {
+    pub const CHUNK_UPDATE_LIMITS: [u8; 5] = [1, 2, 4, 6, 8];
+    pub const OBJECT_SHADOW_DISTANCES: [u8; 5] = [0, 24, 48, 72, 96];
+    pub const OBJECT_LOD_DISTANCES: [u8; 5] = [24, 48, 72, 96, 0];
+
+    pub fn chunk_update_caps(&self) -> (usize, usize, usize) {
+        match self.chunk_update_limit {
+            1 => (1, 2, 6),
+            2 => (2, 3, 10),
+            4 => (4, 5, 14),
+            6 => (6, 8, 18),
+            8 => (8, 10, 24),
+            _ => (2, 3, 10),
+        }
+    }
+
     pub fn terrain_lod_radius(&self) -> Option<i32> {
         let render = self.render_distance.clamp(2, 32);
         let detail = self.terrain_detail_distance.clamp(2, 32);
@@ -717,7 +894,7 @@ impl GameSettings {
     /// Ignore reserved bits written by older settings files.
     pub fn active_shader_effects(&self) -> u32 {
         if self.shaders_enabled {
-            // Ultra Performance: no shader effects at all — the voxel shader drops
+            // Compatibility Mode: no shader effects at all — the voxel shader drops
             // to a plain textured pass and every post effect stays off.
             if self.render_engine_mode() == RenderEngineMode::UltraPerformance {
                 return 0;
@@ -938,7 +1115,11 @@ impl GameSettings {
     }
 
     pub fn render_engine_mode(&self) -> RenderEngineMode {
-        RenderEngineMode::parse(&self.render_engine)
+        if crate::render_engine::compatibility_backend() {
+            RenderEngineMode::UltraPerformance
+        } else {
+            RenderEngineMode::parse(&self.render_engine)
+        }
     }
 
     pub fn step_render_engine(&mut self, forward: bool) {
@@ -951,6 +1132,18 @@ impl GameSettings {
             }
         } else if prev.uses_solari_gi() {
             self.fsr_mode = FsrMode::Off.as_str().into();
+        }
+    }
+
+    pub fn solari_quality(&self, mode: RenderEngineMode) -> SolariQuality {
+        if mode == RenderEngineMode::Pathtracing { self.solari_pt } else { self.solari_rt }
+    }
+
+    pub fn solari_quality_mut(&mut self) -> &mut SolariQuality {
+        if self.render_engine_mode() == RenderEngineMode::Pathtracing {
+            &mut self.solari_pt
+        } else {
+            &mut self.solari_rt
         }
     }
 

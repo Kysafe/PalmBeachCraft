@@ -34,8 +34,11 @@ pub struct TorchRtLight;
 #[derive(Component)]
 pub struct RtBvhProxy;
 
-pub fn solari_lighting_for(mode: RenderEngineMode) -> SolariLighting {
-    match mode {
+pub fn solari_lighting_for(
+    mode: RenderEngineMode,
+    quality: crate::settings::SolariQuality,
+) -> SolariLighting {
+    let mut lighting = match mode {
         RenderEngineMode::Pathtracing => SolariLighting {
             reset: true,
             restir: true,
@@ -62,7 +65,66 @@ pub fn solari_lighting_for(mode: RenderEngineMode) -> SolariLighting {
             world_cache_cell_updates_soft_target: 24_000,
             ..default()
         },
+    };
+    if quality.primary > 0 { lighting.primary_di_samples = u32::from(quality.primary.min(8)); }
+    if quality.secondary > 0 { lighting.secondary_di_samples = u32::from(quality.secondary.min(8)); }
+    if quality.bounces > 0 { lighting.max_bounces = u32::from(quality.bounces.min(5)); }
+    match quality.restir {
+        1 => lighting.restir = true,
+        2 => lighting.restir = false,
+        _ => {}
     }
+    match quality.world_cache {
+        1 => {
+            lighting.confidence_weight_cap = 4.0;
+            lighting.world_cache_max_temporal_samples = 16.0;
+            lighting.world_cache_direct_light_sample_count = 12;
+            lighting.world_cache_cell_updates_soft_target = 12_000;
+        }
+        2 => {
+            lighting.confidence_weight_cap = 8.0;
+            lighting.world_cache_max_temporal_samples = 32.0;
+            lighting.world_cache_direct_light_sample_count = 24;
+            lighting.world_cache_cell_updates_soft_target = 24_000;
+        }
+        3 => {
+            lighting.confidence_weight_cap = 16.0;
+            lighting.world_cache_max_temporal_samples = 48.0;
+            lighting.world_cache_direct_light_sample_count = 32;
+            lighting.world_cache_cell_updates_soft_target = 48_000;
+        }
+        4 => {
+            lighting.confidence_weight_cap = 24.0;
+            lighting.world_cache_max_temporal_samples = 64.0;
+            lighting.world_cache_direct_light_sample_count = 48;
+            lighting.world_cache_cell_updates_soft_target = 64_000;
+        }
+        _ => {}
+    }
+    if quality.gi_distance > 0 {
+        lighting.world_cache_max_gi_ray_distance = f32::from(quality.gi_distance.clamp(24, 192));
+    }
+    if !quality.rt_shadows {
+        lighting.primary_di_samples = 0;
+    }
+    match quality.denoiser {
+        1 => {
+            lighting.restir = true;
+            lighting.confidence_weight_cap = lighting.confidence_weight_cap.max(12.0);
+            lighting.world_cache_max_temporal_samples = lighting.world_cache_max_temporal_samples.max(32.0);
+        }
+        2 => {
+            lighting.restir = true;
+            lighting.confidence_weight_cap = lighting.confidence_weight_cap.max(24.0);
+            lighting.world_cache_max_temporal_samples = lighting.world_cache_max_temporal_samples.max(64.0);
+        }
+        3 => {
+            lighting.confidence_weight_cap = 1.0;
+            lighting.world_cache_max_temporal_samples = 1.0;
+        }
+        _ => {}
+    }
+    lighting
 }
 
 fn build_rt_standard_material(source: &VoxelMaterial) -> StandardMaterial {
@@ -214,6 +276,10 @@ fn build_rt_materials(
             perceptual_roughness: 0.02,
             metallic: 0.0,
             reflectance: 0.92,
+            specular_transmission: 0.85,
+            diffuse_transmission: 0.35,
+            attenuation_color: Color::srgb(0.55, 0.85, 0.98),
+            attenuation_distance: 2.5,
             ..default()
         }),
         torch_emitter_mat: materials.add(StandardMaterial {

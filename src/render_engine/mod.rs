@@ -31,6 +31,7 @@ use bevy::{
 };
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+static GL_COMPATIBILITY: AtomicBool = AtomicBool::new(false);
 static RT_HW_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ENGINE_MODE: AtomicU8 = AtomicU8::new(0);
 
@@ -55,6 +56,11 @@ fn decode_mode(code: u8) -> RenderEngineMode {
 /// True when the active GPU + backend support hardware `VK_KHR_ray_query` + BVH acceleration structures.
 pub fn rt_hardware_supported() -> bool {
     RT_HW_SUPPORTED.load(Ordering::Relaxed)
+}
+
+/// On OpenGL the compatibility mode is mandatory; don't overwrite the user's saved engine.
+pub fn compatibility_backend() -> bool {
+    GL_COMPATIBILITY.load(Ordering::Relaxed)
 }
 
 /// Current active render engine mode (automatically falls back to `Raster` if hardware RT is unavailable).
@@ -93,12 +99,14 @@ fn effective_engine_mode(requested: RenderEngineMode, hardware_rt: bool) -> Rend
 }
 
 pub(crate) fn lightweight_terrain_for(settings: &GameSettings) -> bool {
-    settings.lightweight_terrain
-        && settings.render_engine_mode() == RenderEngineMode::UltraPerformance
+    let mode = settings.render_engine_mode();
+    mode == RenderEngineMode::UltraPerformance
+        || (mode == RenderEngineMode::Raster && settings.lightweight_terrain)
 }
 
 pub fn fsr_active_for(settings: &GameSettings) -> bool {
-    settings.fsr_mode_enum() != FsrMode::Off
+    settings.render_engine_mode() != RenderEngineMode::UltraPerformance
+        && settings.fsr_mode_enum() != FsrMode::Off
 }
 
 pub(crate) fn timestamped_gpu_span_ms(diagnostics: &bevy::diagnostic::DiagnosticsStore) -> f64 {
@@ -181,11 +189,14 @@ impl Plugin for RenderEnginePlugin {
 pub fn initialize(
     mut config: ResMut<RayTracingConfig>,
     settings: Res<crate::RuntimeSettings>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     #[cfg(feature = "solari")] device: Res<bevy::render::renderer::RenderDevice>,
     mut commands: Commands,
 ) {
+    let gl = adapter.is_some_and(|adapter| adapter.backend == wgpu::Backend::Gl);
+    GL_COMPATIBILITY.store(gl, Ordering::Relaxed);
     #[cfg(feature = "solari")]
-    let supported = config.allow_hardware_rt
+    let supported = !gl && config.allow_hardware_rt
         && device
             .features()
             .contains(bevy::solari::SolariPlugins::required_wgpu_features());
@@ -221,12 +232,14 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     let fsr_mode = settings.fsr_mode_enum();
     let use_fsr = fsr_active_for(settings);
     let aa = settings.anti_aliasing.to_ascii_lowercase();
-    let camera_aa = settings.post_process_preset.camera_aa();
+    let camera_aa = !ultra_active() && settings.post_process_preset.camera_aa();
     let mode = active_mode();
     let ffx_temporal =
         use_fsr && fsr::ffx_active() && settings.fsr_version_enum() != FsrVersion::V1;
 
-    camera.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
+    if !compatibility_backend() {
+        camera.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
+    }
     if needs_depth_prepass(settings, mode, ffx_temporal) {
         camera.insert(DepthPrepass);
     } else {
@@ -236,7 +249,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     #[cfg(feature = "solari")]
     {
         if mode.uses_solari_gi() {
-            camera.insert(solari::solari_lighting_for(mode));
+            camera.insert(solari::solari_lighting_for(mode, settings.solari_quality(mode)));
             if camera_aa && aa == "taa" && !use_fsr {
                 camera.insert(bevy::anti_alias::taa::TemporalAntiAliasing::default());
             }
@@ -244,7 +257,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     }
 
     camera.insert(ContrastAdaptiveSharpening {
-        sharpening_strength: if ffx_temporal || !settings.post_process_preset.camera_cas() {
+        sharpening_strength: if ultra_active() || ffx_temporal || !settings.post_process_preset.camera_cas() {
             0.0
         } else if use_fsr {
             base_strength.max(0.45)
@@ -328,9 +341,9 @@ fn sync_post_settings(
     let ffx_temporal = use_fsr && fsr::ffx_active() && fsr_version != FsrVersion::V1;
     let need_depth_prepass = needs_depth_prepass(&settings.0, eff_mode, ffx_temporal);
     let aa = settings.0.anti_aliasing.to_ascii_lowercase();
-    let camera_aa = settings.0.post_process_preset.camera_aa();
+    let camera_aa = eff_mode != RenderEngineMode::UltraPerformance && settings.0.post_process_preset.camera_aa();
     let want_taa = camera_aa && eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
-    let want_smaa = camera_aa && aa != "off" && !want_taa && !ffx_temporal;
+    let want_smaa = camera_aa && aa != "off" && !want_taa && !use_fsr;
     let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
     let shaders_on = settings.0.active_shader_effects() != 0;
 
@@ -349,7 +362,7 @@ fn sync_post_settings(
             0.0
         };
         if let Some(mut cas) = cas {
-            cas.sharpening_strength = if ffx_temporal || !settings.0.post_process_preset.camera_cas() {
+            cas.sharpening_strength = if eff_mode == RenderEngineMode::UltraPerformance || ffx_temporal || !settings.0.post_process_preset.camera_cas() {
                 0.0
             } else if use_fsr {
                 cas_strength.max(0.45)
@@ -359,15 +372,21 @@ fn sync_post_settings(
         }
 
         let mut ec = commands.entity(entity);
-        ec.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
+        if !compatibility_backend() {
+            ec.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
+        }
 
         #[cfg(feature = "solari")]
         {
             let (solari_opt,) = rt_cam_data;
             if eff_mode.uses_solari_gi() {
-                let target_solari = solari::solari_lighting_for(eff_mode);
+                let target_solari = solari::solari_lighting_for(eff_mode, settings.0.solari_quality(eff_mode));
                 if let Some(mut existing_solari) = solari_opt {
-                    if existing_solari.max_bounces != target_solari.max_bounces || rt_changed {
+                    if rt_changed
+                        || existing_solari.max_bounces != target_solari.max_bounces
+                        || existing_solari.primary_di_samples != target_solari.primary_di_samples
+                        || existing_solari.secondary_di_samples != target_solari.secondary_di_samples
+                    {
                         *existing_solari = target_solari;
                     }
                 } else {
@@ -480,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn lite_shader_is_opt_in_and_only_available_in_ultra_performance() {
+    fn lite_terrain_is_optional_in_raster_and_required_in_compatibility() {
         let mut settings = GameSettings::default();
         for mode in [
             RenderEngineMode::Raster,
@@ -489,11 +508,11 @@ mod tests {
         ] {
             settings.render_engine = mode.as_str().into();
             settings.lightweight_terrain = false;
-            assert!(!lightweight_terrain_for(&settings));
+            assert_eq!(lightweight_terrain_for(&settings), mode == RenderEngineMode::UltraPerformance);
             settings.lightweight_terrain = true;
             assert_eq!(
                 lightweight_terrain_for(&settings),
-                mode == RenderEngineMode::UltraPerformance
+                mode != RenderEngineMode::Raytracing
             );
         }
     }
