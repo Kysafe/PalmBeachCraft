@@ -11,14 +11,17 @@ use crate::{
     ChunkRenderAssets,
 };
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct RtMaterials {
     pub solari_deferred: Handle<StandardMaterial>,
     pub bvh_water_proxy: Handle<StandardMaterial>,
     pub torch_emitter_mat: Handle<StandardMaterial>,
     pub lava_emitter_mat: Handle<StandardMaterial>,
+    pub glow_mats: Vec<Handle<StandardMaterial>>,
     pub torch_emitter_mesh: Handle<Mesh>,
     pub lava_emitter_mesh: Handle<Mesh>,
+    pub glow_mesh: Handle<Mesh>,
+    pub glow_mesh_small: Handle<Mesh>,
     pub revision: u64,
 }
 
@@ -64,12 +67,13 @@ fn build_rt_standard_material(source: &VoxelMaterial) -> StandardMaterial {
     material.opaque_render_method = bevy::material::OpaqueRendererMethod::Deferred;
     material.normal_map_texture = source.extension.normal_height_atlas.clone();
     if let Some(orm) = source.extension.orm_atlas.clone() {
-        // ORM texture = (roughness, metalness) channels; keep the painted
-        // roughness but leave metalness at 0 so terrain never renders as a
-        // dark mirror under the ray-traced lighting.
+        // ORM texture = (roughness, metalness) channels. Keep the painted
+        // roughness; metalness is scaled to 0.7 so iron & co. keep their
+        // polished metallic look (ORM B = 1 on solid metals, 0 on terrain)
+        // while keeping 30% diffuse so shadowed metal never goes pitch black.
         material.metallic_roughness_texture = Some(orm);
         material.perceptual_roughness = 1.0;
-        material.metallic = 0.0;
+        material.metallic = 0.7;
     }
     material
 }
@@ -85,6 +89,114 @@ fn build_emitter_box_mesh(size: Vec3) -> Mesh {
         .expect("Cuboid UVs always support MikkTSpace tangents");
     mesh.enable_raytracing = true;
     mesh
+}
+
+/// Emissive stand-ins for luminous blocks in Solari modes (the raster
+/// `light_uvs` lightmap is invisible to `StandardMaterial`): linear glow
+/// color plus the vanilla light level, which drives the emitted radiance.
+#[derive(Clone, Copy)]
+struct GlowStyle {
+    color: [f32; 3],
+    level: u8,
+}
+
+const GLOW_STYLES: &[GlowStyle] = &[
+    // Warm: glowstone, jack o'lantern, lanterns, campfires, froglights, end rods.
+    GlowStyle { color: [1.00, 0.72, 0.34], level: 15 },
+    // Hot: shroomlight.
+    GlowStyle { color: [1.00, 0.42, 0.12], level: 15 },
+    // Magma: faint smolder.
+    GlowStyle { color: [1.00, 0.36, 0.08], level: 3 },
+    // Aqua: sea lanterns, verdant froglights, beacons.
+    GlowStyle { color: [0.45, 0.92, 0.82], level: 15 },
+    // Pearlescent froglight.
+    GlowStyle { color: [0.88, 0.55, 0.94], level: 15 },
+    // Soul fire: blue.
+    GlowStyle { color: [0.22, 0.55, 1.00], level: 10 },
+    // Crying obsidian: violet.
+    GlowStyle { color: [0.45, 0.20, 1.00], level: 10 },
+    // Glow lichen: faint green.
+    GlowStyle { color: [0.55, 0.85, 0.28], level: 7 },
+];
+
+fn glow_style(b: crate::world::Block) -> Option<usize> {
+    let id = b.generated_info()?.item_id;
+    Some(match id {
+        "glowstone" | "jack_o_lantern" | "lantern" | "campfire" | "end_rod" => 0,
+        "shroomlight" => 1,
+        "magma_block" => 2,
+        "sea_lantern" | "beacon" => 3,
+        "soul_lantern" | "soul_campfire" => 5,
+        "crying_obsidian" => 6,
+        "glow_lichen" => 7,
+        id if id.ends_with("_lantern") => 0,
+        id if id.ends_with("_froglight") => match id {
+            "verdant_froglight" => 3,
+            "pearlescent_froglight" => 4,
+            _ => 0,
+        },
+        _ => return None,
+    })
+}
+
+fn glow_material(style: &GlowStyle) -> StandardMaterial {
+    // Absolute radiance calibrated like the torch emitter: a level-15 full
+    // block lands near 2.6k cd/m^2 per face (~2-3klux at 1m), scaled by
+    // light level so magma/lichen stay subtle.
+    let s = 2600.0 * (f32::from(style.level) / 15.0).powf(1.5);
+    let [r, g, b] = style.color;
+    StandardMaterial {
+        base_color: Color::srgb(r, g, b),
+        emissive: LinearRgba::rgb(r * s, g * s, b * s),
+        perceptual_roughness: 0.9,
+        opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
+        ..default()
+    }
+}
+
+fn build_rt_materials(
+    source: &VoxelMaterial,
+    materials: &mut Assets<StandardMaterial>,
+    meshes: &mut Assets<Mesh>,
+) -> RtMaterials {
+    RtMaterials {
+        solari_deferred: materials.add(build_rt_standard_material(source)),
+        bvh_water_proxy: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.10, 0.38, 0.72),
+            perceptual_roughness: 0.02,
+            metallic: 0.0,
+            reflectance: 0.92,
+            ..default()
+        }),
+        torch_emitter_mat: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.78, 0.42),
+            // Solari emissive radiance is absolute (cd/m^2): the Bevy solari
+            // example pairs a 100k-lux sun with ~1M-radiance lamps. Scaled to
+            // our 8k-lux sun that lands near 80k, which puts a warm ~1-2klux
+            // pool at 1m - MC-torch strong at night, still visible by day.
+            emissive: LinearRgba::rgb(85_000.0, 47_000.0, 14_000.0),
+            perceptual_roughness: 0.9,
+            opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
+            ..default()
+        }),
+        lava_emitter_mat: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.42, 0.08),
+            // Big emissive plane (0.92x0.92m), so lower per-area radiance
+            // than the torch still throws strong cave light.
+            emissive: LinearRgba::rgb(16_000.0, 5_500.0, 1_100.0),
+            perceptual_roughness: 0.85,
+            opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
+            ..default()
+        }),
+        glow_mats: GLOW_STYLES.iter().map(|s| materials.add(glow_material(s))).collect(),
+        torch_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.14, 0.16, 0.14))),
+        lava_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.92, 0.06, 0.92))),
+        // 1.002: just large enough to cover the block's own faces (the box
+        // *is* the glow), tiny enough that adjacent emitters never z-fight.
+        glow_mesh: meshes.add(build_emitter_box_mesh(Vec3::splat(1.002))),
+        glow_mesh_small: meshes.add(build_emitter_box_mesh(Vec3::splat(0.42))),
+        revision: 0,
+    }
 }
 
 /// Synchronizes hardware raytracing BLAS/TLAS components across:
@@ -138,84 +250,20 @@ pub fn sync_chunks(
         return;
     };
 
-    let (
-        solari_mat,
-        water_proxy_mat,
-        torch_emit_mat,
-        lava_emit_mat,
-        torch_emit_mesh,
-        lava_emit_mesh,
-    ) = match cached.as_deref_mut() {
-        Some(rt_mats) if rt_mats.revision == assets.texture_layout_revision => (
-            rt_mats.solari_deferred.clone(),
-            rt_mats.bvh_water_proxy.clone(),
-            rt_mats.torch_emitter_mat.clone(),
-            rt_mats.lava_emitter_mat.clone(),
-            rt_mats.torch_emitter_mesh.clone(),
-            rt_mats.lava_emitter_mesh.clone(),
-        ),
+    let rt_mats = match cached.as_deref_mut() {
+        Some(rt_mats) if rt_mats.revision == assets.texture_layout_revision => rt_mats.clone(),
         Some(rt_mats) => {
             if let Some(mut m) = materials.get_mut(&rt_mats.solari_deferred) {
                 *m = build_rt_standard_material(source);
             }
             rt_mats.revision = assets.texture_layout_revision;
-            (
-                rt_mats.solari_deferred.clone(),
-                rt_mats.bvh_water_proxy.clone(),
-                rt_mats.torch_emitter_mat.clone(),
-                rt_mats.lava_emitter_mat.clone(),
-                rt_mats.torch_emitter_mesh.clone(),
-                rt_mats.lava_emitter_mesh.clone(),
-            )
+            rt_mats.clone()
         }
         None => {
-            let solari_deferred = materials.add(build_rt_standard_material(source));
-            let bvh_water_proxy = materials.add(StandardMaterial {
-                base_color: Color::srgb(0.10, 0.38, 0.72),
-                perceptual_roughness: 0.02,
-                metallic: 0.0,
-                reflectance: 0.92,
-                ..default()
-            });
-            let torch_emitter_mat = materials.add(StandardMaterial {
-                base_color: Color::srgb(1.0, 0.78, 0.42),
-                // Solari emissive radiance is absolute (cd/m^2): the Bevy solari
-                // example pairs a 100k-lux sun with ~1M-radiance lamps. Scaled to
-                // our 8k-lux sun that lands near 80k, which puts a warm ~1-2klux
-                // pool at 1m - MC-torch strong at night, still visible by day.
-                emissive: LinearRgba::rgb(85_000.0, 47_000.0, 14_000.0),
-                perceptual_roughness: 0.9,
-                opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
-                ..default()
-            });
-            let lava_emitter_mat = materials.add(StandardMaterial {
-                base_color: Color::srgb(1.0, 0.42, 0.08),
-                // Big emissive plane (0.92x0.92m), so lower per-area radiance
-                // than the torch still throws strong cave light.
-                emissive: LinearRgba::rgb(16_000.0, 5_500.0, 1_100.0),
-                perceptual_roughness: 0.85,
-                opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
-                ..default()
-            });
-            let torch_emitter_mesh = meshes.add(build_emitter_box_mesh(Vec3::new(0.14, 0.16, 0.14)));
-            let lava_emitter_mesh = meshes.add(build_emitter_box_mesh(Vec3::new(0.92, 0.06, 0.92)));
-            commands.insert_resource(RtMaterials {
-                solari_deferred: solari_deferred.clone(),
-                bvh_water_proxy: bvh_water_proxy.clone(),
-                torch_emitter_mat: torch_emitter_mat.clone(),
-                lava_emitter_mat: lava_emitter_mat.clone(),
-                torch_emitter_mesh: torch_emitter_mesh.clone(),
-                lava_emitter_mesh: lava_emitter_mesh.clone(),
-                revision: assets.texture_layout_revision,
-            });
-            (
-                solari_deferred,
-                bvh_water_proxy,
-                torch_emitter_mat,
-                lava_emitter_mat,
-                torch_emitter_mesh,
-                lava_emitter_mesh,
-            )
+            let mut built = build_rt_materials(source, &mut materials, &mut meshes);
+            built.revision = assets.texture_layout_revision;
+            commands.insert_resource(built.clone());
+            built
         }
     };
 
@@ -231,7 +279,7 @@ pub fn sync_chunks(
                 .entity(entity)
                 .remove::<MeshMaterial3d<VoxelMaterial>>()
                 .insert((
-                    MeshMaterial3d(solari_mat.clone()),
+                    MeshMaterial3d(rt_mats.solari_deferred.clone()),
                     RaytracingMesh3d(blas),
                 ));
 
@@ -254,9 +302,9 @@ pub fn sync_chunks(
                                     // Mesh3d is required: it is what syncs the entity into
                                     // the render world (and allocates the mesh) so Solari can
                                     // register the emissive box as a light source.
-                                    Mesh3d(torch_emit_mesh.clone()),
-                                    RaytracingMesh3d(torch_emit_mesh.clone()),
-                                    MeshMaterial3d(torch_emit_mat.clone()),
+                                    Mesh3d(rt_mats.torch_emitter_mesh.clone()),
+                                    RaytracingMesh3d(rt_mats.torch_emitter_mesh.clone()),
+                                    MeshMaterial3d(rt_mats.torch_emitter_mat.clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
                                         y as f32 + 0.68,
@@ -273,9 +321,9 @@ pub fn sync_chunks(
                                 commands.spawn((
                                     // See the torch branch: Mesh3d syncs the emitter so
                                     // Solari can register it as an emissive light.
-                                    Mesh3d(lava_emit_mesh.clone()),
-                                    RaytracingMesh3d(lava_emit_mesh.clone()),
-                                    MeshMaterial3d(lava_emit_mat.clone()),
+                                    Mesh3d(rt_mats.lava_emitter_mesh.clone()),
+                                    RaytracingMesh3d(rt_mats.lava_emitter_mesh.clone()),
+                                    MeshMaterial3d(rt_mats.lava_emitter_mat.clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
                                         y as f32 + 0.90,
@@ -285,8 +333,34 @@ pub fn sync_chunks(
                                     TorchRtLight,
                                 ));
                                 count += 1;
+                            } else if let Some(style) = glow_style(block) {
+                                // Other luminous blocks (glowstone, sea lanterns,
+                                // froglights, ...): a full-block emissive box just
+                                // outside the block faces replaces their raster
+                                // lightmap glow in the ray-traced modes.
+                                let small = block
+                                    .generated_info()
+                                    .is_some_and(|info| info.decoration);
+                                let mesh = if small {
+                                    rt_mats.glow_mesh_small.clone()
+                                } else {
+                                    rt_mats.glow_mesh.clone()
+                                };
+                                commands.spawn((
+                                    Mesh3d(mesh.clone()),
+                                    RaytracingMesh3d(mesh),
+                                    MeshMaterial3d(rt_mats.glow_mats[style].clone()),
+                                    Transform::from_xyz(
+                                        x as f32 + 0.5,
+                                        y as f32 + 0.5,
+                                        z as f32 + 0.5,
+                                    ),
+                                    ChildOf(entity),
+                                    TorchRtLight,
+                                ));
+                                count += 1;
                             }
-                            if count >= 40 {
+                            if count >= 64 {
                                 break 'scan;
                             }
                         }
@@ -325,7 +399,7 @@ pub fn sync_chunks(
             commands.spawn((
                 RtBvhProxy,
                 RaytracingMesh3d(rt_src.0.clone()),
-                MeshMaterial3d(water_proxy_mat.clone()),
+                MeshMaterial3d(rt_mats.bvh_water_proxy.clone()),
                 Transform::IDENTITY,
                 ChildOf(entity),
             ));
