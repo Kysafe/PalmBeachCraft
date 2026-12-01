@@ -2913,6 +2913,7 @@ fn stream_chunks(
             data,
             mesh: built,
         } = result;
+        let has_water = built.water.is_some();
         world.0.loaded.insert(key, data);
         world.0.activate_fluid_updates_in_chunk(cx, cz);
 
