@@ -581,13 +581,11 @@ impl ShadowBudget {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
 fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SolariQuality {
     /// Zero selects the renderer's preset rather than a fixed value.

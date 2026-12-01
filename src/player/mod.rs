@@ -61,7 +61,7 @@ pub struct PlayerInput {
 }
 
 #[derive(Component)]
-struct PhotoModeAvatar;
+pub struct PhotoModeAvatar;
 
 pub fn mouse_look(
     mut query: Query<(&mut Transform, &mut Player)>,
