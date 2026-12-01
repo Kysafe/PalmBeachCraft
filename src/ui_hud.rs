@@ -524,6 +524,8 @@ pub enum SlotKind {
 #[derive(Component, Clone, Copy)]
 pub enum DynamicText {
     HudInfo,
+    /// Pasek własności wioski/struktury pod HUD-em (górny element ekranu).
+    VillageInfo,
     HotbarLabel,
     XpLevel,
     HeldItem,
@@ -724,6 +726,26 @@ pub fn setup_ui(
             left: Val::Px(12.0),
             top: Val::Px(12.0),
             padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
+    ));
+
+    // 1b. Własność wioski/struktury — pod paskiem HUD u góry ekranu.
+    commands.spawn((
+        GameplayHud,
+        DynamicText::VillageInfo,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(13.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.95, 0.9, 0.72)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(12.0),
+            top: Val::Px(44.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
             ..default()
         },
         BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
@@ -3854,6 +3876,27 @@ pub fn refresh_hud(
                     );
                     set_text_if_changed(&mut text, next);
                 }
+            }
+            DynamicText::VillageInfo => {
+                if session.screen != AppScreen::Playing {
+                    continue;
+                }
+                // Wioska/struktura pod graczem + jej właściciel (pasek u góry).
+                let wx = transform.translation.x.floor() as i32;
+                let wz = transform.translation.z.floor() as i32;
+                let label = match crate::world::structure_at(world.0.seed, wx, wz) {
+                    Some(inst) => {
+                        let owner = world.0.structure_owner(&inst);
+                        let name = crate::world::structure_name(&inst);
+                        if owner == crate::world::StructureOwner::Player {
+                            format!("{name} • Pan wioski: {}", owner.name())
+                        } else {
+                            format!("{name} • Właściciel: {}", owner.name())
+                        }
+                    }
+                    None => String::new(),
+                };
+                set_text_if_changed(&mut text, &label);
             }
             DynamicText::HotbarLabel => {
                 if session.screen != AppScreen::Playing {

@@ -41,12 +41,28 @@ const REGION: i32 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StructureOwner {
-    /// Wioska wieśniacka — należy do wieśniaków.
+    /// Wioska wieśniacka — należy do wieśniaków. Fabrycznie wszystkie
+    /// struktury mają tego właściciela.
     Villagers,
     /// Gracz jest Panem tej struktury/wioski.
     Player,
+    /// Siła mroku — placeholder frakcji wroga wieśniaków („Czarna Kompania",
+    /// klimat wiedźmiński). Celowo NIE „Pillagerzy" — nazwa jak z pozwu.
+    DarkForce,
     /// Ruina lub obiekt opuszczony — bez właściciela.
     Abandoned,
+}
+
+impl StructureOwner {
+    /// Nazwa frakcji do UI (PL).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Villagers => "Wieśniacy",
+            Self::Player => "Gracz",
+            Self::DarkForce => "Czarna Kompania",
+            Self::Abandoned => "Opuszczone",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,12 +109,10 @@ impl StructureKind {
         }
     }
 
-    /// Właściciel domyślny przy generacji.
+    /// Właściciel domyślny przy generacji — fabrycznie wszystkie struktury
+    /// należą do wieśniaków (zmiana właściciela to warstwa rozgrywki).
     pub fn default_owner(self) -> StructureOwner {
-        match self {
-            Self::Well | Self::Cottage => StructureOwner::Villagers,
-            Self::RuinedTower => StructureOwner::Abandoned,
-        }
+        StructureOwner::Villagers
     }
 }
 
@@ -321,11 +335,92 @@ pub fn place_structures(chunk: &mut ChunkData, seed: u64) {
     for inst in structures_for_chunk(seed, chunk.cx, chunk.cz) {
         flatten_pad(chunk, &inst);
         match inst.kind {
-            StructureKind::Well => build_well(chunk, &inst),
-            StructureKind::Cottage => build_cottage(chunk, &inst),
+            StructureKind::Well => {
+                build_well(chunk, &inst);
+                build_pier(chunk, &inst, seed);
+            }
+            StructureKind::Cottage => {
+                build_cottage(chunk, &inst);
+                build_pier(chunk, &inst, seed);
+            }
             StructureKind::RuinedTower => build_ruined_tower(chunk, &inst),
         }
     }
+}
+
+/// Kierunek do najbliższej wody: (oś x, oś z, dystans od krawędzi placu) —
+/// deterministyczny tie-break hashem. Woda = kolumna z terenem poniżej
+/// poziomu morza (`column_climate`).
+fn water_direction(seed: u64, inst: &StructureInstance) -> Option<(i32, i32, i32)> {
+    let fp = inst.kind.footprint();
+    let cx = inst.ox + fp / 2;
+    let cz = inst.oz + fp / 2;
+    let h = hash(inst.ox as i64, 0x5049_4552, inst.oz as i64, seed ^ 0x5049_4552);
+    let dirs = [(1i32, 0i32), (0, 1), (-1, 0), (0, -1)];
+    let mut best: Option<(i32, i32, i32)> = None;
+    for i in 0..4 {
+        let (dx, dz) = dirs[((h % 4) as usize + i) % 4];
+        // Skanuj od krawędzi placu do 24 bloków dalej.
+        for dist in 1..=24 {
+            let px = cx + dx * (fp / 2 + dist);
+            let pz = cz + dz * (fp / 2 + dist);
+            let c = column_climate(seed, px, pz);
+            if c.height < SEA_LEVEL {
+                // Potrzeba ≥3 kolumn wody w rzędzie — to nie kałuża.
+                let open = (0..3).all(|k| {
+                    column_climate(seed, px + dx * k, pz + dz * k).height < SEA_LEVEL
+                });
+                if open {
+                    if best.is_none() {
+                        best = Some((dx, dz, dist));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Pomost z desek nad wodą (dla wiosek przy wybrzeżu): pokład na wysokości
+/// morza + 1, filary co 3 bloki, latarnia na końcu. Nadaje się jako miejsce
+/// przyszłego respawnu/spotkań wieśniaków.
+fn build_pier(chunk: &mut ChunkData, inst: &StructureInstance, seed: u64) {
+    let Some((dx, dz, dist)) = water_direction(seed, inst) else {
+        return;
+    };
+    let fp = inst.kind.footprint();
+    let cx = inst.ox + fp / 2;
+    let cz = inst.oz + fp / 2;
+    let deck_y = SEA_LEVEL as i32 + 1;
+    let h = hash(inst.ox as i64, 0x5049_4553, inst.oz as i64, seed ^ 0x5049_4552);
+    let len = 8 + (h % 5) as i32; // 8..=12
+    // Start tuż przed wodą (2 komórki zejścia na brzeg).
+    let start = fp / 2 + dist - 2;
+    for k in 0..len {
+        let px = cx + dx * (start + k);
+        let pz = cz + dz * (start + k);
+        for w in 0..2 {
+            let (wx, wz) = if dx != 0 { (px, pz + w) } else { (px + w, pz) };
+            // Pokład tylko nad wodą albo na zejściu na brzeg — nigdy nie
+            // wchodzimy w wyższy ląd.
+            let over_water = column_climate(seed, wx, wz).height < SEA_LEVEL;
+            if !over_water && k >= 2 {
+                continue;
+            }
+            put(chunk, wx, deck_y, wz, Block::OAK_PLANKS);
+            if k % 3 == 0 {
+                // Filar sięgający w głąb wody.
+                for dy in 1..=3 {
+                    put(chunk, wx, deck_y - dy, wz, Block::LOG);
+                }
+            }
+        }
+    }
+    // Latarnia na końcu pomostu.
+    let ex = cx + dx * (start + len - 1);
+    let ez = cz + dz * (start + len - 1);
+    put(chunk, ex, deck_y + 1, ez, LANTERN);
 }
 
 /// Wiejska studnia 5×5: brukowany rynień, woda, słupki, dach i latarnia.
@@ -541,6 +636,10 @@ mod tests {
         assert_eq!(world.structure_owner(&inst), StructureOwner::Villagers);
         world.claim_structure(&inst, StructureOwner::Player, 7);
         assert_eq!(world.structure_owner(&inst), StructureOwner::Player);
+        // Placeholder frakcji wroga — Czarna Kompania.
+        world.claim_structure(&inst, StructureOwner::DarkForce, 9);
+        assert_eq!(world.structure_owner(&inst), StructureOwner::DarkForce);
+        assert_eq!(StructureOwner::DarkForce.name(), "Czarna Kompania");
     }
 
     #[test]
