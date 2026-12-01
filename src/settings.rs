@@ -524,6 +524,60 @@ impl ShaderEffect {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PostProcessPreset {
+    #[default]
+    Current,
+    NoAa,
+    Minimal,
+}
+
+impl PostProcessPreset {
+    pub fn step(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Current, true) | (Self::Minimal, false) => Self::NoAa,
+            (Self::NoAa, true) | (Self::Current, false) => Self::Minimal,
+            _ => Self::Current,
+        }
+    }
+
+    pub fn camera_aa(self) -> bool {
+        self == Self::Current
+    }
+
+    pub fn camera_cas(self) -> bool {
+        self != Self::Minimal
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShadowBudget {
+    #[default]
+    Profile,
+    Compact,
+    Near,
+}
+
+impl ShadowBudget {
+    pub fn step(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Profile, true) | (Self::Near, false) => Self::Compact,
+            (Self::Compact, true) | (Self::Profile, false) => Self::Near,
+            _ => Self::Profile,
+        }
+    }
+
+    /// (Map edge, number of cascades, maximum view depth in blocks).
+    pub fn layout(self, profile_size: usize) -> (usize, usize, f32) {
+        match self {
+            Self::Profile if profile_size <= 1024 => (profile_size, 2, 64.0),
+            Self::Profile => (profile_size, 4, 110.0),
+            Self::Compact => (profile_size.min(2048), 3, 72.0),
+            Self::Near => (profile_size.min(1024), 2, 48.0),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
@@ -557,6 +611,10 @@ pub struct GameSettings {
     pub pbr_format: String,
     /// "smaa", "taa" (Solari only), or "off"; applied at startup.
     pub anti_aliasing: String,
+    pub post_process_preset: PostProcessPreset,
+    pub shadow_budget: ShadowBudget,
+    /// Optional baked-light voxel shader, only in Ultra Performance.
+    pub lightweight_terrain: bool,
     pub cas_strength: f32,
     pub bsl_exposure: f32,
     pub gamma: f32,
@@ -620,6 +678,9 @@ impl Default for GameSettings {
             shader_profile: "High".into(),
             pbr_format: "Auto".into(),
             anti_aliasing: "smaa".into(),
+            post_process_preset: PostProcessPreset::Current,
+            shadow_budget: ShadowBudget::Profile,
+            lightweight_terrain: false,
             cas_strength: 0.3,
             bsl_exposure: 0.0,
             gamma: 1.0,
@@ -1015,6 +1076,33 @@ fn sanitize_volume(val: f32, default: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_settings_keep_existing_render_quality_and_post_effects() {
+        let settings: GameSettings =
+            serde_json::from_str(r#"{"render_engine":"UltraPerformance"}"#).unwrap();
+        assert!(!settings.lightweight_terrain);
+        assert_eq!(settings.shadow_budget, ShadowBudget::Profile);
+        assert_eq!(settings.post_process_preset, PostProcessPreset::Current);
+        assert!(settings.post_process_preset.camera_aa());
+        assert!(settings.post_process_preset.camera_cas());
+    }
+
+    #[test]
+    fn render_tuning_cycles_in_both_directions() {
+        assert_eq!(PostProcessPreset::Current.step(true), PostProcessPreset::NoAa);
+        assert!(!PostProcessPreset::NoAa.camera_aa());
+        assert!(PostProcessPreset::NoAa.camera_cas());
+        assert_eq!(PostProcessPreset::Current.step(false), PostProcessPreset::Minimal);
+        assert!(!PostProcessPreset::Minimal.camera_cas());
+
+        assert_eq!(ShadowBudget::Profile.step(true), ShadowBudget::Compact);
+        assert_eq!(ShadowBudget::Near.step(true), ShadowBudget::Profile);
+        assert_eq!(ShadowBudget::Profile.step(false), ShadowBudget::Near);
+        assert_eq!(ShadowBudget::Profile.layout(4096), (4096, 4, 110.0));
+        assert_eq!(ShadowBudget::Compact.layout(4096), (2048, 3, 72.0));
+        assert_eq!(ShadowBudget::Near.layout(4096), (1024, 2, 48.0));
+    }
 
     #[test]
     fn frame_limit_presets_cycle_cleanly() {

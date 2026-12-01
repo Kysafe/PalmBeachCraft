@@ -1,27 +1,10 @@
+import super::voxel_common::VoxelShaderUniform;
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::globals;
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
-struct VoxelShaderUniform {
-    caustics_threshold: f32,
-    enabled: u32,
-    is_water: u32,
-    sun_factor: f32,
-    water_wave_strength: f32,
-    warmth: f32,
-    saturation: f32,
-    shadow_boost: f32,
-    ao_strength: f32,
-    hemisphere_intensity: f32,
-    caustics_speed: f32,
-    profile_level: u32,
-    ambient_light: f32,
-    freeze_geometry: f32,
-    effects: u32,
-    caustics_brightness: f32,
-}
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> shader_cfg: VoxelShaderUniform;

@@ -48,7 +48,7 @@ use bevy::window::{
     WindowResolution,
 };
 use player::{Player, PlayerInput};
-use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode};
+use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode, ShadowBudget};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -287,7 +287,7 @@ pub struct ChunkEntityMap {
     /// when their chunk enters the on-screen + border area (see `stream_chunks`).
     pub deferred_rebuilds: HashSet<(i32, i32)>,
     pub edit_revisions: HashMap<(i32, i32), u64>,
-    pub last_shadow_chunk: Option<(i32, i32)>,
+    pub last_shadow_caster_origin: Option<(i32, i32, i32)>,
     pub last_evict_chunk: Option<(i32, i32)>,
     pub last_evict_radius: i32,
     pub cached_spiral_radius: i32,
@@ -312,7 +312,7 @@ impl ChunkEntityMap {
         self.rebuild_set.clear();
         self.deferred_rebuilds.clear();
         self.edit_revisions.clear();
-        self.last_shadow_chunk = None;
+        self.last_shadow_caster_origin = None;
         self.last_evict_chunk = None;
         self.last_evict_radius = 0;
         self.all_loaded_at = None;
@@ -555,11 +555,7 @@ fn main() {
             .unwrap_or(4)
     };
 
-    let initial_shadow_size = if settings.active_shader_effects() != 0 {
-        shader_state.profile.shadow_map_size()
-    } else {
-        1024
-    };
+    let initial_shadow_size = shadow_layout(&settings, shader_state.profile).0;
 
     let init_w = settings.window_width.clamp(640, 7680);
     let init_h = settings.window_height.clamp(480, 4320);
@@ -674,10 +670,6 @@ fn main() {
             )
                 .chain(),
         )
-        // Evaluate chunk visibility using the last completed frame's camera data.
-        // PreUpdate avoids the PostUpdate UI/visibility ordering conflict around
-        // UiSystems::PostLayout caused by the former before/after constraints.
-        .add_systems(PreUpdate, cull_chunks_visibility)
         .add_systems(
             Update,
             (
@@ -906,7 +898,7 @@ fn setup(
             },
             ..default()
         },
-        ShadowFilteringMethod::Gaussian,
+        shadow_filter(settings.0.shadow_budget),
         Player::default(),
         PlayerInput::default(),
     ));
@@ -957,12 +949,7 @@ fn setup(
             shadow_normal_bias: 0.25,
             ..default()
         },
-        shadow_cascade_builder(if settings.0.active_shader_effects() != 0 {
-            shader_state.profile.shadow_map_size()
-        } else {
-            1024
-        })
-        .build(),
+        shadow_cascade_builder(&settings.0, shader_state.profile).build(),
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.9, -0.7, 0.0)),
     ));
     if sun_shadows
@@ -1069,6 +1056,7 @@ fn setup(
                 freeze_geometry: 0.0,
                 effects: active_effects,
                 caustics_brightness,
+                lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
@@ -1115,6 +1103,7 @@ fn setup(
                 freeze_geometry: 0.0,
                 effects: water_effects,
                 caustics_brightness,
+                lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
@@ -2029,7 +2018,7 @@ fn update_shader_uniforms(
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
-    cameras: Query<Entity, With<Camera3d>>,
+    cameras: Query<(Entity, Has<bevy::pbr::ScreenSpaceTransmission>), With<Camera3d>>,
     mut last_sun: Local<f32>,
     mut last_water_ssr: Local<Option<bool>>,
 ) {
@@ -2054,7 +2043,10 @@ fn update_shader_uniforms(
         // Water SSR samples the screen-space transmission texture, which Bevy only
         // populates (and binds as `view_transmission_texture`) when the camera has
         // `ScreenSpaceTransmission`.
-        for cam_entity in &cameras {
+        for (cam_entity, has_transmission) in &cameras {
+            if use_water_ssr == has_transmission {
+                continue;
+            }
             if use_water_ssr {
                 commands
                     .entity(cam_entity)
@@ -2068,6 +2060,8 @@ fn update_shader_uniforms(
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.extension.settings.enabled = enabled;
+                mat.extension.settings.lightweight =
+                    u32::from(render_engine::lightweight_terrain_for(&settings.0));
                 mat.extension.settings.sun_factor = sun_factor;
                 mat.extension.settings.water_wave_strength = wave;
                 mat.extension.settings.warmth = warmth;
@@ -2110,23 +2104,52 @@ fn update_shader_uniforms(
     }
 }
 
-/// Cascade layout for the sun's shadow map. Cheap GPUs pick the "Low" shader
-/// profile (1024px shadows); fewer cascades over a shorter range keeps the
-/// shadow pass affordable there (integrated GPUs, laptops).
-fn shadow_cascade_builder(shadow_size: usize) -> CascadeShadowConfigBuilder {
-    let (num_cascades, maximum_distance) = if shadow_size <= 1024 {
-        (2, 64.0)
+fn shadow_layout(
+    settings: &GameSettings,
+    profile: shader_pack::ShaderProfile,
+) -> (usize, usize, f32) {
+    let size = if settings.active_shader_effects() != 0 {
+        profile.shadow_map_size()
     } else {
-        (4, 110.0)
+        1024
     };
+    settings.shadow_budget.layout(size)
+}
+
+fn shadow_filter(budget: ShadowBudget) -> ShadowFilteringMethod {
+    match budget {
+        ShadowBudget::Profile => ShadowFilteringMethod::Gaussian,
+        _ => ShadowFilteringMethod::Hardware2x2,
+    }
+}
+
+fn shadow_cascade_builder(
+    settings: &GameSettings,
+    profile: shader_pack::ShaderProfile,
+) -> CascadeShadowConfigBuilder {
+    let (_, num_cascades, maximum_distance) = shadow_layout(settings, profile);
     CascadeShadowConfigBuilder {
         num_cascades,
         minimum_distance: 0.5,
         maximum_distance,
         first_cascade_far_bound: 12.0,
-        overlap_proportion: 0.25,
+        overlap_proportion: if settings.shadow_budget == ShadowBudget::Profile {
+            0.25
+        } else {
+            0.15
+        },
         ..default()
     }
+}
+
+fn shadow_caster_radius_sq(budget: ShadowBudget) -> i32 {
+    if budget == ShadowBudget::Profile {
+        return 7 * 7;
+    }
+    let (_, _, depth) = budget.layout(2048);
+    // Add two chunks of slack for geometry straddling chunk boundaries.
+    let radius = (depth / 16.0).ceil() as i32 + 2;
+    radius * radius
 }
 
 fn update_day_night(
@@ -2284,18 +2307,17 @@ fn sync_quality_profile(
     if !shader_state.is_changed() && !settings.is_changed() {
         return;
     }
-    shadow_map.size = if settings.0.active_shader_effects() != 0 {
-        shader_state.profile.shadow_map_size()
-    } else {
-        1024
-    };
+    let size = shadow_layout(&settings.0, shader_state.profile).0;
+    if shadow_map.size != size {
+        shadow_map.size = size;
+    }
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
     let fsr_active = render_engine::fsr_active_for(&settings.0);
     let mb_mode = settings.0.motion_blur_mode();
 
     for cam_entity in &cameras {
         let mut ec = commands.entity(cam_entity);
-        ec.insert(ShadowFilteringMethod::Gaussian);
+        ec.insert(shadow_filter(settings.0.shadow_budget));
 
         if !fsr_active && mb_mode != MotionBlurMode::Off && !render_engine::ultra_active() {
             ec.insert(MotionBlur {
@@ -2346,9 +2368,8 @@ fn sync_quality_profile(
         // cases Bevy's cascade raster shadow maps stay off.
         light.shadow_maps_enabled = sun_shadows;
         let mut ec = commands.entity(sun_entity);
-        // Keep the cascade layout in step with the shadow-map size so weak GPUs
-        // ("Low" profile) pay for two short cascades instead of four long ones.
-        ec.insert(shadow_cascade_builder(shadow_map.size).build());
+        // Sync cascade layout with the selected raster shadow budget.
+        ec.insert(shadow_cascade_builder(&settings.0, shader_state.profile).build());
         if sun_shadows
             && !fsr_active
             && settings.0.shader_effect(ShaderEffect::SunShafts)
@@ -2541,6 +2562,7 @@ fn stream_chunks(
     cam_query: Query<&Frustum, With<Camera3d>>,
     chunk_entities: Query<(Entity, &ChunkMesh), Without<ChunkWaterMesh>>,
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
+    non_casters: Query<(), With<NotShadowCaster>>,
 ) {
     if benchmark.is_active() {
         return;
@@ -2593,7 +2615,7 @@ fn stream_chunks(
     let radius_sq = radius * radius;
     let retain_radius = radius + 2;
     let retain_sq = retain_radius * retain_radius;
-    let shadow_radius_sq = 7 * 7;
+    let shadow_radius_sq = shadow_caster_radius_sq(settings.0.shadow_budget);
     let active_world_id = session.active_world.as_ref().map(|w| w.id.clone());
     let world_changed = entity_map.last_world_id != active_world_id;
 
@@ -2603,7 +2625,7 @@ fn stream_chunks(
         entity_map.rebuild_queue.clear();
         entity_map.rebuild_set.clear();
         entity_map.deferred_rebuilds.clear();
-        entity_map.last_shadow_chunk = None;
+        entity_map.last_shadow_caster_origin = None;
         entity_map.last_evict_chunk = None;
         entity_map.all_loaded_at = None;
         if entity_map.last_world_id != active_world_id {
@@ -2658,20 +2680,24 @@ fn stream_chunks(
     entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
     entity_map.last_rt_mesh_signature = Some(rt_mesh_sig);
 
-    if entity_map.last_shadow_chunk != Some((player_cx, player_cz)) {
-        entity_map.last_shadow_chunk = Some((player_cx, player_cz));
-        for dz in -10..=10 {
-            for dx in -10..=10 {
-                let key = (player_cx + dx, player_cz + dz);
-                if let Some(&entity) = entity_map.opaque.get(&key) {
-                    if let Ok(mut ec) = commands.get_entity(entity) {
-                        if dx * dx + dz * dz > shadow_radius_sq {
-                            ec.insert(NotShadowCaster);
-                        } else {
-                            ec.remove::<NotShadowCaster>();
-                        }
+    let caster_origin = (player_cx, player_cz, shadow_radius_sq);
+    if entity_map.last_shadow_caster_origin != Some(caster_origin)
+        || texture_layout_changed
+        || rt_sig_changed
+    {
+        entity_map.last_shadow_caster_origin = Some(caster_origin);
+        // Sweep all resident opaque meshes, not only the neighbourhood of the
+        // new position. A camera teleport can strand old casters outside it.
+        for (&(cx, cz), &entity) in &entity_map.opaque {
+            let dx = cx - player_cx;
+            let dz = cz - player_cz;
+            let disable = dx * dx + dz * dz > shadow_radius_sq;
+            if disable != non_casters.contains(entity) {
+                if let Ok(mut ec) = commands.get_entity(entity) {
+                    if disable {
+                        ec.insert(NotShadowCaster);
                     } else {
-                        entity_map.opaque.remove(&key);
+                        ec.remove::<NotShadowCaster>();
                     }
                 }
             }
@@ -3306,76 +3332,6 @@ fn sync_multiplayer_block_edits(
             }
         }
         mirror.next_poll_at = now + 0.2;
-    }
-}
-
-fn cull_chunks_visibility(
-    session: Res<GameSession>,
-    cam_query: Query<(&GlobalTransform, &Frustum), With<Camera3d>>,
-    mut chunk_query: Query<
-        (
-            &mut Visibility,
-            &GlobalTransform,
-            Option<&Aabb>,
-            Has<NotShadowCaster>,
-        ),
-        Or<(With<ChunkMesh>, With<ChunkWaterMesh>)>,
-    >,
-) {
-    if render_engine::rt_active() || session.screen != AppScreen::Playing {
-        for (mut vis, _, _, _) in &mut chunk_query {
-            vis.set_if_neq(Visibility::Inherited);
-        }
-        return;
-    }
-    let Ok((cam_tf, frustum)) = cam_query.single() else {
-        return;
-    };
-    let cam_forward = cam_tf.forward();
-    let looking_high_up = cam_forward.y > 0.45;
-    let margin = Vec3A::splat(0.75);
-    let fallback_center = Vec3A::new(8.0, 64.0, 8.0);
-    let fallback_half = Vec3A::new(8.0, 64.0, 8.0);
-
-    let mut visible_in_view = false;
-    for (_, global_tf, aabb, _) in &chunk_query {
-        let (center, half) = match aabb {
-            Some(b) => (b.center, b.half_extents),
-            None => (fallback_center, fallback_half),
-        };
-        let world_aabb = Aabb {
-            center: center + global_tf.affine().translation,
-            half_extents: half + margin,
-        };
-        if frustum.intersects_obb_identity(&world_aabb) {
-            visible_in_view = true;
-            break;
-        }
-    }
-
-    if !visible_in_view {
-        for (mut vis, _, _, _) in &mut chunk_query {
-            vis.set_if_neq(Visibility::Hidden);
-        }
-        return;
-    }
-
-    for (mut vis, global_tf, aabb, no_shadow) in &mut chunk_query {
-        let (center, half) = match aabb {
-            Some(b) => (b.center, b.half_extents),
-            None => (fallback_center, fallback_half),
-        };
-        let world_aabb = Aabb {
-            center: center + global_tf.affine().translation,
-            half_extents: half + margin,
-        };
-        let in_frustum = frustum.intersects_obb_identity(&world_aabb);
-        let should_show = in_frustum || (!no_shadow && !looking_high_up);
-        vis.set_if_neq(if should_show {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
     }
 }
 

@@ -6,25 +6,7 @@ import bevy_pbr::render::forward_io::{VertexOutput, FragmentOutput};
 import bevy_pbr::render::pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing};
 import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT;
 import bevy_pbr::render::mesh_view_bindings as view_bindings;
-
-struct VoxelShaderUniform {
-    caustics_threshold: f32,
-    enabled: u32,
-    is_water: u32,
-    sun_factor: f32,
-    water_wave_strength: f32,
-    warmth: f32,
-    saturation: f32,
-    shadow_boost: f32,
-    ao_strength: f32,
-    hemisphere_intensity: f32,
-    caustics_speed: f32,
-    profile_level: u32,
-    ambient_light: f32,
-    freeze_geometry: f32,
-    effects: u32,
-    caustics_brightness: f32,
-}
+import super::voxel_common::{VoxelShaderUniform, animated_frame_tiles};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> shader_cfg: VoxelShaderUniform;
@@ -36,8 +18,6 @@ var normal_height_sampler: sampler;
 var orm_atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104)
 var orm_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(105)
-var animation_metadata_atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106)
 var specular_atlas: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
@@ -272,74 +252,28 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
     let wp = in.world_position.xyz;
     let wp_ddx = dpdx(wp);
     let wp_ddy = dpdy(wp);
-    let cam_dist = distance(wp, view_bindings::view.world_position);
 
     var atlas_uv = in.uv;
     var grad_ddx = dpdx(in.uv);
     var grad_ddy = dpdy(in.uv);
 
-    if in.uv.x >= 5.0 {
+    var voxel_color = vec4<f32>(1.0);
+    let custom_atlas_uv = in.uv.x >= 5.0;
+    if custom_atlas_uv {
         let source_uv = in.uv;
-        let source_uv_ddx = dpdx(source_uv);
-        let source_uv_ddy = dpdy(source_uv);
+        let source_uv_ddx = grad_ddx;
+        let source_uv_ddy = grad_ddy;
         let uv_is_explicit = dot(source_uv_ddx, source_uv_ddx)
             + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
-        var tile = floor(source_uv - vec2<f32>(10.0));
+        let base_tile = floor(source_uv - vec2<f32>(10.0));
         let cols = 44.0;
         let tile_span = 1.0 / cols;
         let inset = tile_span * 0.02;
 
-        let descriptor = vec4<u32>(round(
-            textureLoad(animation_metadata_atlas, vec2<i32>(tile), 0) * 255.0,
-        ));
-        var next_tile = tile;
-        var animation_blend = 0.0;
-        if descriptor.b > 0u {
-            let first_frame = descriptor.r + (descriptor.g << 8u);
-            let frame_count = descriptor.b;
-            var total_ticks = 0u;
-            for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
-                let frame_slot = first_frame + frame_scan;
-                let frame_time = vec4<u32>(round(textureLoad(
-                    animation_metadata_atlas,
-                    vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
-                    0,
-                ) * 255.0));
-                total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
-            }
-            let cycle_ticks = max(total_ticks, 1u);
-            let elapsed_ticks = max(view_bindings::globals.time, 0.0) * 20.0;
-            var frame_elapsed = elapsed_ticks
-                - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
-            var frame_index = 0u;
-            var frame_duration = 1u;
-            for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
-                let frame_slot = first_frame + frame_scan;
-                let frame_time = vec4<u32>(round(textureLoad(
-                    animation_metadata_atlas,
-                    vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
-                    0,
-                ) * 255.0));
-                let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
-                if frame_elapsed < f32(duration) {
-                    frame_index = frame_scan;
-                    frame_duration = duration;
-                    break;
-                }
-                frame_elapsed = frame_elapsed - f32(duration);
-            }
-            let current_frame = first_frame + frame_index;
-            let next_frame = first_frame + ((frame_index + 1u) % frame_count);
-            tile = vec2<f32>(f32(current_frame % 44u), f32(current_frame / 44u));
-            next_tile = vec2<f32>(f32(next_frame % 44u), f32(next_frame / 44u));
-            if descriptor.a > 0u {
-                animation_blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
-            }
-        }
+        let animation = animated_frame_tiles(base_tile, view_bindings::globals.time);
 
         var local_uv: vec2<f32>;
         var deriv_ddx: vec2<f32>;
@@ -366,7 +300,7 @@ fn fragment(
             }
             local_uv = fract(deriv_pos);
         }
-        let uv_min = tile * tile_span + vec2<f32>(inset);
+        let uv_min = animation.current * tile_span + vec2<f32>(inset);
         let uv_size = tile_span - 2.0 * inset;
         grad_ddx = deriv_ddx * uv_size;
         grad_ddy = deriv_ddy * uv_size;
@@ -378,8 +312,8 @@ fn fragment(
             grad_ddx,
             grad_ddy,
         );
-        if animation_blend > 0.0 {
-            let next_uv = next_tile * tile_span + vec2<f32>(inset) + local_uv * uv_size;
+        if animation.blend > 0.0 {
+            let next_uv = animation.next * tile_span + vec2<f32>(inset) + local_uv * uv_size;
             let next_color = textureSampleGrad(
                 pbr_bindings::base_color_texture,
                 pbr_bindings::base_color_sampler,
@@ -387,16 +321,10 @@ fn fragment(
                 grad_ddx,
                 grad_ddy,
             );
-            tex_color = mix(tex_color, next_color, animation_blend);
+            tex_color = mix(tex_color, next_color, animation.blend);
         }
-        pbr_input.material.base_color = tex_color * in.color;
+        voxel_color = tex_color * in.color;
     }
-
-    pbr_input.material.base_color = alpha_discard(
-        pbr_input.material.flags,
-        pbr_input.material.alpha_cutoff,
-        pbr_input.material.base_color,
-    );
 
     var sky_light = 1.0;
     var block_light = 0.0;
@@ -418,6 +346,43 @@ fn fragment(
             block_light = clamp(in.uv_b.y, 0.0, 1.0);
         }
     }
+
+    // Only enabled on the forward Ultra Performance path. The mesh already
+    // supplies face shading and AO in its vertex colors; keep the same atlas
+    // animation and alpha mode without building a PbrInput or running Forward+.
+    if shader_cfg.lightweight != 0u {
+        if !custom_atlas_uv {
+            voxel_color = textureSampleGrad(
+                pbr_bindings::base_color_texture,
+                pbr_bindings::base_color_sampler,
+                atlas_uv,
+                grad_ddx,
+                grad_ddy,
+            ) * in.color * pbr_bindings::material.base_color;
+        }
+        voxel_color = alpha_discard(
+            pbr_bindings::material.flags,
+            pbr_bindings::material.alpha_cutoff,
+            voxel_color,
+        );
+        let daylight = sky_light * mix(0.13, 1.0, shader_cfg.sun_factor);
+        let ambient = 0.07 * clamp(shader_cfg.ambient_light, 0.0, 2.0);
+        let torch = vec3<f32>(1.0, 0.78, 0.52) * (block_light * block_light * 0.72);
+        var out: FragmentOutput;
+        out.color = vec4<f32>(voxel_color.rgb * (vec3<f32>(ambient + daylight) + torch), voxel_color.a);
+        return out;
+    }
+
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    if custom_atlas_uv {
+        pbr_input.material.base_color = voxel_color;
+    }
+    pbr_input.material.base_color = alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color,
+    );
+    let cam_dist = distance(wp, view_bindings::view.world_position);
 
     let ambient_mul = clamp(shader_cfg.ambient_light, 0.0, 2.0);
     let sky_curve = smooth_sky_curve(sky_light, ambient_mul);

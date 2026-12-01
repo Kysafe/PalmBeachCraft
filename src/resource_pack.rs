@@ -70,6 +70,24 @@ struct PendingAnimation {
     texture_path: String,
 }
 
+fn encoded_animation_frame_ticks(ticks: u32) -> u16 {
+    ticks.clamp(1, u16::MAX as u32) as u16
+}
+
+fn animation_timing_summary(ticks: impl Iterator<Item = u16>) -> [u8; 4] {
+    let mut ticks = ticks;
+    let first = ticks.next().unwrap_or(1);
+    let mut total = u32::from(first);
+    let mut uniform = true;
+    for duration in ticks {
+        total += u32::from(duration);
+        uniform &= duration == first;
+    }
+    // At most 255 frames of 65535 ticks; the result fits in RGB's 24 bits.
+    let [r, g, b, _] = total.to_le_bytes();
+    [r, g, b, u8::from(uniform)]
+}
+
 #[derive(Resource, Default)]
 pub struct ItemIconAssets {
     pub icons: HashMap<String, Handle<Image>>,
@@ -612,7 +630,8 @@ impl ResourcePack {
             }
         }
 
-        let mut animation_metadata = RgbaImage::new(ATLAS_COLS, ATLAS_COLS * 2);
+        // Descriptor tiles, individual frame durations, then per-animation totals.
+        let mut animation_metadata = RgbaImage::new(ATLAS_COLS, ATLAS_COLS * 3);
         let mut next_animation_slot = base_tile_count;
         for animation in pending_animations {
             let frame_count = animation.frames.len();
@@ -640,6 +659,12 @@ impl ResourcePack {
             let base_spec_tile =
                 image::imageops::crop_imm(&specular_atlas, base_col, base_row, cell, cell)
                     .to_image();
+            let timing_summary = animation_timing_summary(
+                animation
+                    .frames
+                    .iter()
+                    .map(|frame| encoded_animation_frame_ticks(frame.frame_time_ticks)),
+            );
             for frame in animation.frames {
                 let tile = frame.image;
                 let normal_tile = generate_normal_height_tile(&tile, &animation.texture_path);
@@ -665,7 +690,7 @@ impl ResourcePack {
                     col * cell as i64,
                     row * cell as i64,
                 );
-                let frame_time = frame.frame_time_ticks.clamp(1, u16::MAX as u32) as u16;
+                let frame_time = encoded_animation_frame_ticks(frame.frame_time_ticks);
                 let metadata_x = (next_animation_slot as u32 % ATLAS_COLS) as u32;
                 let metadata_y = (next_animation_slot as u32 / ATLAS_COLS) as u32;
                 animation_metadata.put_pixel(
@@ -690,6 +715,7 @@ impl ResourcePack {
             let x = (animation.base_slot as u32 % ATLAS_COLS) as u32;
             let y = (animation.base_slot as u32 / ATLAS_COLS) as u32;
             animation_metadata.put_pixel(x, y, descriptor);
+            animation_metadata.put_pixel(x, y + ATLAS_COLS * 2, image::Rgba(timing_summary));
         }
 
         let atlas_w = cell * ATLAS_COLS;
@@ -739,7 +765,7 @@ impl ResourcePack {
         let mut animation_image = Image::new(
             Extent3d {
                 width: ATLAS_COLS,
-                height: ATLAS_COLS * 2,
+                height: ATLAS_COLS * 3,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
@@ -2003,6 +2029,19 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
         assert_eq!(manifest["minecraft_version"].as_str(), Some("Java 26.3"));
         assert_eq!(manifest["item_count"].as_u64(), Some(items.len() as u64));
+    }
+
+    #[test]
+    fn timing_summary_encodes_total_and_uniform_flag() {
+        use super::{animation_timing_summary, encoded_animation_frame_ticks};
+
+        assert_eq!(animation_timing_summary([3, 7, 3].into_iter()), [13, 0, 0, 0]);
+        assert_eq!(animation_timing_summary([3, 3, 3].into_iter()), [9, 0, 0, 1]);
+        let full = animation_timing_summary(std::iter::repeat_n(u16::MAX, 255));
+        assert_eq!(u32::from_le_bytes([full[0], full[1], full[2], 0]), 255 * 65535);
+        assert_eq!(full[3], 1);
+        assert_eq!(encoded_animation_frame_ticks(0), 1);
+        assert_eq!(encoded_animation_frame_ticks(u32::MAX), u16::MAX);
     }
 
     #[test]

@@ -196,7 +196,7 @@ fn inspect_shader_pack(path: &Path) -> (String, Vec<String>) {
     (title, profiles)
 }
 
-/// Shader uniform – must stay 16-byte aligned and match voxel_shader.wesl.
+/// Shader uniform – field order and types must match voxel_common.wesl.
 #[derive(Clone, Copy, Debug, ShaderType, Reflect)]
 pub struct VoxelShaderUniform {
     pub caustics_threshold: f32,
@@ -216,11 +216,12 @@ pub struct VoxelShaderUniform {
     pub caustics_speed: f32,
     // --- quality ---
     pub profile_level: u32,
-    // --- ambient light multiplier (aligned to 64 bytes / 4x vec4) ---
+    // --- ambient light and rendering controls ---
     pub ambient_light: f32,
     pub freeze_geometry: f32,
     pub effects: u32,
     pub caustics_brightness: f32,
+    pub lightweight: u32,
 }
 
 impl Default for VoxelShaderUniform {
@@ -242,6 +243,7 @@ impl Default for VoxelShaderUniform {
             freeze_geometry: 0.0,
             effects: u32::MAX,
             caustics_brightness: 0.48,
+            lightweight: 0,
         }
     }
 }

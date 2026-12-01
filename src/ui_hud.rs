@@ -846,6 +846,9 @@ pub enum OptionAction {
 pub enum OptionId {
     GraphicsApi,
     RenderEngine,
+    TerrainLighting,
+    PostProcessPreset,
+    ShadowBudget,
     Fsr,
     FsrVersion,
     MotionBlur,
@@ -2084,6 +2087,7 @@ pub fn setup_ui(
                         (OptionId::DisplayMode, OptionId::FrameLimit),
                         (OptionId::ShaderProfile, OptionId::PbrFormat),
                         (OptionId::AmbientLight, OptionId::Gamma),
+                        (OptionId::TerrainLighting, OptionId::PostProcessPreset),
                     ];
                     for &(left, right) in g_rows {
                         grid.spawn(Node {
@@ -2097,6 +2101,7 @@ pub fn setup_ui(
                             spawn_stone_option_btn(row, right);
                         });
                     }
+                    spawn_stone_option_btn(grid, OptionId::ShadowBudget);
                 });
 
                 spawn_underlined_header(
@@ -5540,6 +5545,32 @@ fn format_option_label(
                 s.render_engine_mode().label_localized(lang)
             )
         }
+        OptionId::TerrainLighting => {
+            let value = if crate::render_engine::lightweight_terrain_for(s) {
+                tr(lang, "Lite", "Lekki")
+            } else {
+                "PBR"
+            };
+            format!("{}: {value}", tr(lang, "Terrain", "Teren"))
+        }
+        OptionId::PostProcessPreset => {
+            use crate::settings::PostProcessPreset::*;
+            let value = match s.post_process_preset {
+                Current => tr(lang, "Current", "Bieżący"),
+                NoAa => tr(lang, "No AA", "Bez AA"),
+                Minimal => tr(lang, "Minimal", "Minimalny"),
+            };
+            format!("Post FX: {value}")
+        }
+        OptionId::ShadowBudget => {
+            use crate::settings::ShadowBudget::*;
+            let value = match s.shadow_budget {
+                Profile => tr(lang, "Profile", "Profil"),
+                Compact => "72 m",
+                Near => "48 m",
+            };
+            format!("{}: {value}", tr(lang, "Shadow LOD", "LOD cieni"))
+        }
         OptionId::Fsr => {
             let fsr = s.fsr_mode_enum();
             if s.any_rt_requested() {
@@ -6153,6 +6184,19 @@ pub fn options_actions(
                     }
                     OptionId::RenderEngine => {
                         draft.step_render_engine(forward);
+                    }
+                    OptionId::TerrainLighting => {
+                        if draft.render_engine_mode()
+                            == crate::settings::RenderEngineMode::UltraPerformance
+                        {
+                            draft.lightweight_terrain = !draft.lightweight_terrain;
+                        }
+                    }
+                    OptionId::PostProcessPreset => {
+                        draft.post_process_preset = draft.post_process_preset.step(forward);
+                    }
+                    OptionId::ShadowBudget => {
+                        draft.shadow_budget = draft.shadow_budget.step(forward);
                     }
                     OptionId::Fsr => draft.step_fsr_mode(forward),
                     OptionId::FsrVersion => draft.step_fsr_version(forward),
@@ -7184,6 +7228,21 @@ pub fn option_description(id: OptionId, s: &GameSettings) -> String {
                 "Solari Pathtracing — najlepsze światło, bardzo obciąża GPU.",
             ),
         },
+        OptionId::TerrainLighting => tr(
+            lang,
+            "Ultra Performance only. Lite keeps sky light, torch light and AO without Forward+ PBR.",
+            "Tylko Ultra Performance. Lekki zachowuje światło nieba, pochodni i AO bez Forward+ PBR.",
+        ),
+        OptionId::PostProcessPreset => tr(
+            lang,
+            "No AA skips camera AA. Minimal also skips camera CAS. Both keep the BSL display transform and FSR.",
+            "Bez AA pomija wygładzanie kamery. Minimalny pomija też CAS kamery. Oba zachowują BSL i FSR.",
+        ),
+        OptionId::ShadowBudget => tr(
+            lang,
+            "Shorter cascade range and cheaper filtering for raster sun shadows. Requires shadows enabled.",
+            "Krótszy zasięg kaskad i tańszy filtr rastrowych cieni słońca. Wymaga włączonych cieni.",
+        ),
         OptionId::FsrVersion => match s.fsr_version_enum() {
             FsrVersion::V1 => tr(
                 lang,

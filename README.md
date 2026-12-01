@@ -102,6 +102,18 @@ Example metadata for the target version:
 - `ShaderProfile` (`Low`, `Medium`, `High`, `Ultra`) controls bloom, shadow map resolution (`1024`–`4096`), Gaussian shadow filtering, PBR normal/ORM sampling, volumetric fog, and depth-of-field.
 - Two-channel voxel light (sunlight + blocklight from torches and placed lava blocks) propagates across loaded chunks on initial load, chunk streaming, and block edits.
 
+## Graphics tuning and A/B tests
+
+In **Video Settings → Quality and Performance**, you can mix these independent options. Existing saves and settings default to the old quality choices.
+
+| Option | Choices and trade-offs |
+| --- | --- |
+| **Terrain** | With the **Ultra Performance** engine, switch **PBR → Lite** to keep atlas textures, cutouts, baked AO, daylight and torch light without Forward+ shading on voxel meshes. The terrain, water and glass will look flatter. This does not change Raster or Solari. |
+| **Post FX** | **Current** respects your saved camera AA and CAS; **No AA** skips camera AA; **Minimal** also skips camera CAS. BSL tonemapping and FSR remain available. Temporal FSR already replaces the camera AA/CAS passes, so these settings can produce identical results with it. |
+| **Shadow LOD** | **Profile** preserves the original cascades. **72 m** uses three cascades, caps shadow maps at 2048 px, and uses hardware 2×2 filtering. **48 m** uses two cascades and caps maps at 1024 px. Both reduce distant raster shadows and have no effect on a run with shadows off. |
+
+For an Ultra Performance baseline, use **PBR / Current**, FSR off and **Unlimited**. Run the same benchmark with **Lite**, then again with **Post FX: Minimal**, changing one option at a time. For a broader matrix, the two terrain paths, three Post FX levels and six FSR quality levels give 36 selectable combinations (some are equivalent when the upscaler already skips camera passes). Compare shadow LOD separately in **Raster** with shadows on. Use the actual window output resolution in the report, not the separately listed monitor mode; compare average and p99 frame times. The showcase is a static stress test, so repeat promising comparisons in a normal world with chunk streaming.
+
 ## Mods
 
 Each `mods/<id>/mod.toml` can declare `id`, `name`, `version`, `author`, `enabled`, and `priority`. Optional `blocks.json` is a JSON array of definitions with `id`, `hardness`, `solid`, `transparent`, `light`, `drop_item`, and `texture`; optional `recipes.json` is a JSON array of recipe records. Invalid files are recorded as diagnostics, not fatal errors.
