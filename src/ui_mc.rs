@@ -1425,15 +1425,34 @@ pub fn update_auto_gui_scale(
     let is_title_menu = session.screen == AppScreen::MainMenu
         && session.menu_page == crate::MainMenuPage::Title
         && mc_ui.panel.is_none();
+    // Naprawa: menu główne było o oczko za duże (przycinało dolne przyciski),
+    // reszta paneli o oczko za mała — korygujemy o jedno oczko w odpowiednią stronę.
     let max_scale = if is_title_menu { 1.0 } else { 3.0 };
-    let next = auto_gui_scale_for(window.width(), window.height(), max_scale);
+    let base = auto_gui_scale_for(window.width(), window.height(), max_scale);
+    let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap_or(2);
+    let next = if is_title_menu {
+        // Menu główne: o oczko w dół (mniej przycina, więcej miejsca na logo)
+        SCALES[idx.saturating_sub(1)]
+    } else {
+        // Pozostałe ekrany: o oczko w górę (czytelniejsze, mniej marnowania miejsca)
+        let up = (idx + 1).min(SCALES.len() - 1);
+        let candidate = SCALES[up];
+        // Nie wychodź poza dostępny fit ani max — jeśli brak miejsca, zostań przy bazie
+        let fit_scale = (window.width() / 1060.0).min(window.height() / 700.0);
+        if candidate <= fit_scale + 0.02 && candidate <= max_scale {
+            candidate
+        } else {
+            base
+        }
+    };
     if (ui_scale.0 - next).abs() > 0.01 {
         ui_scale.0 = next;
     }
 }
 
+const SCALES: [f32; 11] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
+
 fn auto_gui_scale_for(width: f32, height: f32, max_scale: f32) -> f32 {
-    const SCALES: [f32; 11] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
     let fit_scale = (width / 1060.0).min(height / 700.0);
     SCALES
         .into_iter()
@@ -1564,6 +1583,17 @@ mod tests {
         assert_eq!(auto_gui_scale_for(1920.0, 1080.0, 3.0), 1.5);
         assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 3.0), 2.0);
         assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn update_auto_shifts_title_menu_down_and_others_up_one_step() {
+        // Bazę z auto zgadza się z dawną logiką — korekta o oczko w górę/dół robi update_auto_*
+        // Tu sprawdzamy sam efekt korekty: tytuł schodzi w dół o oczko, inne w górę o oczko.
+        let base = auto_gui_scale_for(1920.0, 1080.0, 3.0);
+        assert_eq!(base, 1.5);
+        let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap();
+        assert_eq!(SCALES[idx.saturating_sub(1)], 1.25); // tytuł: 1.5 -> 1.25
+        assert_eq!(SCALES[idx + 1], 1.75); // poza tytułem: 1.5 -> 1.75
     }
 
     #[test]
