@@ -2,6 +2,16 @@
 name = "palmbeachcraft"
 version = "0.1.0"
 edition = "2021"
+default-run = "palmbeachcraft"
+autobins = false
+
+[[bin]]
+name = "palmbeachcraft"
+path = "src/main.rs"
+
+[[bin]]
+name = "pbc-server"
+path = "src/main.rs"
 
 [features]
 default = ["solari"]
