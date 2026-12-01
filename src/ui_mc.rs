@@ -70,6 +70,7 @@ pub struct McSliderLook;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum McPanel {
     Options,
+    Credits,
     Video,
     Controls,
     /// "Muzyka i dźwięki" — legacy "Audio & Sound Settings" section.
@@ -101,6 +102,7 @@ pub struct GuiScaleMode {
 #[derive(Component, Clone, Copy)]
 pub enum McNav {
     OpenOptions,
+    OpenCredits,
     OpenVideo,
     OpenControls,
     /// "Muzyka i dźwięki…" → audio & soundtrack panel.
@@ -598,7 +600,7 @@ pub fn spawn_options_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_btn(r, "Dane telemetryczne…", McNav::Nop);
-                mc_btn(r, "Autorzy i atrybucje…", McNav::Nop);
+                mc_btn(r, "Autorzy i atrybucje…", McNav::OpenCredits);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -608,6 +610,161 @@ pub fn spawn_options_panel(commands: &mut Commands) {
                 mc_wide(r, "Gotowe", McNav::CloseAll);
             });
         });
+}
+
+const AI_CONTRIBUTORS: [&str; 40] = [
+    "Andrzej Claude",
+    "Ania Copilot",
+    "Bartek Gemini",
+    "Basia ChatGPT",
+    "Celina Llama",
+    "Darek DeepSeek",
+    "Ela Mistral",
+    "Filip Qwen",
+    "Gosia Grok",
+    "Hubert Perplexity",
+    "Iga Command",
+    "Janek Phi",
+    "Kaja Nova",
+    "Kuba Codestral",
+    "Lena Aya",
+    "Marek Falcon",
+    "Nina Granite",
+    "Olek Jamba",
+    "Pola Wizard",
+    "Rafał StarCoder",
+    "Sara Yi",
+    "Tomek Replit",
+    "Ula Firefly",
+    "Witek Hunyuan",
+    "Zosia Intern",
+    "Arek Orca",
+    "Beata Dolphin",
+    "Cezary OpenChat",
+    "Daria Solar",
+    "Emil Zephyr",
+    "Franek Pythia",
+    "Grażyna Bloom",
+    "Igor Stable",
+    "Jula Kimi",
+    "Kacper Granite",
+    "Lila Reka",
+    "Michał Smol",
+    "Natalia DeepCoder",
+    "Oskar Starling",
+    "Patrycja Tulu",
+];
+
+pub fn spawn_credits_panel(commands: &mut Commands) {
+    spawn_mc_settings_panel(commands, McPanel::Credits, "Autorzy i atrybucje", |root| {
+        root.spawn((
+            Text::new("PalmBeachCraft"),
+            TextFont {
+                font_size: FontSize::Px(17.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.68, 0.72, 0.77)),
+            Pickable::IGNORE,
+        ));
+
+        root.spawn(Node {
+            width: Val::Px(FULL),
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|founders| {
+            for (name, role) in [("Kysafe", "CEO"), ("Deckoromer", "CO-FOUNDER")] {
+                founders
+                    .spawn((
+                        Node {
+                            width: Val::Percent(50.0),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: Val::Px(2.0),
+                            padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.23, 0.25, 0.29, 0.48)),
+                        BorderColor::all(Color::srgba(0.55, 0.58, 0.64, 0.42)),
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            Text::new(name),
+                            TextFont {
+                                font_size: FontSize::Px(22.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.91, 0.91, 0.89)),
+                            Pickable::IGNORE,
+                        ));
+                        card.spawn((
+                            Text::new(role),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.67, 0.70, 0.75)),
+                            Pickable::IGNORE,
+                        ));
+                    });
+            }
+        });
+
+        root.spawn((
+            Text::new("Pracownicy poniżej płacy minimalnej"),
+            TextFont {
+                font_size: FontSize::Px(15.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.68, 0.72, 0.77)),
+            Node {
+                margin: UiRect::top(Val::Px(4.0)),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
+
+        root.spawn(Node {
+            width: Val::Px(FULL),
+            column_gap: Val::Px(6.0),
+            padding: UiRect::all(Val::Px(8.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
+        })
+        .insert(BackgroundColor(Color::srgba(0.10, 0.11, 0.13, 0.42)))
+        .insert(BorderColor::all(Color::srgba(0.55, 0.58, 0.64, 0.24)))
+        .with_children(|grid| {
+            for names in AI_CONTRIBUTORS.chunks(10) {
+                grid.spawn(Node {
+                    width: Val::Percent(25.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(2.0),
+                    ..default()
+                })
+                .with_children(|column| {
+                    for name in names {
+                        column.spawn((
+                            Text::new(*name),
+                            TextFont {
+                                font_size: FontSize::Px(15.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.72, 0.74, 0.77)),
+                            Pickable::IGNORE,
+                        ));
+                    }
+                });
+            }
+        });
+
+        root.spawn(Node {
+            column_gap: Val::Px(8.0),
+            margin: UiRect::top(Val::Px(2.0)),
+            ..default()
+        })
+        .with_children(|row| mc_wide(row, "Gotowe", McNav::Back));
+    });
 }
 
 // ── "Ustawienia grafiki", layout 1:1 from TODO/aaa.txt ──────────────────
@@ -1000,6 +1157,7 @@ pub fn spawn_controls_panel(commands: &mut Commands) {
 pub fn setup_mc_panels(mut commands: Commands) {
     commands.init_resource::<GuiScaleMode>();
     spawn_options_panel(&mut commands);
+    spawn_credits_panel(&mut commands);
     spawn_video_panel(&mut commands);
     spawn_controls_panel(&mut commands);
     spawn_audio_panel(&mut commands);
@@ -1080,7 +1238,8 @@ pub fn esc_back(state: &mut McUiState) {
         Some(McPanel::Video)
         | Some(McPanel::Controls)
         | Some(McPanel::Audio)
-        | Some(McPanel::Packs) => Some(McPanel::Options),
+        | Some(McPanel::Packs)
+        | Some(McPanel::Credits) => Some(McPanel::Options),
         Some(McPanel::Shaders)
         | Some(McPanel::Clouds)
         | Some(McPanel::Shafts)
@@ -1158,6 +1317,7 @@ pub fn mc_nav_actions(
                 state.from_pause = menu.open;
                 state.panel = Some(McPanel::Options);
             }
+            McNav::OpenCredits => state.panel = Some(McPanel::Credits),
             McNav::OpenVideo => state.panel = Some(McPanel::Video),
             McNav::OpenControls => state.panel = Some(McPanel::Controls),
             McNav::OpenAudio => state.panel = Some(McPanel::Audio),
@@ -1191,21 +1351,38 @@ pub fn mc_nav_actions(
                         t.0 = label.clone();
                     }
                 }
-
-                #[cfg(test)]
-                mod tests {
-                    use super::auto_gui_scale_for;
-
-                    #[test]
-                    fn auto_gui_scale_chooses_largest_fit_for_common_displays() {
-                        assert_eq!(auto_gui_scale_for(1280.0, 720.0, 3.0), 1.0);
-                        assert_eq!(auto_gui_scale_for(1920.0, 1080.0, 3.0), 1.5);
-                        assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 3.0), 2.0);
-                        assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 1.0), 1.0);
-                    }
-                }
             }
             McNav::Nop => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_gui_scale_chooses_largest_fit_for_common_displays() {
+        assert_eq!(auto_gui_scale_for(1280.0, 720.0, 3.0), 1.0);
+        assert_eq!(auto_gui_scale_for(1920.0, 1080.0, 3.0), 1.5);
+        assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 3.0), 2.0);
+        assert_eq!(auto_gui_scale_for(3440.0, 1440.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn credits_panel_has_forty_fictional_ai_personas() {
+        assert_eq!(AI_CONTRIBUTORS.len(), 40);
+    }
+
+    #[test]
+    fn credits_panel_returns_to_options_with_escape() {
+        let mut state = McUiState {
+            panel: Some(McPanel::Credits),
+            ..default()
+        };
+
+        esc_back(&mut state);
+
+        assert_eq!(state.panel, Some(McPanel::Options));
     }
 }
