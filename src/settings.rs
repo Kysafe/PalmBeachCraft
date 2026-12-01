@@ -237,7 +237,7 @@ impl GraphicsApi {
 pub enum RenderEngineMode {
     #[default]
     Raster,
-    RtShadows,
+    UltraPerformance,
     Raytracing,
     Pathtracing,
 }
@@ -245,7 +245,11 @@ pub enum RenderEngineMode {
 impl RenderEngineMode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "rtshadows" | "rt_shadows" | "shadows_rt" | "shadowsrt" => Self::RtShadows,
+            // Legacy hybrid-RT name from old settings files: that mode is gone,
+            // fall back to plain raster (it looked like raster anyway).
+            "rtshadows" | "rt_shadows" | "shadows_rt" | "shadowsrt" | "shadows" => Self::Raster,
+            "ultra" | "ultraperformance" | "ultra_performance" | "performance" | "fast"
+            | "potato" => Self::UltraPerformance,
             "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
             "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
             _ => Self::Raster,
@@ -255,7 +259,7 @@ impl RenderEngineMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Raster => "Raster",
-            Self::RtShadows => "RtShadows",
+            Self::UltraPerformance => "UltraPerformance",
             Self::Raytracing => "Raytracing",
             Self::Pathtracing => "Pathtracing",
         }
@@ -264,9 +268,9 @@ impl RenderEngineMode {
     pub fn label_localized(self, lang: UiLanguage) -> &'static str {
         match self {
             Self::Raster => "Raster (Forward+)",
-            Self::RtShadows => match lang {
-                UiLanguage::En => "RT Shadows (Shader)",
-                UiLanguage::Pl => "Cienie RT (Shader)",
+            Self::UltraPerformance => match lang {
+                UiLanguage::En => "Ultra Performance",
+                UiLanguage::Pl => "Ultra wydajność",
             },
             Self::Raytracing => "Raytracing (Solari RT)",
             Self::Pathtracing => "Pathtracing (Solari PT)",
@@ -274,7 +278,7 @@ impl RenderEngineMode {
     }
 
     pub fn uses_raytracing(self) -> bool {
-        !matches!(self, Self::Raster)
+        matches!(self, Self::Raytracing | Self::Pathtracing)
     }
 
     pub fn uses_solari_gi(self) -> bool {
@@ -284,7 +288,7 @@ impl RenderEngineMode {
     pub fn step(self, forward: bool) -> Self {
         const ALL: [RenderEngineMode; 4] = [
             RenderEngineMode::Raster,
-            RenderEngineMode::RtShadows,
+            RenderEngineMode::UltraPerformance,
             RenderEngineMode::Raytracing,
             RenderEngineMode::Pathtracing,
         ];
@@ -478,10 +482,8 @@ pub struct GameSettings {
     pub motion_blur: String,
     /// Graphics backend preference ("Vulkan", "DX12", "OpenGL", "Auto"); applied on restart.
     pub graphics_api: String,
-    /// Render engine ("Raster", "RtShadows", "Raytracing", or "Pathtracing").
+    /// Render engine ("Raster", "UltraPerformance", "Raytracing", or "Pathtracing").
     pub render_engine: String,
-    /// Experimental hardware ray-traced water & glossy surface reflections.
-    pub rt_reflections: bool,
     /// UI language ("en" or "pl").
     pub language: String,
     /// Chunk meshing worker threads ("0" = auto: cores-2, clamped 2..=8). Applied at startup.
@@ -538,7 +540,6 @@ impl Default for GameSettings {
             motion_blur: "Off".into(),
             graphics_api: GraphicsApi::available()[0].as_str().into(),
             render_engine: "Raster".into(),
-            rt_reflections: false,
             language: "en".into(),
             chunk_threads: 0,
             defer_chunk_updates: true,
@@ -550,6 +551,11 @@ impl GameSettings {
     /// Ignore reserved bits written by older settings files.
     pub fn active_shader_effects(&self) -> u32 {
         if self.shaders_enabled {
+            // Ultra Performance: no shader effects at all — the voxel shader drops
+            // to a plain textured pass and every post effect stays off.
+            if self.render_engine_mode() == RenderEngineMode::UltraPerformance {
+                return 0;
+            }
             let mask = self.shader_effects & ((1 << ShaderEffect::ALL.len()) - 1);
             if self.sunshafts_multiplier() > 0.0 {
                 mask
@@ -576,6 +582,9 @@ impl GameSettings {
     }
 
     pub fn shader_effect(&self, effect: ShaderEffect) -> bool {
+        if self.render_engine_mode() == RenderEngineMode::UltraPerformance {
+            return false;
+        }
         if effect == ShaderEffect::SunShafts {
             self.sunshafts_level() != 0
         } else {
@@ -643,7 +652,9 @@ impl GameSettings {
                     settings.apply_recommended_fsr_for_rt();
                 }
                 "shadows" | "rtshadows" => {
-                    settings.render_engine = RenderEngineMode::RtShadows.as_str().into();
+                    // Legacy hybrid-RT mode is gone; "rtshadows" now enables
+                    // the remaining hardware-RT engine (Solari RT).
+                    settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
                     settings.apply_recommended_fsr_for_rt();
                 }
                 _ => {}
@@ -767,12 +778,8 @@ impl GameSettings {
         }
     }
 
-    pub fn toggle_rt_reflections(&mut self) {
-        self.rt_reflections = !self.rt_reflections;
-    }
-
     pub fn any_rt_requested(&self) -> bool {
-        self.render_engine_mode().uses_raytracing() || self.rt_reflections
+        self.render_engine_mode().uses_raytracing()
     }
 
     /// Automatically enables a recommended PalmBeachFSR preset when turning on Solari RT/PT if FSR is Off.
@@ -939,21 +946,15 @@ mod tests {
         assert_eq!(s.motion_blur_mode(), MotionBlurMode::Low);
         assert_eq!(s.fsr_mode_enum(), FsrMode::Off);
         s.step_render_engine(true);
-        assert_eq!(s.render_engine_mode(), RenderEngineMode::RtShadows);
-        // Auto-enables FSR Quality when entering RT from Raster with FSR Off!
-        assert_eq!(s.fsr_mode_enum(), FsrMode::Quality);
+        assert_eq!(s.render_engine_mode(), RenderEngineMode::UltraPerformance);
         s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Raytracing);
+        // Auto-enables FSR Quality when entering Solari RT from Raster with FSR Off!
+        assert_eq!(s.fsr_mode_enum(), FsrMode::Quality);
         s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Pathtracing);
         s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Raster);
-
-        let mut s2 = GameSettings::default();
-        assert!(!s2.rt_reflections);
-        s2.toggle_rt_reflections();
-        assert!(s2.rt_reflections);
-        assert_eq!(s2.fsr_mode_enum(), FsrMode::Quality);
 
         s.toggle_language();
         assert_eq!(s.ui_language(), UiLanguage::Pl);

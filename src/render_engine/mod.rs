@@ -1,9 +1,8 @@
 //! PalmBeach Engine — Vulkan/DX12 renderer integration:
 //! - Raster (Forward+ `VoxelMaterial`)
-//! - RT Shadows Shader (`VK_KHR_ray_query` contact-hardening sun shadows over `VoxelMaterial`)
+//! - Ultra Performance (plain textured `VoxelMaterial`, no shader effects, no shadows)
 //! - Realtime Raytracing (`Solari RT` 2-bounce ReSTIR GI + DI)
 //! - Multi-Bounce Pathtracing (`Solari PT` 5-bounce ReSTIR GI + DI)
-//! - Experimental Hardware Ray-Traced Reflections (Water + Glossy PBR blocks)
 //! - AMD FidelityFX SDK v2.4.0 (`FSR 4.1.2` / `3.1.6`) + Spatial EASU/RCAS upscaling
 
 pub mod bsl_post;
@@ -11,8 +10,6 @@ pub mod cloud_post;
 pub mod environment_textures;
 pub mod ffx_vk;
 pub mod fsr;
-#[cfg(feature = "solari")]
-pub mod rt_hybrid;
 #[cfg(feature = "solari")]
 mod solari;
 
@@ -36,12 +33,11 @@ use crate::{
 
 static RT_HW_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ENGINE_MODE: AtomicU8 = AtomicU8::new(0);
-static RT_REFLECTIONS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn encode_mode(mode: RenderEngineMode) -> u8 {
     match mode {
         RenderEngineMode::Raster => 0,
-        RenderEngineMode::RtShadows => 1,
+        RenderEngineMode::UltraPerformance => 1,
         RenderEngineMode::Raytracing => 2,
         RenderEngineMode::Pathtracing => 3,
     }
@@ -49,7 +45,7 @@ fn encode_mode(mode: RenderEngineMode) -> u8 {
 
 fn decode_mode(code: u8) -> RenderEngineMode {
     match code {
-        1 => RenderEngineMode::RtShadows,
+        1 => RenderEngineMode::UltraPerformance,
         2 => RenderEngineMode::Raytracing,
         3 => RenderEngineMode::Pathtracing,
         _ => RenderEngineMode::Raster,
@@ -71,32 +67,25 @@ pub fn rt_active() -> bool {
     active_mode().uses_solari_gi()
 }
 
-/// True when the hardware Ray-Traced Shadows shader mode (`RtShadows`) is active.
-pub fn rt_shadows_active() -> bool {
-    active_mode() == RenderEngineMode::RtShadows
+/// True when the Ultra Performance mode (no shader effects, no shadows) is active.
+pub fn ultra_active() -> bool {
+    active_mode() == RenderEngineMode::UltraPerformance
 }
 
-/// True when Experimental Hardware Ray-Traced Reflections are active.
-pub fn rt_reflections_active() -> bool {
-    RT_REFLECTIONS_ACTIVE.load(Ordering::Relaxed)
-}
-
-/// True when any hardware BVH acceleration structure feature is active (`RtShadows`, `Solari RT`, `Solari PT`, or `RT Reflections`).
+/// True when hardware ray tracing is requested (`Solari RT` or `Solari PT`).
 pub fn rt_bvh_active() -> bool {
-    rt_hardware_supported() && (active_mode().uses_raytracing() || rt_reflections_active())
+    rt_hardware_supported() && active_mode().uses_raytracing()
 }
 
-pub fn sync_atomics_from_settings(settings: &GameSettings) -> (RenderEngineMode, bool) {
+pub fn sync_atomics_from_settings(settings: &GameSettings) -> RenderEngineMode {
     let hw = rt_hardware_supported();
     let effective_mode = if hw {
         settings.render_engine_mode()
     } else {
         RenderEngineMode::Raster
     };
-    let effective_refl = hw && settings.rt_reflections;
     ACTIVE_ENGINE_MODE.store(encode_mode(effective_mode), Ordering::Relaxed);
-    RT_REFLECTIONS_ACTIVE.store(effective_refl, Ordering::Relaxed);
-    (effective_mode, effective_refl)
+    effective_mode
 }
 
 pub fn fsr_active_for(settings: &GameSettings) -> bool {
@@ -124,18 +113,17 @@ impl Plugin for RenderEnginePlugin {
             // Keep forward rendering as the default opaque path for `VoxelMaterial` chunks;
             // Solari chunks explicitly opt into `OpaqueRendererMethod::Deferred`.
             app.insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::forward());
-            app.add_plugins(rt_hybrid::RtHybridPlugin)
-                .add_systems(
-                    PostUpdate,
-                    solari::sync_chunks.before(bevy::transform::TransformSystems::Propagate),
-                )
-                .add_systems(
-                    Update,
-                    (
-                        solari::reset_camera_history,
-                        update_rt_hybrid_camera.after(sync_post_settings),
-                    ),
-                );
+            app.add_systems(
+                PostUpdate,
+                solari::sync_chunks.before(bevy::transform::TransformSystems::Propagate),
+            )
+            .add_systems(
+                Update,
+                (
+                    solari::reset_camera_history,
+                    solari::update_sky_environment_light.after(sync_post_settings),
+                ),
+            );
         }
     }
 }
@@ -156,8 +144,8 @@ pub fn initialize(
 
     RT_HW_SUPPORTED.store(supported, Ordering::Relaxed);
     let requested_rt = settings.0.any_rt_requested();
-    let (effective_mode, effective_refl) = sync_atomics_from_settings(&settings.0);
-    config.enabled = effective_mode.uses_raytracing() || effective_refl;
+    let effective_mode = sync_atomics_from_settings(&settings.0);
+    config.enabled = effective_mode.uses_raytracing();
 
     commands.insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::forward());
 
@@ -167,9 +155,8 @@ pub fn initialize(
         );
     }
     info!(
-        "PalmBeach Engine initialized: mode={}, rt_reflections={}, hw_rt_supported={}, fsr={}",
+        "PalmBeach Engine initialized: mode={}, hw_rt_supported={}, fsr={}",
         effective_mode.as_str(),
-        effective_refl,
         supported,
         settings.0.fsr_mode_enum().as_str()
     );
@@ -200,17 +187,6 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
             if aa == "taa" && !use_fsr {
                 camera.insert(bevy::anti_alias::taa::TemporalAntiAliasing::default());
             }
-        }
-        if rt_shadows_active() || rt_reflections_active() {
-            camera.insert((
-                DepthPrepass,
-                rt_hybrid::RtHybridSettings {
-                    rt_shadows_enabled: rt_shadows_active() && settings.shadows_enabled,
-                    rt_reflections_enabled: rt_reflections_active(),
-                    solari_gi_active: mode.uses_solari_gi(),
-                    ..default()
-                },
-            ));
         }
     }
 
@@ -247,10 +223,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
 }
 
 #[cfg(feature = "solari")]
-type RtCameraQueryData = (
-    Option<&'static mut bevy::solari::prelude::SolariLighting>,
-    Option<&'static mut rt_hybrid::RtHybridSettings>,
-);
+type RtCameraQueryData = (Option<&'static mut bevy::solari::prelude::SolariLighting>,);
 #[cfg(not(feature = "solari"))]
 type RtCameraQueryData = ();
 
@@ -268,16 +241,15 @@ fn sync_post_settings(
         Has<Smaa>,
         RtCameraQueryData,
     )>,
-    mut last_applied_rt: Local<Option<(RenderEngineMode, bool)>>,
+    mut last_applied_rt: Local<Option<RenderEngineMode>>,
 ) {
-    let desired_rt = sync_atomics_from_settings(&settings.0);
-    let rt_changed = *last_applied_rt != Some(desired_rt);
+    let eff_mode = sync_atomics_from_settings(&settings.0);
+    let rt_changed = *last_applied_rt != Some(eff_mode);
     if !state.is_changed() && !settings.is_changed() && !rt_changed {
         return;
     }
-    *last_applied_rt = Some(desired_rt);
+    *last_applied_rt = Some(eff_mode);
 
-    let (eff_mode, eff_refl) = desired_rt;
     let exposure = if settings.0.bsl_exposure.is_finite() {
         settings.0.bsl_exposure.clamp(-6.0, 6.0)
     } else {
@@ -304,7 +276,6 @@ fn sync_post_settings(
     let aa = settings.0.anti_aliasing.to_ascii_lowercase();
     let want_taa = eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
     let want_smaa = aa != "off" && !want_taa && !ffx_temporal;
-    let need_hybrid_pass = eff_mode == RenderEngineMode::RtShadows || eff_refl;
     let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
     let shaders_on = settings.0.active_shader_effects() != 0;
 
@@ -337,7 +308,7 @@ fn sync_post_settings(
 
         #[cfg(feature = "solari")]
         {
-            let (solari_opt, hybrid_opt) = rt_cam_data;
+            let (solari_opt,) = rt_cam_data;
             if eff_mode.uses_solari_gi() {
                 let target_solari = solari::solari_lighting_for(eff_mode);
                 if let Some(mut existing_solari) = solari_opt {
@@ -352,37 +323,16 @@ fn sync_post_settings(
                 } else {
                     ec.remove::<bevy::anti_alias::taa::TemporalAntiAliasing>();
                 }
-            } else {
-                if solari_opt.is_some() {
-                    ec.remove::<(
-                        bevy::solari::prelude::SolariLighting,
-                        bevy::core_pipeline::prepass::DeferredPrepass,
-                        bevy::anti_alias::taa::TemporalAntiAliasing,
-                    )>();
-                }
-            }
-
-            if need_hybrid_pass {
-                let want_shadows =
-                    eff_mode == RenderEngineMode::RtShadows && settings.0.shadows_enabled;
-                if let Some(mut existing_hybrid) = hybrid_opt {
-                    existing_hybrid.rt_shadows_enabled = want_shadows;
-                    existing_hybrid.rt_reflections_enabled = eff_refl;
-                    existing_hybrid.solari_gi_active = eff_mode.uses_solari_gi();
-                } else {
-                    ec.insert(rt_hybrid::RtHybridSettings {
-                        rt_shadows_enabled: want_shadows,
-                        rt_reflections_enabled: eff_refl,
-                        solari_gi_active: eff_mode.uses_solari_gi(),
-                        ..default()
-                    });
-                }
-            } else if hybrid_opt.is_some() {
-                ec.remove::<rt_hybrid::RtHybridSettings>();
+            } else if solari_opt.is_some() {
+                ec.remove::<(
+                    bevy::solari::prelude::SolariLighting,
+                    bevy::core_pipeline::prepass::DeferredPrepass,
+                    bevy::anti_alias::taa::TemporalAntiAliasing,
+                )>();
             }
         }
         #[cfg(not(feature = "solari"))]
-        let _ = (eff_mode, eff_refl, need_hybrid_pass, rt_cam_data);
+        let _ = (eff_mode, rt_cam_data);
 
         if use_fsr {
             let scale = fsr_mode.scale();
@@ -429,84 +379,6 @@ fn sync_post_settings(
         } else if !want_smaa && has_smaa {
             ec.remove::<Smaa>();
         }
-    }
-}
-
-#[cfg(feature = "solari")]
-fn update_rt_hybrid_camera(
-    time: Res<Time>,
-    day_time: Res<crate::DayTime>,
-    session: Res<crate::GameSession>,
-    settings: Res<crate::RuntimeSettings>,
-    mut frame_counter: Local<u32>,
-    mut cameras: Query<&mut rt_hybrid::RtHybridSettings, With<Camera3d>>,
-) {
-    *frame_counter = frame_counter.wrapping_add(1);
-    let in_menu = session.screen != crate::AppScreen::Playing;
-    let effective_day_t = if in_menu { 1080.0 } else { day_time.0 };
-    let sun_factor = crate::lighting::day_factor(effective_day_t, crate::lighting::DAY_LENGTH_SECS);
-    let raw_sun_dir = crate::sky::sun_direction(effective_day_t);
-    let (mut horizon_col, zenith_col) = crate::sky::sky_colors(sun_factor);
-    if in_menu {
-        horizon_col = Color::srgb(0.022, 0.032, 0.072);
-    }
-    let golden = (1.0 - (sun_factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
-    let sun_col = Color::srgb(
-        1.0,
-        (0.86 + 0.14 * sun_factor) - golden * 0.14,
-        (0.72 + 0.28 * sun_factor) - golden * 0.28,
-    );
-
-    let light_dir = if in_menu {
-        Vec3::new(-0.35, 0.72, -0.59).normalize()
-    } else if raw_sun_dir.y > 0.0 {
-        raw_sun_dir.normalize_or_zero()
-    } else {
-        Vec3::new(-raw_sun_dir.x, (-raw_sun_dir.y).max(0.28), -raw_sun_dir.z).normalize_or_zero()
-    };
-
-    let sun_shadow_strength = if in_menu {
-        0.58
-    } else if raw_sun_dir.y > 0.0 {
-        let horizon_fade = (raw_sun_dir.y / 0.16).clamp(0.0, 1.0);
-        (0.84 * horizon_fade * (0.35 + 0.65 * sun_factor)).clamp(0.0, 0.86)
-    } else {
-        let moon_fade = ((-raw_sun_dir.y) / 0.22).clamp(0.0, 1.0);
-        0.22 * moon_fade
-    };
-
-    let sun_lin = if in_menu || raw_sun_dir.y <= 0.0 {
-        Color::srgb(0.55, 0.68, 0.96).to_linear()
-    } else {
-        sun_col.to_linear()
-    };
-    let zenith_lin = zenith_col.to_linear();
-    let horizon_lin = horizon_col.to_linear();
-    let fog_end = if in_menu {
-        64.0
-    } else {
-        (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0)
-    };
-
-    let mode = active_mode();
-    let want_shadows = mode == RenderEngineMode::RtShadows && settings.0.shadows_enabled;
-    let want_refl = rt_reflections_active();
-    let solari_gi = mode.uses_solari_gi();
-    let elapsed = time.elapsed_secs();
-
-    for mut rt in &mut cameras {
-        rt.sun_dir = light_dir;
-        rt.sun_factor = if in_menu { 0.72 } else { sun_factor };
-        rt.sun_color = Vec3::new(sun_lin.red, sun_lin.green, sun_lin.blue);
-        rt.sun_shadow_strength = sun_shadow_strength;
-        rt.sky_zenith = Vec3::new(zenith_lin.red, zenith_lin.green, zenith_lin.blue);
-        rt.elapsed_time = elapsed;
-        rt.sky_horizon = Vec3::new(horizon_lin.red, horizon_lin.green, horizon_lin.blue);
-        rt.fog_end = fog_end;
-        rt.rt_shadows_enabled = want_shadows;
-        rt.rt_reflections_enabled = want_refl;
-        rt.solari_gi_active = solari_gi;
-        rt.frame_index = *frame_counter;
     }
 }
 

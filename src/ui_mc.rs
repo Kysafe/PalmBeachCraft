@@ -621,7 +621,7 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_setting_btn(r, OptionId::Shadows, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::RtReflections, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::Bloom, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -889,19 +889,30 @@ pub fn spawn_water_panel(commands: &mut Commands) {
         mc_row(
             root,
             OptionId::ShaderEffect(ShaderEffect::WaterSsr),
-            OptionId::RtReflections,
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::WaterDepth),
             OptionId::ShaderEffect(ShaderEffect::Underwater),
         );
         mc_row(
             root,
+            OptionId::ShaderEffect(ShaderEffect::WaterDepth),
             OptionId::ShaderEffect(ShaderEffect::Caustics),
-            OptionId::CausticsThreshold,
         );
-        mc_row(root, OptionId::CausticsBrightness, OptionId::CausticsSpeed);
+        mc_row(
+            root,
+            OptionId::CausticsThreshold,
+            OptionId::CausticsBrightness,
+        );
+        root.spawn(Node {
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|r| {
+            mc_setting_btn(r, OptionId::CausticsSpeed, HALF, false, 0.0);
+            r.spawn(Node {
+                width: Val::Px(HALF),
+                height: Val::Px(40.0),
+                ..default()
+            });
+        });
         mc_done(root, McNav::BackToVideo);
     });
 }

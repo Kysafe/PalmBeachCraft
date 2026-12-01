@@ -743,7 +743,10 @@ fn setup(
             ..default()
         },
         Bloom {
-            intensity: if shader_state.enabled && settings.0.bloom_enabled {
+            intensity: if shader_state.enabled
+                && settings.0.bloom_enabled
+                && !render_engine::ultra_active()
+            {
                 bloom_intensity
             } else {
                 0.0
@@ -771,7 +774,7 @@ fn setup(
     render_engine::configure_camera(&mut cam, &settings.0);
     let fsr_active = render_engine::fsr_active_for(&settings.0);
     let mb_mode = settings.0.motion_blur_mode();
-    if !fsr_active && mb_mode != MotionBlurMode::Off {
+    if !fsr_active && mb_mode != MotionBlurMode::Off && !render_engine::ultra_active() {
         cam.insert(MotionBlur {
             shutter_angle: mb_mode.shutter_angle(),
             samples: mb_mode.samples(),
@@ -805,7 +808,7 @@ fn setup(
         });
     }
 
-    let sun_shadows = settings.0.shadows_enabled && !render_engine::rt_shadows_active();
+    let sun_shadows = settings.0.shadows_enabled && !render_engine::ultra_active();
     let mut sun = commands.spawn((
         DirectionalLight {
             illuminance: 6000.0,
@@ -937,7 +940,6 @@ fn setup(
 
     let use_water_ssr = shader_state.enabled
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
-        && !render_engine::rt_reflections_active()
         && !render_engine::fsr_active_for(&settings.0);
     let water_effects = if use_water_ssr {
         active_effects
@@ -1586,7 +1588,6 @@ fn update_shader_uniforms(
     let ambient_light = settings.0.ambient_light.clamp(0.0, 2.0);
     let use_water_ssr = shader_state.enabled
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
-        && !render_engine::rt_reflections_active()
         && !render_engine::fsr_active_for(&settings.0);
 
     if shader_state.is_changed()
@@ -1643,7 +1644,10 @@ fn update_shader_uniforms(
 
     if shader_state.is_changed() || settings.is_changed() {
         if let Ok(mut bloom) = blooms.single_mut() {
-            bloom.intensity = if shader_state.enabled && settings.0.bloom_enabled {
+            bloom.intensity = if shader_state.enabled
+                && settings.0.bloom_enabled
+                && !render_engine::ultra_active()
+            {
                 bloom_intensity
             } else {
                 0.0
@@ -1839,7 +1843,7 @@ fn sync_quality_profile(
         let mut ec = commands.entity(cam_entity);
         ec.insert(ShadowFilteringMethod::Gaussian);
 
-        if !fsr_active && mb_mode != MotionBlurMode::Off {
+        if !fsr_active && mb_mode != MotionBlurMode::Off && !render_engine::ultra_active() {
             ec.insert(MotionBlur {
                 shutter_angle: mb_mode.shutter_angle(),
                 samples: mb_mode.samples(),
@@ -1881,10 +1885,11 @@ fn sync_quality_profile(
         }
     }
 
-    let sun_shadows = settings.0.shadows_enabled && !render_engine::rt_shadows_active();
+    let sun_shadows = settings.0.shadows_enabled && !render_engine::ultra_active();
     for (sun_entity, mut light) in &mut suns {
-        // In RT Shadows shader mode, sun shadows are traced directly against the hardware BVH,
-        // skipping Bevy's cascade raster shadow pass completely.
+        // In Solari RT/PT modes sun shadows come from the ray-traced lighting,
+        // and in Ultra Performance the shadow pass is skipped entirely — in both
+        // cases Bevy's cascade raster shadow maps stay off.
         light.shadow_maps_enabled = sun_shadows;
         let mut ec = commands.entity(sun_entity);
         // Keep the cascade layout in step with the shadow-map size so weak GPUs

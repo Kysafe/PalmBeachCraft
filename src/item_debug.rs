@@ -354,7 +354,7 @@ fn save_report(
          seed: debug (0x{DEBUG_SHOWCASE_SEED:016X})\n\
          game_mode: creative\n\
          engine_mode: {:?}\n\
-         rt_reflections: {}\n\
+         raytracing: {}\n\
          fsr: {:?}\n\
          held_item: {TOOL_ITEM_ID}\n\
          item_id: {}\n\
@@ -368,7 +368,7 @@ fn save_report(
          {}\n",
         world.map(|w| w.name.as_str()).unwrap_or("<none>"),
         crate::render_engine::active_mode(),
-        crate::render_engine::rt_reflections_active(),
+        crate::render_engine::rt_active(),
         settings.fsr_mode_enum(),
         active.item_id,
         display_name(&active.item_id),
