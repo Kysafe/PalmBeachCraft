@@ -19,6 +19,7 @@ mod sky;
 mod ui_hud;
 mod ui_mc;
 mod wand;
+mod weather;
 mod world;
 
 use bevy::camera::{
@@ -714,6 +715,7 @@ fn main() {
         .insert_resource(ui_hud::FpsTracker::default())
         .insert_resource(ui_hud::CpuThreadTracker::default())
         .insert_resource(gpu_telemetry::GpuTelemetry::default())
+        .insert_resource(weather::WeatherState::default())
         .insert_resource(DayTime(1080.0))
         .insert_resource(ChunkStreamer::new(streamer_threads))
         .insert_resource(ChunkEntityMap::default())
@@ -900,6 +902,7 @@ fn main() {
                     .after(player::block_interaction)
                     .before(stream_chunks),
                 update_day_night,
+                weather::update_weather,
                 update_object_shadow_and_lod,
             ),
         )
@@ -907,7 +910,7 @@ fn main() {
             Update,
             (
                 sky::update_sky_dome,
-                update_shader_uniforms,
+                update_shader_uniforms.after(weather::update_weather),
                 sync_quality_profile,
                 sync_window_settings,
                 quick_save_shortcut,
@@ -1222,8 +1225,9 @@ fn setup(
                 effects: active_effects,
                 caustics_brightness,
                 lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
-                overdrive_wetness: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.72 } else { 0.0 },
-                rain_intensity: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.45 } else { 0.0 },
+                // Start sucho — deszcz przyjdzie losowo via WeatherState
+                overdrive_wetness: 0.0,
+                rain_intensity: 0.0,
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
@@ -1271,8 +1275,8 @@ fn setup(
                 effects: water_effects,
                 caustics_brightness,
                 lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
-                overdrive_wetness: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.72 } else { 0.0 },
-                rain_intensity: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.45 } else { 0.0 },
+                overdrive_wetness: 0.0,
+                rain_intensity: 0.0,
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
@@ -2186,12 +2190,15 @@ fn update_shader_uniforms(
     day_time: Res<DayTime>,
     shader_state: Res<shader_pack::ShaderPackState>,
     settings: Res<RuntimeSettings>,
+    weather: Res<weather::WeatherState>,
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
     cameras: Query<(Entity, Has<bevy::pbr::ScreenSpaceTransmission>), With<Camera3d>>,
     mut last_sun: Local<f32>,
     mut last_water_ssr: Local<Option<bool>>,
+    mut last_wet: Local<f32>,
+    mut last_rain: Local<f32>,
 ) {
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
@@ -2204,13 +2211,26 @@ fn update_shader_uniforms(
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
         && !render_engine::fsr_active_for(&settings.0);
 
+    // Kałuże Overdrive: tylko gdy tryb Overdrive + aktualny stan pogody (losowy deszcz).
+    // Poza Overdrive shader dostaje 0, żeby nie zaśmiecać innych presetów.
+    let is_overdrive = settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive;
+    let wet_raw = if is_overdrive { weather.wetness * 0.78 } else { 0.0 };
+    let rain_raw = if is_overdrive { weather.intensity } else { 0.0 };
+    let wet_changed = (wet_raw - *last_wet).abs() >= 0.005;
+    let rain_changed = (rain_raw - *last_rain).abs() >= 0.005;
+
     if shader_state.is_changed()
         || settings.is_changed()
+        || weather.is_changed()
+        || wet_changed
+        || rain_changed
         || *last_water_ssr != Some(use_water_ssr)
         || (sun_factor - *last_sun).abs() >= 0.002
     {
         *last_sun = sun_factor;
         *last_water_ssr = Some(use_water_ssr);
+        *last_wet = wet_raw;
+        *last_rain = rain_raw;
         // Water SSR samples the screen-space transmission texture, which Bevy only
         // populates (and binds as `view_transmission_texture`) when the camera has
         // `ScreenSpaceTransmission`.
@@ -2228,9 +2248,8 @@ fn update_shader_uniforms(
                     .remove::<bevy::pbr::ScreenSpaceTransmission>();
             }
         }
-        let is_overdrive = settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive;
-        let wet = if is_overdrive { 0.72 } else { 0.0 };
-        let rain = if is_overdrive { 0.45 } else { 0.0 };
+        let wet = wet_raw;
+        let rain = rain_raw;
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.extension.settings.enabled = enabled;

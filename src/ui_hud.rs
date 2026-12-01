@@ -4851,6 +4851,7 @@ pub struct HudReadContext<'w, 's> {
     inv_state: Res<'w, InventoryState>,
     audio: Res<'w, AudioState>,
     benchmark: Res<'w, crate::benchmark::BenchmarkState>,
+    weather: Res<'w, crate::weather::WeatherState>,
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
     primary_monitor:
         Query<'w, 's, &'static bevy::window::Monitor, With<bevy::window::PrimaryMonitor>>,
@@ -4908,6 +4909,7 @@ pub fn refresh_hud(
         inv_state,
         audio,
         benchmark,
+        weather,
         player_query,
         primary_monitor,
     } = ctx;
@@ -5280,6 +5282,13 @@ pub fn refresh_hud(
                         .map(monitor_output_label)
                         .unwrap_or_else(|| "Unknown".to_string());
 
+                    let weather_str = if weather.is_raining {
+                        format!("Rain {:.0}% wet {:.0}% #{} | Alt+R toggle", weather.intensity*100.0, weather.wetness*100.0, weather.rain_count)
+                    } else if weather.wetness > 0.01 {
+                        format!("Drying {:.0}% puddles | Next {:.0}s | Alt+R", weather.wetness*100.0, weather.next_check_secs())
+                    } else {
+                        format!("Dry | Next rain {:.0}s | Alt+R", weather.next_check_secs())
+                    };
                     let dbg = format!(
                         "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
                          FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
@@ -5288,6 +5297,7 @@ pub fn refresh_hud(
                          RAM: App {} | Sys: {}\n\
                          GPU: {} ({}) | Usage: {}\n\
                          VRAM: {}\n\
+                         Weather: {}\n\
                          Chunks: Vis {}/{} (Water {}/{}) | Loaded {} | Updating {} | Dirty {}\n\
                          XYZ: {:.1} / {:.1} / {:.1} | Chunk: {}, {} | Biome: {} | {:02}:{:02} ({})\n\
                          HP: {:.0}/20 | Hunger: {:.0}/20 | XP: Lvl {} | Hand: {}",
@@ -5315,6 +5325,7 @@ pub fn refresh_hud(
                         gpu_backend,
                         gpu_usage_str,
                         vram_str,
+                        weather_str,
                         vis_opaque,
                         tot_opaque,
                         vis_water,
