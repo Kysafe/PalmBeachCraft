@@ -12,10 +12,8 @@
 use bevy::asset::LoadState;
 use bevy::prelude::*;
 use bevy::text::FontSource;
-use bevy::ui_widgets::{
-    slider_self_update, Button, Slider, SliderPrecision, SliderRange, SliderThumb, SliderValue,
-    TrackClick,
-};
+use bevy::ui::RelativeCursorPosition;
+use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
 
 use crate::settings::ShaderEffect;
@@ -446,7 +444,22 @@ pub(crate) enum ChunkDistanceSlider {
 pub(crate) struct ChunkSliderPart;
 
 impl ChunkDistanceSlider {
-    // Use step 1 for Off on the detail slider; 2..=32 are radii.
+    // Step 1 is Off on the detail slider; 2..=32 are actual radii.
+    fn min(self) -> u8 {
+        match self {
+            Self::Render => 2,
+            Self::FullDetail => 1,
+        }
+    }
+
+    fn value_at(self, relative_x: f32) -> u8 {
+        const THUMB_WIDTH: f32 = 0.04;
+        let progress = ((relative_x + 0.5 - THUMB_WIDTH / 2.0) / (1.0 - THUMB_WIDTH))
+            .clamp(0.0, 1.0);
+        let min = f32::from(self.min());
+        (min + progress * (32.0 - min)).round() as u8
+    }
+
     fn value(self, settings: &crate::settings::GameSettings) -> u8 {
         match self {
             Self::Render => settings.render_distance.clamp(2, 32),
@@ -456,20 +469,10 @@ impl ChunkDistanceSlider {
 }
 
 fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceSlider) {
-    let min = match kind {
-        ChunkDistanceSlider::Render => 2.0,
-        ChunkDistanceSlider::FullDetail => 1.0,
-    };
     parent
         .spawn((
             kind,
-            Slider {
-                track_click: TrackClick::Snap,
-                ..default()
-            },
-            SliderRange::new(min, 32.0),
-            SliderValue(min),
-            SliderPrecision(0),
+            RelativeCursorPosition::default(),
             Node {
                 width: Val::Px(HALF),
                 height: Val::Px(40.0),
@@ -481,10 +484,8 @@ fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceS
             BackgroundColor(SLIDER_BG),
             BorderColor::all(Color::BLACK),
         ))
-        .observe(slider_self_update)
         .with_children(|children| {
             children.spawn((
-                SliderThumb,
                 ChunkSliderPart,
                 Node {
                     position_type: PositionType::Absolute,
@@ -499,44 +500,77 @@ fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceS
         });
 }
 
-pub fn sync_chunk_distance_sliders(
-    mut commands: Commands,
+#[derive(Clone, Copy)]
+pub(crate) struct ChunkSliderDrag {
+    entity: Entity,
+    kind: ChunkDistanceSlider,
+    value: u8,
+}
+
+pub(crate) fn sync_chunk_distance_sliders(
     ui: Res<McUiState>,
     mut settings: ResMut<RuntimeSettings>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut was_open: Local<bool>,
-    sliders: Query<(Entity, &ChunkDistanceSlider, &SliderValue, &SliderRange, &Children)>,
+    mut drag: Local<Option<ChunkSliderDrag>>,
+    sliders: Query<(Entity, &ChunkDistanceSlider, &RelativeCursorPosition, &Children)>,
     mut parts: Query<(&mut Node, Option<&mut Text>), With<ChunkSliderPart>>,
 ) {
     if ui.panel != Some(McPanel::Video) {
-        *was_open = false;
+        *drag = None;
         return;
     }
-    let opening = !*was_open;
-    *was_open = true;
-    let mut changed = false;
-    for (entity, kind, slider, range, parts_ids) in &sliders {
-        let value = if opening {
-            let value = kind.value(&settings.0);
-            commands.entity(entity).insert(SliderValue(f32::from(value)));
-            value
-        } else {
-            range.clamp(slider.0).round() as u8
-        };
-        let detail = if value == 1 { 0 } else { value };
-        if !opening && !mouse.pressed(MouseButton::Left) && value != kind.value(&settings.0) {
-            match kind {
-                ChunkDistanceSlider::Render => settings.0.render_distance = value,
-                ChunkDistanceSlider::FullDetail => settings.0.terrain_detail_distance = detail,
+
+    // Use Bevy's UI-relative mouse position directly. These controls should not
+    // depend on widget picking/ValueChange events to begin or finish a drag.
+    if mouse.just_pressed(MouseButton::Left) {
+        *drag = sliders.iter().find_map(|(entity, &kind, cursor, _)| {
+            let position = cursor.normalized.filter(|position| position.x.is_finite())?;
+            cursor.cursor_over().then(|| ChunkSliderDrag {
+                entity,
+                kind,
+                value: kind.value_at(position.x),
+            })
+        });
+    }
+    if let Some(active) = drag.as_mut() {
+        if mouse.pressed(MouseButton::Left) {
+            if let Ok((_, _, cursor, _)) = sliders.get(active.entity) {
+                if let Some(position) = cursor.normalized.filter(|position| position.x.is_finite()) {
+                    active.value = active.kind.value_at(position.x);
+                }
             }
-            changed = true;
         }
+    }
+    // Apply and save once after release, rather than rebuilding terrain while
+    // the user drags through intermediate values.
+    if !mouse.pressed(MouseButton::Left) {
+        if let Some(finished) = drag.take() {
+            if finished.value != finished.kind.value(&settings.0) {
+                match finished.kind {
+                    ChunkDistanceSlider::Render => settings.0.render_distance = finished.value,
+                    ChunkDistanceSlider::FullDetail => {
+                        settings.0.terrain_detail_distance = if finished.value == 1 { 0 } else { finished.value };
+                    }
+                }
+                if let Err(error) = settings.0.save("settings.json") {
+                    bevy::log::warn!("Could not save chunk distances: {error}");
+                }
+            }
+        }
+    }
+
+    for (entity, &kind, _, parts_ids) in &sliders {
+        let value = drag
+            .as_ref()
+            .filter(|active| active.entity == entity)
+            .map_or_else(|| kind.value(&settings.0), |active| active.value);
+        let detail = if value == 1 { 0 } else { value };
         let label = match kind {
             ChunkDistanceSlider::Render => format!("Zasięg renderowania: {value}"),
             ChunkDistanceSlider::FullDetail if detail == 0 => "Pełny detal: cały zasięg".into(),
             ChunkDistanceSlider::FullDetail => format!("Pełny detal: {detail} chunków"),
         };
-        let progress = (f32::from(value) - range.start()) / range.span();
+        let progress = f32::from(value - kind.min()) / f32::from(32 - kind.min());
         for child in parts_ids.iter() {
             if let Ok((mut node, text)) = parts.get_mut(child) {
                 if let Some(mut text) = text {
@@ -552,11 +586,18 @@ pub fn sync_chunk_distance_sliders(
             }
         }
     }
-    if changed {
-        if let Err(error) = settings.0.save("settings.json") {
-            bevy::log::warn!("Could not save chunk distances: {error}");
-        }
-    }
+}
+
+#[cfg(test)]
+#[test]
+fn chunk_sliders_map_center_and_clamp_drag_to_endpoints() {
+    let render = ChunkDistanceSlider::Render;
+    assert_eq!(render.value_at(-1.0), 2);
+    assert_eq!(render.value_at(0.0), 17);
+    assert_eq!(render.value_at(1.0), 32);
+    let detail = ChunkDistanceSlider::FullDetail;
+    assert_eq!(detail.value_at(-0.5), 1);
+    assert_eq!(detail.value_at(0.5), 32);
 }
 
 fn header(parent: &mut ChildSpawnerCommands, text: &str) {
@@ -1305,15 +1346,16 @@ pub fn setup_mc_panels(mut commands: Commands) {
     spawn_shafts_panel(&mut commands);
     spawn_water_panel(&mut commands);
 
-    // Tooltip opisu opcji — spawnowany NA KOŃCU, więc rysuje się nad wszystkimi panelami.
+    // Standalone, click-through overlay: settings scroll containers cannot clip it.
     commands
         .spawn((
             crate::ui_hud::OptionTooltip,
+            GlobalZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
-                max_width: Val::Px(440.0),
+                width: Val::Px(440.0),
                 padding: UiRect::all(Val::Px(8.0)),
                 border: UiRect::all(Val::Px(1.5)),
                 ..default()
@@ -1325,6 +1367,7 @@ pub fn setup_mc_panels(mut commands: Commands) {
         ))
         .with_children(|tip| {
             tip.spawn((
+                crate::ui_hud::OptionTooltipText,
                 Text::new(""),
                 TextFont {
                     font_size: FontSize::Px(15.0),
