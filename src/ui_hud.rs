@@ -5840,9 +5840,9 @@ fn option_impact_badge(
     let shaders_on = s.shaders_enabled && shader_state.enabled;
     let sq = s.solari_quality(s.render_engine_mode());
 
-    // Specjalny tag dla najmocniejszego presetu Solari — zamiast [---] dajemy [💀] na czarno
+    // Specjalny tag dla najmocniejszego presetu Solari — zamiast [---] dajemy [BOSS] na czarno (ASCII zamiast emoji 💀)
     if id == OptionId::SolariPreset && sq.preset == 3 {
-        return Some(("[💀]", BLACK));
+        return Some(("[BOSS]", BLACK));
     }
 
     // Tylko opcje graficzne / wydajnościowe dostają odznakę.
@@ -6000,6 +6000,7 @@ fn option_impact_badge(
                 2 => 1,
                 4 => -1,
                 8 => -3,
+                12 => -3, // Overdrive 12 próbek
                 _ => 0,
             }
         }
@@ -6010,6 +6011,7 @@ fn option_impact_badge(
             3 => -1,
             4 => -2,
             5 => -3,
+            7 => -3, // Overdrive 7 odbić
             _ => 0,
         },
         OptionId::SolariRestir => match sq.restir {
@@ -6022,6 +6024,7 @@ fn option_impact_badge(
             2 => 0,
             3 => -1,
             4 => -2,
+            5 => -3, // Overdrive 96k
             _ => 0,
         },
         OptionId::SolariGiDistance => match sq.gi_distance {
@@ -6029,6 +6032,7 @@ fn option_impact_badge(
             96 => 0,
             144 => -1,
             192 => -2,
+            255 => -3, // Overdrive 255m
             _ => 0,
         },
         OptionId::SolariRtShadows => if sq.rt_shadows { -2 } else { 2 },
@@ -6137,6 +6141,7 @@ fn format_option_label(
                         2 => tr(lang, "Medium", "Średni"),
                         3 => tr(lang, "High", "Wysoki"),
                         4 => tr(lang, "Ultra", "Ultra"),
+                        5 => "Overdrive",
                         _ => "Auto",
                     };
                     format!("{}: {v}", tr(lang, "World Cache", "Cache świata"))
@@ -8066,7 +8071,7 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             let choices = [
                 (RenderEngineMode::Raster, "Future+ — standard lighting with modern effects.", "Future+ — standardowe oświetlenie z nowoczesnymi efektami.", 0),
                 (RenderEngineMode::UltraPerformance, "Compatibility — lightest; disables shadows/shaders/FSR.", "Compatibility — najlżejszy; wyłącza cienie/shadery/FSR.", 3i8),
-                (RenderEngineMode::Raytracing, "Solari RT — raytraced GI; Max preset is Pathtracing Overdrive [💀].", "Solari RT — GI śledzone promieniami; Max preset to Pathtracing Overdrive [💀].", -3),
+                (RenderEngineMode::Raytracing, "Solari RT — raytraced GI; Max preset is Pathtracing Overdrive [BOSS].", "Solari RT — GI śledzone promieniami; Max preset to Pathtracing Overdrive [BOSS].", -3),
             ];
             return choices.iter().map(|&(mode, en, pl, s)| {
                 format!("{} {} — {}", desc_badge(s), mode.label_localized(lang), tr(lang, en, pl))
@@ -8113,8 +8118,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Odszumianie i akumulacja czasowa RT/PT (Auto [0] / Czasowe [-] / Silne [--] / Wył. [+]). Silne wygładza szum przy niskich próbkach.",
         ),
         OptionId::SolariPreset => tr(lang,
-            "Quick Solari RT preset (Lite [++] / Balance [0] / Pathtracing Overdrive [💀]). Max = Pathtracing Overdrive — 12 samples, 7 bounces, 96k cache, 255m — beats Cyberpunk.",
-            "Szybki preset Solari RT (Lite [++] / Balance [0] / Pathtracing Overdrive [💀]). Max = Pathtracing Overdrive — 12 próbek, 7 odbić, 96k cache, 255m — przebija Cyberpunka.",
+            "Quick Solari RT preset (Lite [++] / Balance [0] / Pathtracing Overdrive [BOSS]). Max = Pathtracing Overdrive — 12 samples, 7 bounces, 96k cache, 255m — beats Cyberpunk.",
+            "Szybki preset Solari RT (Lite [++] / Balance [0] / Pathtracing Overdrive [BOSS]). Max = Pathtracing Overdrive — 12 próbek, 7 odbić, 96k cache, 255m — przebija Cyberpunka.",
         ),
         OptionId::ChunkUpdateLimit => tr(lang,
             "Per-frame chunk update / mesh build limit (1 [+] / 2 [0] / 4 [-] / 6 [--] / 8 [---] / 10 [---]). Higher loads chunks faster but can cause frame spikes.",
