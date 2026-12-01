@@ -2533,6 +2533,7 @@ pub fn setup_ui(
                                 .spawn(Node {
                                     position_type: PositionType::Relative,
                                     width: Val::Px(900.0),
+                                    max_width: Val::Vw(88.0),
                                     height: Val::Px(94.0),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
@@ -2544,8 +2545,10 @@ pub fn setup_ui(
                                             asset_server.load("textures/Logo/mainscreen.png"),
                                         ),
                                         Node {
-                                            width: Val::Px(900.0),
-                                            height: Val::Px(94.0),
+                                            width: Val::Percent(100.0),
+                                            max_width: Val::Px(900.0),
+                                            height: Val::Auto,
+                                            aspect_ratio: Some(900.0 / 94.0),
                                             ..default()
                                         },
                                     ));
@@ -2555,6 +2558,7 @@ pub fn setup_ui(
                                 .spawn(Node {
                                     position_type: PositionType::Relative,
                                     width: Val::Px(640.0),
+                                    max_width: Val::Vw(72.0),
                                     height: Val::Px(78.0),
                                     margin: UiRect::top(Val::Px(3.0)),
                                     ..default()
@@ -2565,8 +2569,10 @@ pub fn setup_ui(
                                             asset_server.load("textures/Logo/edition.png"),
                                         ),
                                         Node {
-                                            width: Val::Px(640.0),
-                                            height: Val::Px(78.0),
+                                            width: Val::Percent(100.0),
+                                            max_width: Val::Px(640.0),
+                                            height: Val::Auto,
+                                            aspect_ratio: Some(640.0 / 78.0),
                                             ..default()
                                         },
                                     ));
@@ -7837,9 +7843,13 @@ pub fn update_title_effects(
     {
         return;
     }
+    // Auto-HUD już skaluje UI przez `UiScale`; dodatkowe skalowanie tytułu
+    // musi być łagodne, inaczej guziki są „zdecydowanie zbyt duże”.
+    // Dawne (h/720).clamp(0.75,1.85) razy UiScale dawało >1.5 na FullHD.
+    // Nowe: bazujemy na 900px (docelowy layout) i tnący górę do ~0.9.
     let scale = windows
         .single()
-        .map(|w| (w.height() / 720.0).clamp(0.75, 1.85))
+        .map(|w| (w.height() / 900.0).clamp(0.58, 0.92))
         .unwrap_or(1.0);
     let pulse = 1.0 + (time.elapsed_secs() * 6.0).sin().abs() * 0.08;
 
