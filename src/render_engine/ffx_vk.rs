@@ -964,7 +964,11 @@ mod imp {
                     version_desc.version = FFX_UPSCALER_VERSION;
                     used_version = FFX_UPSCALER_VERSION;
                     handle = ptr::null_mut();
-                    rc = (self.api.create_context)(&mut handle, &mut create_desc.header, ptr::null());
+                    rc = (self.api.create_context)(
+                        &mut handle,
+                        &mut create_desc.header,
+                        ptr::null(),
+                    );
                 }
                 if rc != FFX_API_RETURN_OK || handle.is_null() {
                     warn!(
@@ -1487,9 +1491,12 @@ mod imp {
                         if let Some(old_ctx) = guard.views.remove(&entity) {
                             guard.destroy_view_context(old_ctx);
                         }
-                        if let Some(new_ctx) =
-                            guard.create_view_context(render_size, upscale_size, false, wanted_version)
-                        {
+                        if let Some(new_ctx) = guard.create_view_context(
+                            render_size,
+                            upscale_size,
+                            false,
+                            wanted_version,
+                        ) {
                             guard.views.insert(entity, new_ctx);
                         }
                     }

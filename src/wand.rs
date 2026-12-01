@@ -292,11 +292,7 @@ fn schematic_name(block: Block) -> String {
     }
 }
 
-fn collect_selection(
-    world: &VoxelWorld,
-    min: IVec3,
-    max: IVec3,
-) -> Result<SelectionData, String> {
+fn collect_selection(world: &VoxelWorld, min: IVec3, max: IVec3) -> Result<SelectionData, String> {
     let dims = max - min + IVec3::ONE;
     if dims.x <= 0 || dims.y <= 0 || dims.z <= 0 {
         return Err("pusty obszar".to_string());
@@ -431,7 +427,10 @@ fn build_schematic_nbt(name: &str, data: &SelectionData, date_ms: i64) -> Vec<u8
         ("Width".to_string(), Nbt::Short(data.dims.x as i16)),
         ("Height".to_string(), Nbt::Short(data.dims.y as i16)),
         ("Length".to_string(), Nbt::Short(data.dims.z as i16)),
-        ("PaletteMax".to_string(), Nbt::Int(data.palette.len() as i32)),
+        (
+            "PaletteMax".to_string(),
+            Nbt::Int(data.palette.len() as i32),
+        ),
         ("Palette".to_string(), palette),
         ("BlockData".to_string(), Nbt::ByteArray(block_data)),
         (
@@ -442,10 +441,7 @@ fn build_schematic_nbt(name: &str, data: &SelectionData, date_ms: i64) -> Vec<u8
             "Metadata".to_string(),
             Nbt::Compound(vec![
                 ("Name".to_string(), Nbt::Str(name.to_string())),
-                (
-                    "Author".to_string(),
-                    Nbt::Str("PalmBeachCraft".to_string()),
-                ),
+                ("Author".to_string(), Nbt::Str("PalmBeachCraft".to_string())),
                 ("Date".to_string(), Nbt::Long(date_ms)),
             ]),
         ),
@@ -487,7 +483,11 @@ fn stamp(unix_secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    let (hh, mm, ss) = (secs_of_day / 3600, (secs_of_day / 60) % 60, secs_of_day % 60);
+    let (hh, mm, ss) = (
+        secs_of_day / 3600,
+        (secs_of_day / 60) % 60,
+        secs_of_day % 60,
+    );
     format!("{y:04}{m:02}{d:02}_{hh:02}{mm:02}{ss:02}")
 }
 
@@ -556,8 +556,12 @@ mod tests {
     fn schematic_bytes_hold_palette_and_block_data() {
         let raw = build_schematic_nbt("wand_test", &data_2x2x2(), 1_700_000_000_000);
         // Paleta trafia do NBT jako klucze.
-        assert!(raw.windows("minecraft:stone".len()).any(|w| w == b"minecraft:stone"));
-        assert!(raw.windows("minecraft:dirt".len()).any(|w| w == b"minecraft:dirt"));
+        assert!(raw
+            .windows("minecraft:stone".len())
+            .any(|w| w == b"minecraft:stone"));
+        assert!(raw
+            .windows("minecraft:dirt".len())
+            .any(|w| w == b"minecraft:dirt"));
         // BlockData = VarInt indeksów 0,1,0,1,1,0,1,0 (każdy < 128 → jeden bajt).
         assert!(raw.windows(8).any(|w| w == [0u8, 1, 0, 1, 1, 0, 1, 0]));
         // Width = Short(2) tuż po nazwie pola.
