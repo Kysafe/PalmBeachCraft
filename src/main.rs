@@ -2211,9 +2211,14 @@ fn update_shader_uniforms(
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
         && !render_engine::fsr_active_for(&settings.0);
 
-    // Kałuże Overdrive: tylko gdy tryb Overdrive + aktualny stan pogody (losowy deszcz).
-    // Poza Overdrive shader dostaje 0, żeby nie zaśmiecać innych presetów.
-    let is_overdrive = settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive;
+    // Kałuże: tylko gdy Solari RT preset = Pathtracing Overdrive (Max) + losowy deszcz.
+    // Legacy Overdrive engine też zaliczamy dla migracji.
+    let mode = settings.0.render_engine_mode();
+    let is_overdrive = mode == crate::settings::RenderEngineMode::Overdrive
+        || (mode == crate::settings::RenderEngineMode::Raytracing
+            && settings.0.solari_quality(mode).preset == 3)
+        || (mode == crate::settings::RenderEngineMode::Pathtracing
+            && settings.0.solari_quality(mode).preset == 3);
     let wet_raw = if is_overdrive { weather.wetness * 0.78 } else { 0.0 };
     let rain_raw = if is_overdrive { weather.intensity } else { 0.0 };
     let wet_changed = (wet_raw - *last_wet).abs() >= 0.005;

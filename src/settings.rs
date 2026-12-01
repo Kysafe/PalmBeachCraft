@@ -345,23 +345,22 @@ impl GraphicsApi {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RenderEngineMode {
     #[default]
-    Raster,
-    UltraPerformance,
-    Raytracing,
-    /// Legacy — nie jest już wybieralny w UI („Normalny / Szybki / Solari RT”).
-    /// Pozostaje dla wczytania starych `settings.json`; zostanie zmigrowany na `Raytracing`.
+    Raster, // Future+ — raster forward+
+    UltraPerformance, // Compatibility — najlżejszy
+    Raytracing,       // Solari RT
+    /// Legacy — stary Pathtracing jako osobny silnik, teraz Max preset = Pathtracing Overdrive.
     Pathtracing,
-    /// PathTracing Overdrive — foto-tryb żeby przebić Cyberpunka: 7 odbić, 12+ próbek, RT cienie/odbicia, wolumetria.
+    /// Legacy Overdrive engine — teraz max preset Raytracingu (Pathtracing Overdrive), zostaje dla migracji starych save'ów.
     Overdrive,
 }
 
 impl RenderEngineMode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            // Legacy hybrid-RT name from old settings files: that mode is gone,
-            // fall back to plain raster (it looked like raster anyway).
             "rtshadows" | "rt_shadows" | "shadows_rt" | "shadowsrt" | "shadows" => Self::Raster,
-            "compatibility" | "ultra" | "ultraperformance" | "ultra_performance" | "performance" | "fast"
+            // Nowe nazwy silników: Future+ i Compatibility
+            "future" | "future+" | "futureplus" | "future_plus" | "raster" | "normal" | "normalny" => Self::Raster,
+            "compatibility" | "compat" | "compat+" | "ultra" | "ultraperformance" | "ultra_performance" | "performance" | "fast"
             | "potato" => Self::UltraPerformance,
             "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
             "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
@@ -382,25 +381,26 @@ impl RenderEngineMode {
 
     pub fn label_localized(self, lang: UiLanguage) -> &'static str {
         match self {
+            // W UI mają być 3: Future+ / Compatibility / Solari RT
             Self::Raster => match lang {
-                UiLanguage::En => "Normal Engine",
-                UiLanguage::Pl => "Normalny silnik",
+                UiLanguage::En => "Future+",
+                UiLanguage::Pl => "Future+",
             },
             Self::UltraPerformance => match lang {
-                UiLanguage::En => "Fast Engine",
-                UiLanguage::Pl => "Szybki silnik",
+                UiLanguage::En => "Compatibility",
+                UiLanguage::Pl => "Compatibility",
             },
             Self::Raytracing => match lang {
-                UiLanguage::En => "Solari RT Engine",
-                UiLanguage::Pl => "Silnik Solari RT",
+                UiLanguage::En => "Solari RT",
+                UiLanguage::Pl => "Solari RT",
             },
             Self::Pathtracing => match lang {
-                UiLanguage::En => "Solari RT Engine (Path Tracing)",
-                UiLanguage::Pl => "Silnik Solari RT (Path Tracing)",
+                UiLanguage::En => "Solari RT (Path Tracing)",
+                UiLanguage::Pl => "Solari RT (Path Tracing)",
             },
             Self::Overdrive => match lang {
-                UiLanguage::En => "PathTracing Overdrive",
-                UiLanguage::Pl => "PathTracing Overdrive",
+                UiLanguage::En => "Pathtracing Overdrive",
+                UiLanguage::Pl => "Pathtracing Overdrive",
             },
         }
     }
@@ -414,16 +414,15 @@ impl RenderEngineMode {
     }
 
     pub fn step(self, forward: bool) -> Self {
-        // UI: Normalny / Szybki / Solari RT / Overdrive (foto-tryb żeby przebić Cyberpunka)
-        const ALL: [RenderEngineMode; 4] = [
+        // UI: 3 silniki — Future+ / Compatibility / Solari RT (Overdrive jest presetem Max w Solari RT)
+        const ALL: [RenderEngineMode; 3] = [
             RenderEngineMode::Raster,
             RenderEngineMode::UltraPerformance,
             RenderEngineMode::Raytracing,
-            RenderEngineMode::Overdrive,
         ];
-        // Legacy Pathtracing traktujemy jako Raytracing w cyklu.
+        // Legacy Pathtracing/Overdrive traktujemy jako Solari RT w cyklu.
         let cur = match self {
-            Self::Pathtracing => Self::Raytracing,
+            Self::Pathtracing | Self::Overdrive => Self::Raytracing,
             other => other,
         };
         let idx = ALL.iter().position(|&m| m == cur).unwrap_or(0);
@@ -710,13 +709,13 @@ impl SolariQuality {
                 self.rt_colored_glass = true;
             }
             (false, 3) => {
-                // RT Ultra = Path Tracing (wyznacznik totalnej mocy graficznej)
-                self.primary = 8;
+                // Max preset = Pathtracing Overdrive — przebija Cyberpunka: 12 próbek, 7 odbić, cache 96k, 255m
+                self.primary = 12;
                 self.secondary = 8;
-                self.bounces = 5;
+                self.bounces = 7;
                 self.restir = 1;
-                self.world_cache = 4;
-                self.gi_distance = 192;
+                self.world_cache = 5;
+                self.gi_distance = 255;
                 self.denoiser = 1;
                 self.rt_shadows = true;
                 self.rt_reflections = true;
@@ -747,12 +746,13 @@ impl SolariQuality {
                 self.rt_colored_glass = true;
             }
             (true, 3) => {
-                self.primary = 8;
+                // Legacy PT Max też jako Overdrive
+                self.primary = 12;
                 self.secondary = 8;
-                self.bounces = 5;
+                self.bounces = 7;
                 self.restir = 1;
-                self.world_cache = 4;
-                self.gi_distance = 192;
+                self.world_cache = 5;
+                self.gi_distance = 255;
                 self.denoiser = 1;
                 self.rt_shadows = true;
                 self.rt_reflections = true;
@@ -1034,9 +1034,9 @@ impl GameSettings {
         settings.fsr_version = FsrVersion::parse(&settings.fsr_version).as_str().into();
         settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
         settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
-        // Migracja: stary Pathtracing nie jest już osobnym silnikiem — staje się Raytracing + preset Max (Path Tracing jako wyznacznik mocy)
+        // Migracja: stary Pathtracing/Overdrive — staje się Raytracing + preset Max (Path Tracing jako wyznacznik mocy)
         let parsed_engine = RenderEngineMode::parse(&settings.render_engine);
-        if parsed_engine == RenderEngineMode::Pathtracing {
+        if parsed_engine == RenderEngineMode::Pathtracing || parsed_engine == RenderEngineMode::Overdrive {
             settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
             // Jeśli użytkownik miał PT jako silnik, przenieś jego jakość PT na RT jako Max, jeśli RT było domyślne
             if settings.solari_rt.preset == 0 && settings.solari_pt.preset != 0 {
