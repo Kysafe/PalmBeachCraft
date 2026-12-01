@@ -237,45 +237,51 @@ pub fn photo_mode_controls(
                       mut session: ResMut<crate::GameSession>| {
                     match event.image.clone().try_into_dynamic() {
                         Ok(image) => {
-                            match image.save(&path) {
-                                Ok(()) => println!("Screenshot saved to {}", path.display()),
-                                Err(err) => {
-                                    eprintln!(
-                                        "Could not save screenshot to {}: {err}",
-                                        path.display()
-                                    )
-                                }
-                            }
-                            if let Some(thumbnail_path) = thumbnail_path.as_ref() {
-                                if let Some(parent) = thumbnail_path.parent() {
-                                    if let Err(err) = std::fs::create_dir_all(parent) {
+                            if !crate::save_load::thumbnail_has_scene(&image) {
+                                eprintln!("Screenshot was blank; no files were overwritten");
+                                session.status_message =
+                                    "Screenshot was blank; no files were overwritten.".to_string();
+                            } else {
+                                match image.save(&path) {
+                                    Ok(()) => println!("Screenshot saved to {}", path.display()),
+                                    Err(err) => {
                                         eprintln!(
-                                            "Could not create world thumbnail directory: {err}"
-                                        );
-                                        session.status_message =
-                                            format!("Thumbnail capture failed: {err}");
-                                    } else {
-                                        let thumbnail = image.resize_to_fill(
-                                            480,
-                                            270,
-                                            image::imageops::FilterType::Triangle,
-                                        );
-                                        match thumbnail.save(&thumbnail_path) {
-                                            Ok(()) => {
-                                                println!(
-                                                    "Updated world thumbnail at {}",
-                                                    thumbnail_path.display()
-                                                );
-                                                session.status_message =
-                                                    "World thumbnail updated.".to_string();
-                                            }
-                                            Err(err) => {
-                                                eprintln!(
-                                                    "Could not save world thumbnail to {}: {err}",
-                                                    thumbnail_path.display()
-                                                );
-                                                session.status_message =
-                                                    format!("Thumbnail capture failed: {err}");
+                                            "Could not save screenshot to {}: {err}",
+                                            path.display()
+                                        )
+                                    }
+                                }
+                                if let Some(thumbnail_path) = thumbnail_path.as_ref() {
+                                    if let Some(parent) = thumbnail_path.parent() {
+                                        if let Err(err) = std::fs::create_dir_all(parent) {
+                                            eprintln!(
+                                                "Could not create world thumbnail directory: {err}"
+                                            );
+                                            session.status_message =
+                                                format!("Thumbnail capture failed: {err}");
+                                        } else {
+                                            let thumbnail = image.resize_to_fill(
+                                                480,
+                                                270,
+                                                image::imageops::FilterType::Triangle,
+                                            );
+                                            match thumbnail.save(&thumbnail_path) {
+                                                Ok(()) => {
+                                                    println!(
+                                                        "Updated world thumbnail at {}",
+                                                        thumbnail_path.display()
+                                                    );
+                                                    session.status_message =
+                                                        "World thumbnail updated.".to_string();
+                                                }
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "Could not save world thumbnail to {}: {err}",
+                                                        thumbnail_path.display()
+                                                    );
+                                                    session.status_message =
+                                                        format!("Thumbnail capture failed: {err}");
+                                                }
                                             }
                                         }
                                     }

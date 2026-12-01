@@ -4731,6 +4731,7 @@ pub fn pause_menu_actions(
                     Ok(()) => {
                         session.status_message = "World saved!".to_string();
                         session.thumbnail_capture_attempts = 0;
+                        session.thumbnail_capture_retry_delay = 0.0;
                         session.thumbnail_capture_requested = true;
                     }
                     Err(err) => session.status_message = format!("Save error: {err}"),
@@ -4752,6 +4753,7 @@ pub fn pause_menu_actions(
                 }
                 session.returning_to_title = true;
                 session.thumbnail_capture_attempts = 0;
+                session.thumbnail_capture_retry_delay = 0.0;
                 session.thumbnail_capture_requested = true;
                 session.return_thumbnail_ready = false;
                 return;

@@ -154,6 +154,7 @@ pub struct GameSession {
     pub thumbnail_capture_in_flight: bool,
     pub thumbnail_capture_attempts: u8,
     pub thumbnail_capture_elapsed: f32,
+    pub thumbnail_capture_retry_delay: f32,
     pub return_thumbnail_ready: bool,
     pub photo_mode_active: bool,
     pub active_world: Option<save_load::WorldMetadata>,
@@ -190,6 +191,7 @@ impl Default for GameSession {
             thumbnail_capture_in_flight: false,
             thumbnail_capture_attempts: 0,
             thumbnail_capture_elapsed: 0.0,
+            thumbnail_capture_retry_delay: 0.0,
             return_thumbnail_ready: false,
             photo_mode_active: false,
             active_world: None,
@@ -1305,6 +1307,7 @@ pub fn enter_main_menu_microscene(
     session.thumbnail_capture_in_flight = false;
     session.thumbnail_capture_attempts = 0;
     session.thumbnail_capture_elapsed = 0.0;
+    session.thumbnail_capture_retry_delay = 0.0;
     session.return_thumbnail_ready = false;
     session.photo_mode_active = false;
     session.screen = AppScreen::MainMenu;
@@ -1617,7 +1620,7 @@ fn capture_world_thumbnail(
     mut commands: Commands,
     mut capture: Local<Option<(String, f32, bool)>>,
 ) {
-    const REFRESH_INTERVAL: f32 = 30.0;
+    const INITIAL_CAPTURE_DELAY: f32 = 3.0;
 
     if session.thumbnail_capture_in_flight {
         session.thumbnail_capture_elapsed += time.delta_secs();
@@ -1629,6 +1632,7 @@ fn capture_world_thumbnail(
                 session.thumbnail_capture_attempts.saturating_add(1);
             if session.thumbnail_capture_attempts < 3 {
                 session.thumbnail_capture_requested = true;
+                session.thumbnail_capture_retry_delay = 1.0;
             } else {
                 session.thumbnail_capture_requested = false;
                 session.thumbnail_capture_attempts = 0;
@@ -1641,7 +1645,13 @@ fn capture_world_thumbnail(
     }
 
     if session.thumbnail_capture_requested {
-        *capture = None;
+        if session.thumbnail_capture_retry_delay > 0.0 {
+            session.thumbnail_capture_retry_delay -= time.delta_secs();
+            if session.thumbnail_capture_retry_delay > 0.0 {
+                return;
+            }
+            session.thumbnail_capture_retry_delay = 0.0;
+        }
         if session.thumbnail_capture_in_flight {
             return;
         }
@@ -1653,6 +1663,13 @@ fn capture_world_thumbnail(
             }
             return;
         };
+        match capture.as_mut() {
+            Some((captured_world_id, elapsed, captured)) if captured_world_id == &world_id => {
+                *elapsed = 0.0;
+                *captured = true;
+            }
+            _ => *capture = Some((world_id.clone(), 0.0, true)),
+        }
         let directory = save_load::world_dir(&world_id);
         if let Err(err) = std::fs::create_dir_all(&directory) {
             eprintln!("Could not create world thumbnail directory: {err}");
@@ -1670,13 +1687,16 @@ fn capture_world_thumbnail(
                 move |event: On<bevy::render::view::screenshot::ScreenshotCaptured>,
                       mut session: ResMut<GameSession>| {
                     let result = match event.image.clone().try_into_dynamic() {
-                        Ok(image) => {
+                        Ok(image) if save_load::thumbnail_has_scene(&image) => {
                             let thumbnail = image.resize_to_fill(
                                 480,
                                 270,
                                 image::imageops::FilterType::Triangle,
                             );
                             thumbnail.save(&path).map_err(|err| err.to_string())
+                        }
+                        Ok(_) => {
+                            Err("captured frame was blank; keeping the previous thumbnail".into())
                         }
                         Err(err) => Err(err.to_string()),
                     };
@@ -1686,6 +1706,7 @@ fn capture_world_thumbnail(
                     match result {
                         Ok(()) => {
                             session.thumbnail_capture_attempts = 0;
+                            session.thumbnail_capture_retry_delay = 0.0;
                             println!("Saved world thumbnail to {}", path.display());
                             if session.returning_to_title {
                                 session.return_thumbnail_ready = true;
@@ -1701,6 +1722,7 @@ fn capture_world_thumbnail(
                                 session.thumbnail_capture_attempts.saturating_add(1);
                             if session.thumbnail_capture_attempts < 3 {
                                 session.thumbnail_capture_requested = true;
+                                session.thumbnail_capture_retry_delay = 1.0;
                             } else {
                                 session.thumbnail_capture_attempts = 0;
                                 if session.returning_to_title {
@@ -1750,16 +1772,11 @@ fn capture_world_thumbnail(
     }
 
     if *captured {
-        *elapsed += time.delta_secs();
-        if *elapsed < REFRESH_INTERVAL {
-            return;
-        }
-        *captured = false;
-        *elapsed = 0.0;
+        return;
     }
 
     *elapsed += time.delta_secs();
-    if *elapsed < 0.5 {
+    if *elapsed < INITIAL_CAPTURE_DELAY {
         return;
     }
 

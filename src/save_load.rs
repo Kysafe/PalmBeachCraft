@@ -111,8 +111,10 @@ pub fn chunk_delta_path(world_id: &str, cx: i32, cz: i32) -> PathBuf {
 
 fn ensure_world_thumbnail(world_id: &str, seed: u64) -> Result<(), String> {
     let path = world_dir(world_id).join("thumbnail.png");
-    if path.exists() {
-        return Ok(());
+    if let Ok(existing) = image::open(&path) {
+        if thumbnail_has_scene(&existing) {
+            return Ok(());
+        }
     }
 
     fs::create_dir_all(world_dir(world_id)).map_err(|err| err.to_string())?;
@@ -153,6 +155,21 @@ fn ensure_world_thumbnail(world_id: &str, seed: u64) -> Result<(), String> {
         }
     }
     image.save(path).map_err(|err| err.to_string())
+}
+
+pub fn thumbnail_has_scene(image: &image::DynamicImage) -> bool {
+    let sample = image.thumbnail(32, 18).to_rgb8();
+    let mut colors = std::collections::HashSet::new();
+    let mut lit_pixels = 0;
+    for pixel in sample.pixels() {
+        let [red, green, blue] = pixel.0;
+        colors.insert((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue));
+        if red.max(green).max(blue) > 3 {
+            lit_pixels += 1;
+        }
+    }
+
+    colors.len() >= 8 && lit_pixels >= 10
 }
 
 pub fn list_worlds() -> Vec<WorldMetadata> {
