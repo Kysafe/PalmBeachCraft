@@ -6000,6 +6000,7 @@ fn option_impact_badge(
                 2 => 1,
                 4 => -1,
                 8 => -3,
+                12 => -3, // Overdrive 12 próbek
                 _ => 0,
             }
         }
@@ -6010,6 +6011,7 @@ fn option_impact_badge(
             3 => -1,
             4 => -2,
             5 => -3,
+            7 => -3, // Overdrive 7 odbić
             _ => 0,
         },
         OptionId::SolariRestir => match sq.restir {
@@ -6022,6 +6024,7 @@ fn option_impact_badge(
             2 => 0,
             3 => -1,
             4 => -2,
+            5 => -3, // Overdrive 96k
             _ => 0,
         },
         OptionId::SolariGiDistance => match sq.gi_distance {
@@ -6029,6 +6032,7 @@ fn option_impact_badge(
             96 => 0,
             144 => -1,
             192 => -2,
+            255 => -3, // Overdrive 255m
             _ => 0,
         },
         OptionId::SolariRtShadows => if sq.rt_shadows { -2 } else { 2 },
@@ -6137,6 +6141,7 @@ fn format_option_label(
                         2 => tr(lang, "Medium", "Średni"),
                         3 => tr(lang, "High", "Wysoki"),
                         4 => tr(lang, "Ultra", "Ultra"),
+                        5 => "Overdrive",
                         _ => "Auto",
                     };
                     format!("{}: {v}", tr(lang, "World Cache", "Cache świata"))
