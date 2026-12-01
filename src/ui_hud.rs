@@ -5835,9 +5835,15 @@ fn option_impact_badge(
     const RED: Color = Color::srgb(0.95, 0.34, 0.34);
     const GREEN: Color = Color::srgb(0.36, 0.88, 0.42);
     const GRAY: Color = Color::srgb(0.78, 0.80, 0.84);
+    const BLACK: Color = Color::srgb(0.08, 0.08, 0.08);
     use crate::settings::{FsrMode, RenderEngineMode, ShadowBudget, ShaderEffect as E};
     let shaders_on = s.shaders_enabled && shader_state.enabled;
     let sq = s.solari_quality(s.render_engine_mode());
+
+    // Specjalny tag dla najmocniejszego presetu Solari — zamiast [---] dajemy [💀] na czarno
+    if id == OptionId::SolariPreset && sq.preset == 3 {
+        return Some(("[💀]", BLACK));
+    }
 
     // Tylko opcje graficzne / wydajnościowe dostają odznakę.
     // Audio, sterowanie, świat – nie pokazujemy badge, żeby nie mylić niedzielnego gracza.
@@ -5864,10 +5870,10 @@ fn option_impact_badge(
 
     let score: i8 = match id {
         OptionId::RenderEngine => match s.render_engine_mode() {
-            RenderEngineMode::UltraPerformance => 3,
-            RenderEngineMode::Raster => 0,
+            RenderEngineMode::UltraPerformance => 3, // Compatibility — najlżejszy
+            RenderEngineMode::Raster => 0,           // Future+
             RenderEngineMode::Raytracing => {
-                // Max preset RT = PT (5 bounces), traktuj jako najcięższy
+                // Max preset = Pathtracing Overdrive
                 if s.solari_quality(s.render_engine_mode()).preset == 3 { -3 } else { -2 }
             },
             RenderEngineMode::Pathtracing => -3,
@@ -6165,14 +6171,11 @@ fn format_option_label(
                     format!("{}: {v}", tr(lang, "Denoiser", "Odszumianie"))
                 }
                 _ => {
-                    // Silnik ma już tylko Solari RT — Max (3) to Path Tracing jako wyznacznik mocy.
-                    let is_pt = s.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing
-                        || (s.render_engine_mode() == crate::settings::RenderEngineMode::Raytracing && quality.preset == 3);
-                    let prefix = if is_pt { "PT" } else { "RT" };
+                    // Max preset to Pathtracing Overdrive — specjalny tag [💀]
                     let v = match quality.preset {
-                        1 => format!("{prefix} Lite"),
-                        2 => format!("{prefix} Balance"),
-                        3 => format!("{prefix} Max"),
+                        1 => "Lite".to_string(),
+                        2 => "Balance".to_string(),
+                        3 => "Pathtracing Overdrive".to_string(),
                         _ => tr(lang, "Custom", "Własny").to_string(),
                     };
                     format!("{}: {v}", tr(lang, "Preset", "Preset"))
@@ -8061,10 +8064,9 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
         }
         OptionId::RenderEngine => {
             let choices = [
-                (RenderEngineMode::Raster, "standard lighting; lighter than Solari.", "standardowe oświetlenie; lżejszy niż Solari.", 0),
-                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR.", 3i8),
-                (RenderEngineMode::Raytracing, "real-time raytraced GI; Max preset is Path Tracing.", "oświetlenie śledzone promieniami; preset Max to Path Tracing.", -3),
-                (RenderEngineMode::Overdrive, "photo-mode Overdrive — beats Cyberpunk: 7 bounces, reflections, volumetrics.", "foto-tryb Overdrive — przebija Cyberpunka: 7 odbić, odbicia, wolumetria.", -4),
+                (RenderEngineMode::Raster, "Future+ — standard lighting with modern effects.", "Future+ — standardowe oświetlenie z nowoczesnymi efektami.", 0),
+                (RenderEngineMode::UltraPerformance, "Compatibility — lightest; disables shadows/shaders/FSR.", "Compatibility — najlżejszy; wyłącza cienie/shadery/FSR.", 3i8),
+                (RenderEngineMode::Raytracing, "Solari RT — raytraced GI; Max preset is Pathtracing Overdrive [💀].", "Solari RT — GI śledzone promieniami; Max preset to Pathtracing Overdrive [💀].", -3),
             ];
             return choices.iter().map(|&(mode, en, pl, s)| {
                 format!("{} {} — {}", desc_badge(s), mode.label_localized(lang), tr(lang, en, pl))
@@ -8111,8 +8113,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Odszumianie i akumulacja czasowa RT/PT (Auto [0] / Czasowe [-] / Silne [--] / Wył. [+]). Silne wygładza szum przy niskich próbkach.",
         ),
         OptionId::SolariPreset => tr(lang,
-            "Quick Solari RT preset (Lite [++] / Balance [0] / Max [---] = Path Tracing). Max is Path Tracing — reference light with 5 bounces.",
-            "Szybki preset Solari RT (Lite [++] / Balance [0] / Max [---] = Path Tracing). Max to Path Tracing — referencyjne oświetlenie z 5 odbiciami.",
+            "Quick Solari RT preset (Lite [++] / Balance [0] / Pathtracing Overdrive [💀]). Max = Pathtracing Overdrive — 12 samples, 7 bounces, 96k cache, 255m — beats Cyberpunk.",
+            "Szybki preset Solari RT (Lite [++] / Balance [0] / Pathtracing Overdrive [💀]). Max = Pathtracing Overdrive — 12 próbek, 7 odbić, 96k cache, 255m — przebija Cyberpunka.",
         ),
         OptionId::ChunkUpdateLimit => tr(lang,
             "Per-frame chunk update / mesh build limit (1 [+] / 2 [0] / 4 [-] / 6 [--] / 8 [---] / 10 [---]). Higher loads chunks faster but can cause frame spikes.",

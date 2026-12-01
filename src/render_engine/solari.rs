@@ -38,10 +38,12 @@ pub fn solari_lighting_for(
     mode: RenderEngineMode,
     quality: crate::settings::SolariQuality,
 ) -> SolariLighting {
-    // Silnik: Normalny / Szybki / Solari RT / Overdrive (foto-tryb przebijający Cyberpunka)
-    // Overdrive = 7 odbić, 12 próbek, world cache 96k, 256m — pełne 7 elementów PT
-    let use_overdrive = mode == RenderEngineMode::Overdrive;
-    let use_pt_base = !use_overdrive && (mode == RenderEngineMode::Pathtracing || (mode == RenderEngineMode::Raytracing && quality.preset == 3));
+    // Silniki: Future+ / Compatibility / Solari RT — Max preset to Pathtracing Overdrive (7 odbić, 12 próbek, 96k, 255m)
+    // Overdrive jako preset Max (legacy Overdrive engine też tu wpada dla migracji)
+    let use_overdrive = mode == RenderEngineMode::Overdrive
+        || (mode == RenderEngineMode::Raytracing && quality.preset == 3)
+        || (mode == RenderEngineMode::Pathtracing && quality.preset == 3);
+    let use_pt_base = !use_overdrive && mode == RenderEngineMode::Pathtracing;
     let mut lighting = if use_overdrive {
         SolariLighting {
             reset: true,
