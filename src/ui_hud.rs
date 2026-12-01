@@ -5860,6 +5860,7 @@ fn option_impact_badge(
                 if s.solari_quality(s.render_engine_mode()).preset == 3 { -3 } else { -2 }
             },
             RenderEngineMode::Pathtracing => -3,
+            RenderEngineMode::Overdrive => -4,
         },
         OptionId::Fsr => match s.fsr_mode_enum() {
             FsrMode::Off => 0,
@@ -8052,6 +8053,7 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
                 (RenderEngineMode::Raster, "standard lighting; lighter than Solari.", "standardowe oświetlenie; lżejszy niż Solari.", 0),
                 (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR.", 3i8),
                 (RenderEngineMode::Raytracing, "real-time raytraced GI; Max preset is Path Tracing.", "oświetlenie śledzone promieniami; preset Max to Path Tracing.", -3),
+                (RenderEngineMode::Overdrive, "photo-mode Overdrive — beats Cyberpunk: 7 bounces, reflections, volumetrics.", "foto-tryb Overdrive — przebija Cyberpunka: 7 odbić, odbicia, wolumetria.", -4),
             ];
             return choices.iter().map(|&(mode, en, pl, s)| {
                 format!("{} {} — {}", desc_badge(s), mode.label_localized(lang), tr(lang, en, pl))

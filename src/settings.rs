@@ -351,6 +351,8 @@ pub enum RenderEngineMode {
     /// Legacy — nie jest już wybieralny w UI („Normalny / Szybki / Solari RT”).
     /// Pozostaje dla wczytania starych `settings.json`; zostanie zmigrowany na `Raytracing`.
     Pathtracing,
+    /// PathTracing Overdrive — foto-tryb żeby przebić Cyberpunka: 7 odbić, 12+ próbek, RT cienie/odbicia, wolumetria.
+    Overdrive,
 }
 
 impl RenderEngineMode {
@@ -363,6 +365,7 @@ impl RenderEngineMode {
             | "potato" => Self::UltraPerformance,
             "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
             "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
+            "overdrive" | "pt_overdrive" | "path_tracing_overdrive" | "overdrive_pt" | "cyberpunk" => Self::Overdrive,
             _ => Self::Raster,
         }
     }
@@ -373,6 +376,7 @@ impl RenderEngineMode {
             Self::UltraPerformance => "UltraPerformance",
             Self::Raytracing => "Raytracing",
             Self::Pathtracing => "Pathtracing",
+            Self::Overdrive => "Overdrive",
         }
     }
 
@@ -394,24 +398,28 @@ impl RenderEngineMode {
                 UiLanguage::En => "Solari RT Engine (Path Tracing)",
                 UiLanguage::Pl => "Silnik Solari RT (Path Tracing)",
             },
+            Self::Overdrive => match lang {
+                UiLanguage::En => "PathTracing Overdrive",
+                UiLanguage::Pl => "PathTracing Overdrive",
+            },
         }
     }
 
     pub fn uses_raytracing(self) -> bool {
-        matches!(self, Self::Raytracing | Self::Pathtracing)
+        matches!(self, Self::Raytracing | Self::Pathtracing | Self::Overdrive)
     }
 
     pub fn uses_solari_gi(self) -> bool {
-        matches!(self, Self::Raytracing | Self::Pathtracing)
+        matches!(self, Self::Raytracing | Self::Pathtracing | Self::Overdrive)
     }
 
     pub fn step(self, forward: bool) -> Self {
-        // UI pokazuje tylko 3 wybieralne silniki: Normalny / Szybki / Solari RT.
-        // Pathtracing zostaje tylko jako alias wczytywania starych zapisów.
-        const ALL: [RenderEngineMode; 3] = [
+        // UI: Normalny / Szybki / Solari RT / Overdrive (foto-tryb żeby przebić Cyberpunka)
+        const ALL: [RenderEngineMode; 4] = [
             RenderEngineMode::Raster,
             RenderEngineMode::UltraPerformance,
             RenderEngineMode::Raytracing,
+            RenderEngineMode::Overdrive,
         ];
         // Legacy Pathtracing traktujemy jako Raytracing w cyklu.
         let cur = match self {
@@ -663,10 +671,10 @@ impl Default for SolariQuality {
 
 impl SolariQuality {
     pub const SAMPLES: [u8; 5] = [0, 1, 2, 4, 8];
-    pub const BOUNCES: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    pub const BOUNCES: [u8; 7] = [0, 1, 2, 3, 4, 5, 7];
     pub const RESTIR: [u8; 3] = [0, 1, 2];
-    pub const WORLD_CACHE: [u8; 5] = [0, 1, 2, 3, 4];
-    pub const GI_DISTANCE: [u8; 5] = [0, 48, 96, 144, 192];
+    pub const WORLD_CACHE: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    pub const GI_DISTANCE: [u8; 6] = [0, 48, 96, 144, 192, 256];
     pub const DENOISER: [u8; 4] = [0, 1, 2, 3];
 
     pub fn apply_preset(&mut self, pathtracing: bool, preset: u8) {
@@ -1185,17 +1193,20 @@ impl GameSettings {
     }
 
     pub fn solari_quality(&self, mode: RenderEngineMode) -> SolariQuality {
-        // Pathtracing nie jest już osobnym trybem wyboru — jego jakość żyje w solari_rt preset Max.
-        // Dla kompatybilności starych zapisów, jeśli ktoś ma PT, zwróć PT, inaczej RT.
-        if mode == RenderEngineMode::Pathtracing { self.solari_pt } else { self.solari_rt }
+        if mode == RenderEngineMode::Pathtracing || mode == RenderEngineMode::Overdrive { self.solari_pt } else { self.solari_rt }
     }
 
     pub fn solari_quality_mut(&mut self) -> &mut SolariQuality {
-        if self.render_engine_mode() == RenderEngineMode::Pathtracing {
+        if self.render_engine_mode() == RenderEngineMode::Pathtracing || self.render_engine_mode() == RenderEngineMode::Overdrive {
             &mut self.solari_pt
         } else {
             &mut self.solari_rt
         }
+    }
+
+    pub fn solari_overdrive_quality(&self) -> SolariQuality {
+        // Overdrive = solari_pt zapisany jako osobny profil żeby nie mieszać z RT Balance
+        self.solari_pt
     }
 
     pub fn any_rt_requested(&self) -> bool {
@@ -1207,6 +1218,7 @@ impl GameSettings {
         if self.render_engine_mode().uses_solari_gi() && self.fsr_mode_enum() == FsrMode::Off {
             self.fsr_mode = match self.render_engine_mode() {
                 RenderEngineMode::Pathtracing => FsrMode::Balanced.as_str().into(),
+                RenderEngineMode::Overdrive => FsrMode::Quality.as_str().into(), // Overdrive = natywna jakość, tylko lekki upscale
                 _ => FsrMode::Quality.as_str().into(),
             };
         }

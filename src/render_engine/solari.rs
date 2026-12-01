@@ -38,12 +38,25 @@ pub fn solari_lighting_for(
     mode: RenderEngineMode,
     quality: crate::settings::SolariQuality,
 ) -> SolariLighting {
-    // Silnik ma 3 tryby: Normalny (Raster), Szybki (Ultra), Solari RT.
-    // Pathtracing nie jest już osobnym trybem — najcięższy preset RT (Max) jest wyznacznikiem mocy.
-    // Dla kompatybilności starych zapisów, jeśli mode==Pathtracing, traktuj jako RT.
-    // Dodatkowo, gdy quality.preset==3 (Max) w trybie Raytracing, użyj bazy PT (5 bounces / 18 cap).
-    let use_pt_base = mode == RenderEngineMode::Pathtracing || (mode == RenderEngineMode::Raytracing && quality.preset == 3);
-    let mut lighting = if use_pt_base {
+    // Silnik: Normalny / Szybki / Solari RT / Overdrive (foto-tryb przebijający Cyberpunka)
+    // Overdrive = 7 odbić, 12 próbek, world cache 96k, 256m — pełne 7 elementów PT
+    let use_overdrive = mode == RenderEngineMode::Overdrive;
+    let use_pt_base = !use_overdrive && (mode == RenderEngineMode::Pathtracing || (mode == RenderEngineMode::Raytracing && quality.preset == 3));
+    let mut lighting = if use_overdrive {
+        SolariLighting {
+            reset: true,
+            restir: true,
+            confidence_weight_cap: 28.0,
+            primary_di_samples: 12,
+            secondary_di_samples: 8,
+            max_bounces: 7,
+            world_cache_max_temporal_samples: 96.0,
+            world_cache_direct_light_sample_count: 64,
+            world_cache_max_gi_ray_distance: 144.0,
+            world_cache_cell_updates_soft_target: 96_000,
+            ..default()
+        }
+    } else if use_pt_base {
         SolariLighting {
             reset: true,
             restir: true,
@@ -72,9 +85,12 @@ pub fn solari_lighting_for(
             ..default()
         }
     };
-    if quality.primary > 0 { lighting.primary_di_samples = u32::from(quality.primary.min(8)); }
-    if quality.secondary > 0 { lighting.secondary_di_samples = u32::from(quality.secondary.min(8)); }
-    if quality.bounces > 0 { lighting.max_bounces = u32::from(quality.bounces.min(5)); }
+    // Overdrive pozwala 12 próbek i 7 odbić żeby przebić Cyberpunka — cap wyżej
+    let cap_samples = if use_overdrive { 16 } else { 8 };
+    let cap_bounces = if use_overdrive { 7 } else { 5 };
+    if quality.primary > 0 { lighting.primary_di_samples = u32::from(quality.primary.min(cap_samples)); }
+    if quality.secondary > 0 { lighting.secondary_di_samples = u32::from(quality.secondary.min(cap_samples)); }
+    if quality.bounces > 0 { lighting.max_bounces = u32::from(quality.bounces.min(cap_bounces)); }
     match quality.restir {
         1 => lighting.restir = true,
         2 => lighting.restir = false,
@@ -105,10 +121,18 @@ pub fn solari_lighting_for(
             lighting.world_cache_direct_light_sample_count = 48;
             lighting.world_cache_cell_updates_soft_target = 64_000;
         }
+        5 => {
+            // Overdrive world cache 5 = 96k + 96 temporal — przebija Cyberpunka w odbiciach/kaustyce
+            lighting.confidence_weight_cap = 32.0;
+            lighting.world_cache_max_temporal_samples = 96.0;
+            lighting.world_cache_direct_light_sample_count = 64;
+            lighting.world_cache_cell_updates_soft_target = 96_000;
+        }
         _ => {}
     }
     if quality.gi_distance > 0 {
-        lighting.world_cache_max_gi_ray_distance = f32::from(quality.gi_distance.clamp(24, 192));
+        let max_dist = if use_overdrive { 256 } else { 192 };
+        lighting.world_cache_max_gi_ray_distance = f32::from(quality.gi_distance.clamp(24, max_dist));
     }
     if !quality.rt_shadows {
         lighting.primary_di_samples = 0;
