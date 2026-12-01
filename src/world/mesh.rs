@@ -1,7 +1,7 @@
 use bevy::{
     asset::RenderAssetUsages,
-    prelude::*,
     mesh::{Indices, PrimitiveTopology},
+    prelude::*,
 };
 
 use crate::resource_pack::ATLAS_COLS;
@@ -112,22 +112,30 @@ impl BuiltMesh {
                 positions.extend_from_slice(&self.positions[first..first + 4]);
                 normals.extend_from_slice(&self.normals[first..first + 4]);
                 uvs.extend_from_slice(&self.uvs[first..first + 4]);
-                indices.extend(self.indices[q * 6..q * 6 + 6].iter()
-                    .map(|i| base + *i - first as u32));
+                indices.extend(
+                    self.indices[q * 6..q * 6 + 6]
+                        .iter()
+                        .map(|i| base + *i - first as u32),
+                );
                 continue;
             }
             let quad_uvs = &self.uvs[first..first + 4];
             let uv_varies = quad_uvs.iter().skip(1).any(|uv| {
-                (uv[0] - quad_uvs[0][0]).abs() > 1e-5
-                    || (uv[1] - quad_uvs[0][1]).abs() > 1e-5
+                (uv[0] - quad_uvs[0][0]).abs() > 1e-5 || (uv[1] - quad_uvs[0][1]).abs() > 1e-5
             });
             let span = 1.0 / ATLAS_COLS as f32;
             // Keep a 2% gutter inside each atlas tile to prevent neighboring tiles bleeding.
             let inset = span * 0.02;
             if uv_varies {
                 let min_uv = Vec2::new(
-                    quad_uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min),
-                    quad_uvs.iter().map(|uv| uv[1]).fold(f32::INFINITY, f32::min),
+                    quad_uvs
+                        .iter()
+                        .map(|uv| uv[0])
+                        .fold(f32::INFINITY, f32::min),
+                    quad_uvs
+                        .iter()
+                        .map(|uv| uv[1])
+                        .fold(f32::INFINITY, f32::min),
                 );
                 let tile = (min_uv - Vec2::splat(10.0)).floor();
                 let base = positions.len() as u32;
@@ -141,8 +149,11 @@ impl BuiltMesh {
                             .to_array(),
                     );
                 }
-                indices.extend(self.indices[q * 6..q * 6 + 6].iter()
-                    .map(|i| base + *i - first as u32));
+                indices.extend(
+                    self.indices[q * 6..q * 6 + 6]
+                        .iter()
+                        .map(|i| base + *i - first as u32),
+                );
                 continue;
             }
 
@@ -154,9 +165,13 @@ impl BuiltMesh {
             let du = edge_u / nu as f32;
             let dv = edge_v / nv as f32;
             let project = |p: Vec3| -> Vec2 {
-                if normal.y.abs() > 0.5 { p.xz() }
-                else if normal.x.abs() > 0.5 { Vec2::new(p.z, -p.y) }
-                else { Vec2::new(p.x, -p.y) }
+                if normal.y.abs() > 0.5 {
+                    p.xz()
+                } else if normal.x.abs() > 0.5 {
+                    Vec2::new(p.z, -p.y)
+                } else {
+                    Vec2::new(p.x, -p.y)
+                }
             };
             let tile = Vec2::from_array(self.uvs[first]) - Vec2::splat(10.0);
             let span = 1.0 / ATLAS_COLS as f32;
@@ -172,14 +187,19 @@ impl BuiltMesh {
                         positions.push(point.to_array());
                         normals.push(normal.to_array());
                         let local = (project(point) - cell).clamp(Vec2::ZERO, Vec2::ONE);
-                        uvs.push((tile * span + Vec2::splat(inset) + local * (span - 2.0 * inset)).to_array());
+                        uvs.push(
+                            (tile * span + Vec2::splat(inset) + local * (span - 2.0 * inset))
+                                .to_array(),
+                        );
                     }
                     indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
                 }
             }
         }
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD);
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -187,7 +207,8 @@ impl BuiltMesh {
         if self.is_empty() {
             mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, Vec::<[f32; 4]>::new());
         } else {
-            mesh.generate_tangents().expect("voxel quads must have non-degenerate atlas UVs");
+            mesh.generate_tangents()
+                .expect("voxel quads must have non-degenerate atlas UVs");
         }
         mesh.enable_raytracing = !self.is_empty();
         mesh
@@ -569,13 +590,7 @@ impl MeshVoxelSource for ChunkBorders {
 }
 
 #[inline]
-fn solid_for_ao<S: MeshVoxelSource>(
-    chunk: &ChunkData,
-    source: &S,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> bool {
+fn solid_for_ao<S: MeshVoxelSource>(chunk: &ChunkData, source: &S, x: i32, y: i32, z: i32) -> bool {
     if y < 0 {
         return true;
     }
@@ -783,13 +798,7 @@ fn compute_face_smooth_light<S: MeshVoxelSource>(
         _ => (bx, by, bz - 1),
     };
 
-    if bx > 1
-        && bx < W as i32 - 2
-        && by > 1
-        && by < H as i32 - 2
-        && bz > 1
-        && bz < D as i32 - 2
-    {
+    if bx > 1 && bx < W as i32 - 2 && by > 1 && by < H as i32 - 2 && bz > 1 && bz < D as i32 - 2 {
         let center_idx = ChunkData::idx(fx as usize, fy as usize, fz as usize);
         let center = (chunk.sky[center_idx], chunk.block_light[center_idx]);
         let tap = |dx: i32, dy: i32, dz: i32| -> (bool, (u8, u8)) {
@@ -855,7 +864,11 @@ fn compute_face_smooth_light<S: MeshVoxelSource>(
         let py = fy + dy;
         let pz = fz + dz;
         let occ = solid_for_ao(chunk, source, px, py, pz);
-        let l = if occ { (0, 0) } else { source.light_at(chunk, px, py, pz) };
+        let l = if occ {
+            (0, 0)
+        } else {
+            source.light_at(chunk, px, py, pz)
+        };
         (occ, l)
     };
     let corner = |u: (i32, i32, i32), v: (i32, i32, i32)| -> (u8, u8) {
@@ -1119,9 +1132,14 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             opaque.colors.extend(cols);
                             opaque.uvs.extend(torch_uv_quad(24, face, tile_size));
                             opaque.light_uvs.extend(luvs);
-                            opaque
-                                .indices
-                                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                            opaque.indices.extend([
+                                base,
+                                base + 1,
+                                base + 2,
+                                base,
+                                base + 2,
+                                base + 3,
+                            ]);
                         }
                         continue;
                     }
@@ -1129,9 +1147,9 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let inset = 1.0 / 16.0;
                     for (face, (dx, dy, dz)) in dirs.iter().enumerate() {
                         let neighbour = source.block_at(chunk, x + dx, y + dy, z + dz);
-                        if neighbour
-                            .is_some_and(|other| other.is_opaque_for_culling() || other == Block::CACTUS)
-                        {
+                        if neighbour.is_some_and(|other| {
+                            other.is_opaque_for_culling() || other == Block::CACTUS
+                        }) {
                             continue;
                         }
                         let (sky, blk) = source.light_at(chunk, x + dx, y + dy, z + dz);
@@ -1284,12 +1302,11 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
 
                     // Preserve the actual values at the outer corners of the merged face.
                     let mut cell = cell;
-                    for (corner, (du, dv)) in corners.into_iter().zip([
-                        (0, 0),
-                        (w - 1, 0),
-                        (0, h - 1),
-                        (w - 1, h - 1),
-                    ]) {
+                    for (corner, (du, dv)) in
+                        corners
+                            .into_iter()
+                            .zip([(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)])
+                    {
                         let outer = mask[(v0 + dv) * u_len + u0 + du].unwrap();
                         cell.ao[corner] = outer.ao[corner];
                         cell.sky_corners[corner] = outer.sky_corners[corner];
@@ -1386,9 +1403,14 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         + cell.sky_corners[3] as u16;
                     let flip = diag02 < diag13;
                     if flip {
-                        target
-                            .indices
-                            .extend([base + 1, base + 2, base + 3, base + 1, base + 3, base]);
+                        target.indices.extend([
+                            base + 1,
+                            base + 2,
+                            base + 3,
+                            base + 1,
+                            base + 3,
+                            base,
+                        ]);
                     } else {
                         target
                             .indices
@@ -1441,34 +1463,12 @@ fn emit_cross_quad(
                 (&upper_front_uv, &upper_back_uv)
             };
             emit_cross_plane(
-                mesh,
-                fx,
-                base_y,
-                fz,
-                1.0,
-                0.76,
-                true,
-                front_uv,
-                back_uv,
-                normal_a,
-                col_top,
-                col_bot,
-                luv_veg,
+                mesh, fx, base_y, fz, 1.0, 0.76, true, front_uv, back_uv, normal_a, col_top,
+                col_bot, luv_veg,
             );
             emit_cross_plane(
-                mesh,
-                fx,
-                base_y,
-                fz,
-                1.0,
-                0.76,
-                false,
-                front_uv,
-                back_uv,
-                normal_b,
-                col_top,
-                col_bot,
-                luv_veg,
+                mesh, fx, base_y, fz, 1.0, 0.76, false, front_uv, back_uv, normal_b, col_top,
+                col_bot, luv_veg,
             );
         }
         if id == "sunflower" {
@@ -1520,33 +1520,10 @@ fn emit_cross_quad(
     };
 
     emit_cross_plane(
-        mesh,
-        fx,
-        fy,
-        fz,
-        h,
-        0.76,
-        true,
-        &front_uvs,
-        &back_uvs,
-        normal_a,
-        col_top,
-        col_bot,
-        luv_veg,
+        mesh, fx, fy, fz, h, 0.76, true, &front_uvs, &back_uvs, normal_a, col_top, col_bot, luv_veg,
     );
     emit_cross_plane(
-        mesh,
-        fx,
-        fy,
-        fz,
-        h,
-        0.76,
-        false,
-        &front_uvs,
-        &back_uvs,
-        normal_b,
-        col_top,
-        col_bot,
+        mesh, fx, fy, fz, h, 0.76, false, &front_uvs, &back_uvs, normal_b, col_top, col_bot,
         luv_veg,
     );
 }
@@ -1583,9 +1560,19 @@ fn emit_cross_plane(
 ) {
     let margin = (1.0 - width) * 0.5;
     let (x0, z0, x1, z1) = if diag_a {
-        (fx + margin, fz + margin, fx + 1.0 - margin, fz + 1.0 - margin)
+        (
+            fx + margin,
+            fz + margin,
+            fx + 1.0 - margin,
+            fz + 1.0 - margin,
+        )
     } else {
-        (fx + 1.0 - margin, fz + margin, fx + margin, fz + 1.0 - margin)
+        (
+            fx + 1.0 - margin,
+            fz + margin,
+            fx + margin,
+            fz + 1.0 - margin,
+        )
     };
 
     // Tiny micro-offset separates front and back faces along the plane normal to prevent
@@ -1661,7 +1648,8 @@ fn emit_flat_deco(
 ) {
     let slot = texture_slot(block, 2, texture_layout);
     let uvs = uv_quad(slot, tile_size);
-    let h_val = ((fx as i32).wrapping_mul(73856093) ^ (fz as i32).wrapping_mul(19349663)).unsigned_abs();
+    let h_val =
+        ((fx as i32).wrapping_mul(73856093) ^ (fz as i32).wrapping_mul(19349663)).unsigned_abs();
     let jx = ((h_val % 5) as f32 - 2.0) * 0.03;
     let jz = (((h_val >> 3) % 5) as f32 - 2.0) * 0.03;
 
@@ -1680,7 +1668,8 @@ fn emit_flat_deco(
 
     for face in [0usize, 1, 2, 4, 5] {
         let base = mesh.positions.len() as u32;
-        mesh.positions.extend(box_quad(x0, fy, z0, x1, y1, z1, face));
+        mesh.positions
+            .extend(box_quad(x0, fy, z0, x1, y1, z1, face));
         mesh.normals.extend([face_normals[face]; 4]);
         mesh.colors.extend([face_color(face, 3); 4]);
         mesh.uvs.extend(uvs);
@@ -1734,7 +1723,8 @@ fn block_for_mesh(
 }
 
 fn generated_item_id(block: Block) -> Option<&'static str> {
-    generated_block_index(block.0).and_then(|index| GENERATED_BLOCKS.get(index).map(|info| info.item_id))
+    generated_block_index(block.0)
+        .and_then(|index| GENERATED_BLOCKS.get(index).map(|info| info.item_id))
 }
 
 fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) -> usize {
@@ -1922,9 +1912,7 @@ pub fn collision_top(block: Block) -> Option<f32> {
     }
     Some(match generated_geometry(block) {
         Some(
-            GeneratedGeometry::Slab
-            | GeneratedGeometry::Cake
-            | GeneratedGeometry::DaylightDetector,
+            GeneratedGeometry::Slab | GeneratedGeometry::Cake | GeneratedGeometry::DaylightDetector,
         ) => 0.5,
         Some(GeneratedGeometry::Trapdoor) => 0.1875,
         // Open doors and trapdoors must let the player walk through — that is
@@ -2157,7 +2145,14 @@ fn emit_shape_box<S: MeshVoxelSource>(
     if x1 <= x0 || y1 <= y0 || z1 <= z0 {
         return;
     }
-    let directions = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+    let directions = [
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 1, 0),
+        (0, -1, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ];
     for face in 0..6 {
         let touches_cell_border = match face {
             0 => x1 >= 1.0,
@@ -2188,7 +2183,8 @@ fn emit_shape_box<S: MeshVoxelSource>(
         mesh.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         if !block.casts_ray_shadow() {
-            mesh.rt_hidden_quads.push((mesh.positions.len() / 4 - 1) as u32);
+            mesh.rt_hidden_quads
+                .push((mesh.positions.len() / 4 - 1) as u32);
         }
     }
 }
@@ -2250,7 +2246,8 @@ fn emit_uniform_box(
 ) {
     for face in 0..6 {
         let base = mesh.positions.len() as u32;
-        mesh.positions.extend(box_quad(x0, y0, z0, x1, y1, z1, face));
+        mesh.positions
+            .extend(box_quad(x0, y0, z0, x1, y1, z1, face));
         mesh.normals.extend([normals[face]; 4]);
         mesh.colors.extend([face_color(face, 3); 4]);
         mesh.uvs.extend(uv_quad(texture_slot, tile_size));
@@ -2277,7 +2274,8 @@ fn emit_double_sided_panel(
     mesh.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
     mesh.uvs.extend(uvs);
     mesh.light_uvs.extend([light; 4]);
-    mesh.indices.extend([front, front + 1, front + 2, front, front + 2, front + 3]);
+    mesh.indices
+        .extend([front, front + 1, front + 2, front, front + 2, front + 3]);
 
     let back_positions = [positions[0], positions[3], positions[2], positions[1]];
     let back_uvs = [uvs[0], uvs[3], uvs[2], uvs[1]];
@@ -2287,7 +2285,8 @@ fn emit_double_sided_panel(
     mesh.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
     mesh.uvs.extend(back_uvs);
     mesh.light_uvs.extend([light; 4]);
-    mesh.indices.extend([back, back + 1, back + 2, back, back + 2, back + 3]);
+    mesh.indices
+        .extend([back, back + 1, back + 2, back, back + 2, back + 3]);
 }
 
 const MIN_FLUID_CORNER_HEIGHT: f32 = 1.0 / 36.0;
@@ -2337,9 +2336,8 @@ fn fluid_corner_height<S: MeshVoxelSource>(
     let is_wall = |idx: usize| -> bool {
         cells[idx].is_some_and(|b| b.fluid_kind() != Some(kind) && b.solid())
     };
-    let fluid_mask: [bool; 4] = std::array::from_fn(|idx| {
-        cells[idx].is_some_and(|b| b.fluid_kind() == Some(kind))
-    });
+    let fluid_mask: [bool; 4] =
+        std::array::from_fn(|idx| cells[idx].is_some_and(|b| b.fluid_kind() == Some(kind)));
     // Edges around the 2x2 quad: 0=(-1,-1), 1=(-1,0), 2=(0,-1), 3=(0,0).
     let card_neighbors: [[usize; 2]; 4] = [[1, 2], [0, 3], [0, 3], [1, 2]];
 
@@ -2780,15 +2778,7 @@ fn torch_uv_quad(slot: usize, face: usize, _tile_size: u32) -> [[f32; 2]; 4] {
     ]
 }
 
-fn box_quad(
-    x0: f32,
-    y0: f32,
-    z0: f32,
-    x1: f32,
-    y1: f32,
-    z1: f32,
-    face: usize,
-) -> [[f32; 3]; 4] {
+fn box_quad(x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, face: usize) -> [[f32; 3]; 4] {
     match face {
         0 => [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
         1 => [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]],
@@ -2925,17 +2915,35 @@ mod rt_tests {
 
     #[test]
     fn solari_tiles_preserve_area_winding_and_atlas_bounds_on_all_faces() {
-        let normals = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+        let normals = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ];
         for (face, normal) in normals.into_iter().enumerate() {
             let mut source = empty_built();
-            source.positions.extend(box_quad(-3.0, -2.0, -4.0, 0.0, 0.0, 1.0, face));
+            source
+                .positions
+                .extend(box_quad(-3.0, -2.0, -4.0, 0.0, 0.0, 1.0, face));
             source.normals.extend([normal.to_array(); 4]);
             source.uvs.extend(greedy_uv_quad(14));
             source.indices.extend([0, 1, 2, 0, 2, 3]);
             let mesh = source.to_solari_mesh(false);
-            let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
-            let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
-            let Some(Indices::U32(indices)) = mesh.indices() else { panic!() };
+            let Some(VertexAttributeValues::Float32x3(p)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!()
+            };
+            let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+            else {
+                panic!()
+            };
+            let Some(Indices::U32(indices)) = mesh.indices() else {
+                panic!()
+            };
             let expected_area = [10.0, 10.0, 15.0, 15.0, 6.0, 6.0][face];
             let mut area = 0.0;
             for tri in indices.chunks_exact(3) {
@@ -2954,7 +2962,10 @@ mod rt_tests {
             for quad in uv.chunks_exact(4) {
                 for (axis, cell_idx) in [(0, expected_col), (1, expected_row)] {
                     let min = quad.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
-                    let max = quad.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
+                    let max = quad
+                        .iter()
+                        .map(|p| p[axis])
+                        .fold(f32::NEG_INFINITY, f32::max);
                     let inset = (1.0 / cols) * 0.02;
                     assert!((min - (cell_idx / cols + inset)).abs() < 1e-5);
                     assert!((max - ((cell_idx + 1.0) / cols - inset)).abs() < 1e-5);
@@ -3029,7 +3040,15 @@ mod rt_tests {
         };
         assert_ne!(start.block_corners, neighbour.block_corners);
         assert!(start.can_extend(neighbour, MASK_CORNERS[2], 1, 0));
-        assert!(!start.can_extend(MaskCell { slot: 2, ..neighbour }, MASK_CORNERS[2], 1, 0));
+        assert!(!start.can_extend(
+            MaskCell {
+                slot: 2,
+                ..neighbour
+            },
+            MASK_CORNERS[2],
+            1,
+            0
+        ));
         assert!(!start.can_extend(
             MaskCell {
                 ao: [0, 3, 3, 3],
@@ -3043,7 +3062,8 @@ mod rt_tests {
 
     #[test]
     fn borders_mesh_matches_world_mesh() {
-        let mut world = super::super::chunk::VoxelWorld::new(0xC0FFEE, std::collections::BTreeMap::new());
+        let mut world =
+            super::super::chunk::VoxelWorld::new(0xC0FFEE, std::collections::BTreeMap::new());
         for cz in -1..=1 {
             for cx in -1..=1 {
                 let c = world.generate_chunk(cx, cz);

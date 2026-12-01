@@ -71,7 +71,12 @@ impl Default for BlockTextureLayout {
             })
             .collect();
         let book_slot = (LEGACY_TEXTURE_COUNT + GENERATED_BLOCKS.len()) as u16;
-        Self::new(generated_face_slots, book_slot, book_slot + 1, book_slot + 2)
+        Self::new(
+            generated_face_slots,
+            book_slot,
+            book_slot + 1,
+            book_slot + 2,
+        )
     }
 }
 
@@ -91,7 +96,7 @@ pub fn generated_block_index(block_id: u16) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{GENERATED_BLOCK_TEXTURE_PATHS, GENERATED_BLOCKS};
+    use crate::world::{GENERATED_BLOCKS, GENERATED_BLOCK_TEXTURE_PATHS};
 
     #[test]
     fn vanilla_texture_paths_follow_the_persisted_catalog_order() {

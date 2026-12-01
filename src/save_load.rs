@@ -35,6 +35,8 @@ pub struct WorldMetadata {
     pub health: f32,
     pub hunger: f32,
     #[serde(default)]
+    pub created_epoch: u64,
+    #[serde(default)]
     pub xp_level: u32,
     #[serde(default)]
     pub xp_progress: f32,
@@ -56,6 +58,7 @@ impl WorldMetadata {
             player_pitch: 0.0,
             health: 20.0,
             hunger: 20.0,
+            created_epoch: current_epoch(),
             xp_level: 0,
             xp_progress: 0.0,
             inventory: Vec::new(),
@@ -65,8 +68,11 @@ impl WorldMetadata {
 }
 
 pub fn current_epoch() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    system_time_epoch(SystemTime::now())
+}
+
+fn system_time_epoch(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
@@ -103,6 +109,52 @@ pub fn chunk_delta_path(world_id: &str, cx: i32, cz: i32) -> PathBuf {
         .join(format!("c_{cx}_{cz}.bin"))
 }
 
+fn ensure_world_thumbnail(world_id: &str, seed: u64) -> Result<(), String> {
+    let path = world_dir(world_id).join("thumbnail.png");
+    if path.exists() {
+        return Ok(());
+    }
+
+    fs::create_dir_all(world_dir(world_id)).map_err(|err| err.to_string())?;
+    let width = 480;
+    let height = 270;
+    let phase = (seed % 10_000) as f32 / 10_000.0 * std::f32::consts::TAU;
+    let mut image = image::RgbaImage::new(width, height);
+    for x in 0..width {
+        let ridge = 145.0
+            + ((x as f32 * 0.025 + phase).sin() * 18.0)
+            + ((x as f32 * 0.009 + phase * 1.7).sin() * 24.0);
+        for y in 0..height {
+            let pixel = if (y as f32) < ridge {
+                let blend = y as f32 / ridge;
+                image::Rgba([
+                    (88.0 + 80.0 * blend) as u8,
+                    (156.0 + 60.0 * blend) as u8,
+                    (196.0 + 45.0 * blend) as u8,
+                    255,
+                ])
+            } else if (y as f32) < ridge + 18.0 {
+                image::Rgba([92, 113, 83, 255])
+            } else {
+                image::Rgba([47, 91, 65, 255])
+            };
+            image.put_pixel(x, y, pixel);
+        }
+    }
+
+    let sun_center = (width as i32 - 86, 62);
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            let dx = x - sun_center.0;
+            let dy = y - sun_center.1;
+            if dx * dx + dy * dy <= 20 * 20 {
+                image.put_pixel(x as u32, y as u32, image::Rgba([250, 220, 145, 255]));
+            }
+        }
+    }
+    image.save(path).map_err(|err| err.to_string())
+}
+
 pub fn list_worlds() -> Vec<WorldMetadata> {
     let mut worlds = Vec::new();
     let Ok(entries) = fs::read_dir(SAVES_DIR) else {
@@ -115,7 +167,16 @@ pub fn list_worlds() -> Vec<WorldMetadata> {
         }
         let meta_path = path.join("world.json");
         if let Ok(raw) = fs::read_to_string(meta_path) {
-            if let Ok(meta) = serde_json::from_str::<WorldMetadata>(&raw) {
+            if let Ok(mut meta) = serde_json::from_str::<WorldMetadata>(&raw) {
+                if meta.created_epoch == 0 {
+                    meta.created_epoch = fs::metadata(path.join("world.json"))
+                        .and_then(|metadata| metadata.created().or_else(|_| metadata.modified()))
+                        .map(system_time_epoch)
+                        .unwrap_or(0);
+                }
+                if let Err(err) = ensure_world_thumbnail(&meta.id, meta.seed) {
+                    eprintln!("Could not create preview for world '{}': {err}", meta.name);
+                }
                 worlds.push(meta);
             }
         }
@@ -128,7 +189,11 @@ pub fn save_world_meta(meta: &WorldMetadata) -> Result<(), String> {
     let dir = world_dir(&meta.id);
     fs::create_dir_all(dir.join("chunks")).map_err(|e| e.to_string())?;
     let json = serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?;
-    fs::write(dir.join("world.json"), json).map_err(|e| e.to_string())
+    fs::write(dir.join("world.json"), json).map_err(|e| e.to_string())?;
+    if let Err(err) = ensure_world_thumbnail(&meta.id, meta.seed) {
+        eprintln!("Could not create preview for world '{}': {err}", meta.name);
+    }
+    Ok(())
 }
 
 pub fn delete_world(world_id: &str) -> Result<(), String> {
@@ -203,7 +268,11 @@ pub fn generate_or_load_chunk(
     chunk
 }
 
-pub fn save_chunk_delta(world_id: &str, world: &VoxelWorld, chunk: &ChunkData) -> Result<(), String> {
+pub fn save_chunk_delta(
+    world_id: &str,
+    world: &VoxelWorld,
+    chunk: &ChunkData,
+) -> Result<(), String> {
     let base = VoxelWorld::new(world.seed, world.custom_blocks.clone());
     let original = base.generate_chunk(chunk.cx, chunk.cz);
     let path = chunk_delta_path(world_id, chunk.cx, chunk.cz);
@@ -233,7 +302,10 @@ pub fn serialize_inventory(slots: &[Option<ItemStack>]) -> Vec<Option<SavedItemS
         .collect()
 }
 
-pub fn deserialize_inventory(saved: &[Option<SavedItemStack>], target_len: usize) -> Vec<Option<ItemStack>> {
+pub fn deserialize_inventory(
+    saved: &[Option<SavedItemStack>],
+    target_len: usize,
+) -> Vec<Option<ItemStack>> {
     let mut out = vec![None; target_len];
     for (i, slot) in saved.iter().enumerate().take(target_len) {
         out[i] = slot.as_ref().map(|s| ItemStack {
@@ -247,6 +319,16 @@ pub fn deserialize_inventory(saved: &[Option<SavedItemStack>], target_len: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_world_metadata_defaults_creation_time() {
+        let mut value =
+            serde_json::to_value(WorldMetadata::new("Legacy".to_string(), 42, false)).unwrap();
+        value.as_object_mut().unwrap().remove("created_epoch");
+
+        let restored: WorldMetadata = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.created_epoch, 0);
+    }
 
     #[test]
     fn chunk_deltas_roundtrip_legacy_and_new_block_ids() {

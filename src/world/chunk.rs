@@ -13,11 +13,7 @@ pub const SEA_LEVEL: usize = 58;
 pub const DEBUG_SHOWCASE_SEED: u64 = 0x5042_4344_4542_5547;
 pub const DEBUG_SHOWCASE_FLOOR_Y: usize = 63;
 pub const DEBUG_SHOWCASE_COLUMNS: usize = 32;
-pub const DEBUG_SHOWCASE_SPAWN: [f32; 3] = [
-    0.5,
-    DEBUG_SHOWCASE_FLOOR_Y as f32 + 2.8,
-    10.5,
-];
+pub const DEBUG_SHOWCASE_SPAWN: [f32; 3] = [0.5, DEBUG_SHOWCASE_FLOOR_Y as f32 + 2.8, 10.5];
 pub const DEBUG_SHOWCASE_YAW: f32 = std::f32::consts::PI;
 pub const DEBUG_SHOWCASE_PITCH: f32 = -0.12;
 
@@ -261,7 +257,10 @@ impl Block {
         if let Some(info) = self.generated_info() {
             return info.solid;
         }
-        !matches!(self.0, 0 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50)
+        !matches!(
+            self.0,
+            0 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
+        )
     }
 
     pub fn is_leaves(self) -> bool {
@@ -618,12 +617,10 @@ impl VoxelWorld {
     }
 
     pub fn deactivate_fluid_updates_in_chunk(&mut self, cx: i32, cz: i32) {
-        self.pending_fluid_updates.retain(|&(x, _, z)| {
-            x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz
-        });
-        self.queued_fluid_updates.retain(|&(x, _, z)| {
-            x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz
-        });
+        self.pending_fluid_updates
+            .retain(|&(x, _, z)| x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz);
+        self.queued_fluid_updates
+            .retain(|&(x, _, z)| x.div_euclid(W as i32) != cx || z.div_euclid(D as i32) != cz);
     }
 
     pub fn enqueue_fluid_update(&mut self, x: i32, y: i32, z: i32) {
@@ -659,7 +656,12 @@ impl VoxelWorld {
                 let x = index % W;
                 let z = (index / W) % D;
                 let y = index / (W * D);
-                Some((cx * W as i32 + x as i32, y as i32, cz * D as i32 + z as i32, *block))
+                Some((
+                    cx * W as i32 + x as i32,
+                    y as i32,
+                    cz * D as i32 + z as i32,
+                    *block,
+                ))
             })
             .collect();
 
@@ -939,9 +941,9 @@ impl VoxelWorld {
                 let fdx = world_x as f32 + 0.5 - CENTER_X;
                 let fdz = world_z as f32 + 0.5 - CENTER_Z;
                 let dist = (fdx * fdx + fdz * fdz).sqrt();
-                let jitter =
-                    (hash(world_x as i64, 0, world_z as i64, self.seed ^ 0x5B10) % 128) as f32
-                        / 128.0;
+                let jitter = (hash(world_x as i64, 0, world_z as i64, self.seed ^ 0x5B10) % 128)
+                    as f32
+                    / 128.0;
                 let radius = 5.8 + jitter * 1.4;
                 if dist > radius {
                     continue;
@@ -1404,9 +1406,21 @@ fn place_acacia_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, s
             if dx.abs() == 2 && dz.abs() == 2 {
                 continue;
             }
-            set_air_only(chunk, top_x + dx, height + 5, top_z + dz, Block::ACACIA_LEAVES);
+            set_air_only(
+                chunk,
+                top_x + dx,
+                height + 5,
+                top_z + dz,
+                Block::ACACIA_LEAVES,
+            );
             if dx.abs() <= 1 && dz.abs() <= 1 {
-                set_air_only(chunk, top_x + dx, height + 6, top_z + dz, Block::ACACIA_LEAVES);
+                set_air_only(
+                    chunk,
+                    top_x + dx,
+                    height + 6,
+                    top_z + dz,
+                    Block::ACACIA_LEAVES,
+                );
             }
         }
     }
@@ -1517,7 +1531,12 @@ fn place_decoration(
     let is_grassy = matches!(surface, Block::GRASS | Block::MOSS_BLOCK | Block::PODZOL);
     let is_sandy = matches!(
         surface,
-        Block::SAND | Block::SANDSTONE | Block::RED_SAND | Block::TERRACOTTA | Block::RED_TERRACOTTA | Block::ORANGE_TERRACOTTA
+        Block::SAND
+            | Block::SANDSTONE
+            | Block::RED_SAND
+            | Block::TERRACOTTA
+            | Block::RED_TERRACOTTA
+            | Block::ORANGE_TERRACOTTA
     );
     let is_snowy = matches!(surface, Block::SNOW | Block::PACKED_ICE);
     let is_stony = surface.is_stone_like();
@@ -1704,12 +1723,7 @@ mod tests {
                 seen.insert(format!("{:?}", world.biome_at(x, z)));
             }
         }
-        assert_eq!(
-            seen.len(),
-            12,
-            "Expected all 12 biomes, got {:?}",
-            seen
-        );
+        assert_eq!(seen.len(), 12, "Expected all 12 biomes, got {:?}", seen);
     }
 
     #[test]
@@ -1758,7 +1772,10 @@ mod tests {
         assert!(!Block::WATER.is_opaque_for_culling());
         assert!(!Block::LAVA.is_translucent());
         assert!(!Block::LAVA.targetable());
-        assert_eq!(Block::from_bucket_item("minecraft:water_bucket"), Some(Block::WATER));
+        assert_eq!(
+            Block::from_bucket_item("minecraft:water_bucket"),
+            Some(Block::WATER)
+        );
         assert_eq!(Block::from_bucket_item("lava_bucket"), Some(Block::LAVA));
         assert_eq!(Block::WATER.filled_bucket_item(), Some("water_bucket"));
         assert_eq!(Block::LAVA.filled_bucket_item(), Some("lava_bucket"));
@@ -1823,7 +1840,10 @@ mod tests {
             assert!(item_ids.insert(item_id), "duplicate item ID {item_id}");
             assert!(block_ids.insert(block.0), "duplicate block ID {}", block.0);
             assert_eq!(Block::from_item_id(item_id), Some(block));
-            assert!(creative_items.contains(&item_id), "missing creative item {item_id}");
+            assert!(
+                creative_items.contains(&item_id),
+                "missing creative item {item_id}"
+            );
         }
         let last_generated_id = GENERATED_BLOCK_START_ID + GENERATED_BLOCKS.len() as u16 - 1;
         let expected_block_ids: HashSet<_> = (1..=last_generated_id)

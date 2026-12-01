@@ -140,7 +140,9 @@ fn expected_flow_state(
         let level = if neighbor.is_source_fluid() || neighbor.is_falling_fluid() {
             1
         } else {
-            neighbor.fluid_level().unwrap_or(MAX_HORIZONTAL_WATER_LEVEL)
+            neighbor
+                .fluid_level()
+                .unwrap_or(MAX_HORIZONTAL_WATER_LEVEL)
                 .saturating_add(1)
         };
         best_level = best_level.min(level);
@@ -175,14 +177,7 @@ fn spread_from(
                     set_fluid_cell(world, below, product, changed);
                 }
             } else if can_fluid_displace(below_block) {
-                flow_into(
-                    world,
-                    below,
-                    kind,
-                    1,
-                    true,
-                    changed,
-                );
+                flow_into(world, below, kind, 1, true, changed);
                 return;
             } else if block.is_falling_fluid() {
                 // Falling columns only fall: they must never spray sideways
@@ -304,9 +299,9 @@ fn reaction_block(moving_kind: FluidKind, target: Block) -> Option<Block> {
         (FluidKind::Lava, Some(FluidKind::Water)) => Some(
             Block::from_item_id("smooth_stone").expect("smooth stone exists in the block catalog"),
         ),
-        (FluidKind::Water, Some(FluidKind::Lava)) if target.is_source_fluid() => Some(
-            Block::from_item_id("obsidian").expect("obsidian exists in the block catalog"),
-        ),
+        (FluidKind::Water, Some(FluidKind::Lava)) if target.is_source_fluid() => {
+            Some(Block::from_item_id("obsidian").expect("obsidian exists in the block catalog"))
+        }
         (FluidKind::Water, Some(FluidKind::Lava)) => Some(Block::COBBLESTONE),
         _ => None,
     }
@@ -353,7 +348,11 @@ mod tests {
             }
             simulate_queued(world, 512, true);
         }
-        assert_eq!(world.pending_fluid_update_count(), 0, "fluid queue did not settle");
+        assert_eq!(
+            world.pending_fluid_update_count(),
+            0,
+            "fluid queue did not settle"
+        );
     }
 
     #[test]
@@ -363,10 +362,22 @@ mod tests {
         let flowing_water = Block::flowing_water(3, false);
         let flowing_lava = Block::flowing_lava(3, false);
 
-        assert_eq!(reaction_block(FluidKind::Lava, flowing_water), Some(smooth_stone));
-        assert_eq!(reaction_block(FluidKind::Lava, Block::WATER), Some(smooth_stone));
-        assert_eq!(reaction_block(FluidKind::Water, flowing_lava), Some(Block::COBBLESTONE));
-        assert_eq!(reaction_block(FluidKind::Water, Block::LAVA), Some(obsidian));
+        assert_eq!(
+            reaction_block(FluidKind::Lava, flowing_water),
+            Some(smooth_stone)
+        );
+        assert_eq!(
+            reaction_block(FluidKind::Lava, Block::WATER),
+            Some(smooth_stone)
+        );
+        assert_eq!(
+            reaction_block(FluidKind::Water, flowing_lava),
+            Some(Block::COBBLESTONE)
+        );
+        assert_eq!(
+            reaction_block(FluidKind::Water, Block::LAVA),
+            Some(obsidian)
+        );
     }
 
     #[test]
@@ -414,11 +425,23 @@ mod tests {
         assert!(world.set_block_world(8, 6, 8, Block::WATER));
         drain_updates(&mut world);
 
-        assert_eq!(world.block_at_world(9, 6, 8), Block::flowing_water(1, false));
-        assert_eq!(world.block_at_world(14, 6, 8), Block::flowing_water(6, false));
-        assert_eq!(world.block_at_world(15, 6, 8), Block::flowing_water(7, false));
+        assert_eq!(
+            world.block_at_world(9, 6, 8),
+            Block::flowing_water(1, false)
+        );
+        assert_eq!(
+            world.block_at_world(14, 6, 8),
+            Block::flowing_water(6, false)
+        );
+        assert_eq!(
+            world.block_at_world(15, 6, 8),
+            Block::flowing_water(7, false)
+        );
         assert_eq!(world.block_at_world(8, 6, 8), Block::WATER);
-        assert_eq!(world.block_at_world(8, 6, 9), Block::flowing_water(1, false));
+        assert_eq!(
+            world.block_at_world(8, 6, 9),
+            Block::flowing_water(1, false)
+        );
     }
 
     #[test]
@@ -482,7 +505,10 @@ mod tests {
         assert_eq!(world.block_at_world(7, 7, 8), Block::flowing_lava(3, false));
         assert_eq!(world.block_at_world(7, 6, 8), Block::flowing_lava(1, true));
         assert_eq!(world.block_at_world(8, 6, 8), Block::flowing_lava(1, false));
-        assert_eq!(world.block_at_world(11, 6, 8), Block::flowing_lava(4, false));
+        assert_eq!(
+            world.block_at_world(11, 6, 8),
+            Block::flowing_lava(4, false)
+        );
 
         assert!(world.set_block_world(4, 7, 8, Block::AIR));
         drain_updates(&mut world);

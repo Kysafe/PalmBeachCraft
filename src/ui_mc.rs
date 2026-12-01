@@ -3,7 +3,7 @@
 //! Flat gray buttons with black borders, the exact screen layouts from the
 //! design file — main menu, "Menu gry" pause menu, "Opcje" hub,
 //! "Ustawienia grafiki" and "Sterowanie" — plus the logo video splash that
-//! plays before the first loading screen in builds.
+//! plays after the loading screen and before the title screen.
 //!
 //! Buttons that map onto existing behaviour carry the game's own action
 //! components (`PauseBtn`, `MainMenuBtn`, `OptionAction`), so the established
@@ -13,6 +13,7 @@ use bevy::asset::LoadState;
 use bevy::prelude::*;
 use bevy::text::FontSource;
 use bevy::ui_widgets::Button;
+use bevy::window::PrimaryWindow;
 
 use crate::settings::ShaderEffect;
 use crate::ui_hud::{DynamicText, MainMenuBtn, OptionAction, OptionId, PauseBtn};
@@ -34,7 +35,7 @@ const LOGO_FPS: f32 = 24.0;
 #[derive(Resource)]
 pub struct McFont(pub Handle<Font>);
 
-/// Full-screen logo video splash (before the first loading screen).
+/// Full-screen logo video splash (after loading, before the title screen).
 #[derive(Resource)]
 pub struct LogoSplash {
     pub frames: Vec<Handle<Image>>,
@@ -87,6 +88,11 @@ pub struct McUiState {
     pub panel: Option<McPanel>,
     /// Hub opened from the in-game pause (true) or from the title screen.
     pub from_pause: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct GuiScaleMode {
+    manual_scale: Option<f32>,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -196,8 +202,8 @@ pub fn setup_logo_splash(mut commands: Commands, assets: Res<AssetServer>) {
         });
 }
 
-/// Plays `logowideo.mp4` (pre-extracted frames + ogg audio) before the first
-/// loading screen. Any key/click skips to the loading screen.
+/// Plays `logowideo.mp4` (pre-extracted frames + ogg audio) after loading.
+/// Any key/click skips to the title screen.
 pub fn play_logo_splash(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -230,16 +236,20 @@ pub fn play_logo_splash(
     let skip = keys.just_pressed(KeyCode::Space)
         || keys.just_pressed(KeyCode::Enter)
         || keys.just_pressed(KeyCode::Escape)
-        || mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Left));
+        || mouse
+            .as_ref()
+            .is_some_and(|m| m.just_pressed(MouseButton::Left));
     if skip {
-        session.screen = AppScreen::Loading;
+        session.screen = AppScreen::MainMenu;
+        session.menu_page = crate::MainMenuPage::Title;
         return;
     }
 
     splash.time += time.delta_secs().min(0.05);
     let idx = (splash.time * LOGO_FPS) as usize;
     if idx >= splash.frames.len() {
-        session.screen = AppScreen::Loading;
+        session.screen = AppScreen::MainMenu;
+        session.menu_page = crate::MainMenuPage::Title;
         return;
     }
     if let Ok(mut node) = images.single_mut() {
@@ -295,6 +305,10 @@ fn mc_action_btn(parent: &mut ChildSpawnerCommands, text: &str, w: f32, action: 
 
 fn mc_btn(parent: &mut ChildSpawnerCommands, text: &str, action: impl Component) {
     mc_action_btn(parent, text, HALF, action);
+}
+
+fn mc_gui_scale_btn(parent: &mut ChildSpawnerCommands) {
+    mc_btn(parent, "Skala GUI: Auto", McNav::CycleGuiScale);
 }
 
 fn mc_wide(parent: &mut ChildSpawnerCommands, text: &str, action: impl Component) {
@@ -411,8 +425,6 @@ fn gap(parent: &mut ChildSpawnerCommands) {
     });
 }
 
-
-
 // ── "Menu gry" — pause screen, layout 1:1 from TODO/aaa.txt ─────────────
 
 pub fn spawn_pause_menu(root: &mut ChildSpawnerCommands) {
@@ -429,7 +441,7 @@ pub fn spawn_pause_menu(root: &mut ChildSpawnerCommands) {
         ..default()
     })
     .with_children(|r| {
-        mc_btn(r, "Osiągnięcia", McNav::Nop);
+        mc_btn(r, "PhotoMode", PauseBtn::PhotoMode);
         mc_btn(r, "Statystyki", McNav::Nop);
     });
     root.spawn(Node {
@@ -474,6 +486,15 @@ pub fn spawn_title_buttons(stack: &mut ChildSpawnerCommands) {
             .with_children(|r| {
                 mc_wide(r, "Wielu graczy", MainMenuBtn::OpenMultiplayer);
             });
+            gap(col);
+            col.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
+                mc_wide(r, "Mody", MainMenuBtn::OpenMods);
+            });
+            gap(col);
             col.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
@@ -579,6 +600,7 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 align_items: AlignItems::Center,
                 row_gap: Val::Px(8.0),
                 padding: UiRect::top(Val::Px(16.0)),
+                overflow: Overflow::scroll_y(),
                 display: Display::None,
                 ..default()
             },
@@ -587,22 +609,14 @@ pub fn spawn_video_panel(commands: &mut Commands) {
         .with_children(|root| {
             root.spawn(mc_label("Ustawienia grafiki", 26.0));
             header(root, "Wyświetlanie");
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::DisplayMode, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::Resolution, HALF, false, 0.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::FrameLimit, HALF, true, 0.6);
-                mc_btn(r, "Skala GUI: 1.0x", McNav::CycleGuiScale);
-            });
+            mc_setting_grid_row(
+                root,
+                &[
+                    OptionId::DisplayMode,
+                    OptionId::Resolution,
+                    OptionId::FrameLimit,
+                ],
+            );
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
@@ -610,64 +624,38 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             .with_children(|r| {
                 mc_setting_btn(r, OptionId::Gamma, HALF, true, 0.5);
                 mc_setting_btn(r, OptionId::GraphicsApi, HALF, false, 0.0);
+                mc_gui_scale_btn(r);
             });
             header(root, "Jakość i wydajność");
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::RenderEngine, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::FsrVersion, HALF, false, 0.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::Fsr, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::MotionBlur, HALF, false, 0.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::ShaderProfile, HALF, true, 1.0);
-                mc_setting_btn(r, OptionId::RenderDistance, HALF, true, 1.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::Shadows, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::Bloom, HALF, false, 0.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::PbrFormat, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::AmbientLight, HALF, false, 0.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::CloudVoronoi, HALF, false, 0.0);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_btn(r, "Cząsteczki: Wszystkie", McNav::Nop);
-                mc_slider_like(r, "Poziomy mipmap: 4", 1.0, McNav::Nop);
-            });
-            header(root, "Shadery i efekty");
+            mc_setting_grid_row(
+                root,
+                &[
+                    OptionId::RenderEngine,
+                    OptionId::FsrVersion,
+                    OptionId::Fsr,
+                    OptionId::ShaderProfile,
+                ],
+            );
+            mc_setting_grid_row(
+                root,
+                &[
+                    OptionId::RenderDistance,
+                    OptionId::Shadows,
+                    OptionId::Bloom,
+                    OptionId::MotionBlur,
+                ],
+            );
+            mc_setting_grid_row(
+                root,
+                &[
+                    OptionId::PbrFormat,
+                    OptionId::AmbientLight,
+                    OptionId::CloudVoronoi,
+                    OptionId::ChunkThreads,
+                ],
+            );
+            mc_setting_grid_row(root, &[OptionId::DeferChunkUpdates]);
+            header(root, "Efekty zaawansowane");
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
@@ -675,46 +663,8 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             .with_children(|r| {
                 mc_btn(r, "Shadery…", McNav::OpenShaders);
                 mc_btn(r, "Chmury…", McNav::OpenClouds);
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_btn(r, "Smugi słońca…", McNav::OpenShafts);
+                mc_btn(r, "Smugi…", McNav::OpenShafts);
                 mc_btn(r, "Woda…", McNav::OpenWater);
-            });
-            header(root, "Wydajność");
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::ChunkThreads, HALF, false, 0.0);
-                mc_setting_btn(r, OptionId::DeferChunkUpdates, HALF, false, 0.0);
-            });
-            header(root, "Preferencje");
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_btn(r, "Wskaźnik autozapisu: ON", McNav::Nop);
-                mc_setting_btn(
-                    r,
-                    OptionId::ShaderEffect(ShaderEffect::Vignette),
-                    HALF,
-                    false,
-                    0.0,
-                );
-            });
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_btn(r, "Wskaźnik ataku: Celownik", McNav::Nop);
-                mc_slider_like(r, "Zanikanie chunków: 0,75 s", 0.4, McNav::Nop);
             });
             root.spawn((
                 DynamicText::OptionsRestartNotice,
@@ -779,6 +729,19 @@ fn mc_row(parent: &mut ChildSpawnerCommands, left: OptionId, right: OptionId) {
         .with_children(|r| {
             mc_setting_btn(r, left, HALF, false, 0.0);
             mc_setting_btn(r, right, HALF, false, 0.0);
+        });
+}
+
+fn mc_setting_grid_row(parent: &mut ChildSpawnerCommands, settings: &[OptionId]) {
+    parent
+        .spawn(Node {
+            column_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|row| {
+            for setting in settings {
+                mc_setting_btn(row, *setting, HALF, false, 0.0);
+            }
         });
 }
 
@@ -1011,6 +974,7 @@ pub fn spawn_controls_panel(commands: &mut Commands) {
 // ── Panel spawning & visibility ─────────────────────────────────────────
 
 pub fn setup_mc_panels(mut commands: Commands) {
+    commands.init_resource::<GuiScaleMode>();
     spawn_options_panel(&mut commands);
     spawn_video_panel(&mut commands);
     spawn_controls_panel(&mut commands);
@@ -1050,6 +1014,34 @@ pub fn setup_mc_panels(mut commands: Commands) {
                 Pickable::IGNORE,
             ));
         });
+}
+
+pub fn update_auto_gui_scale(
+    mode: Res<GuiScaleMode>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut ui_scale: ResMut<UiScale>,
+) {
+    if mode.manual_scale.is_some() {
+        return;
+    }
+
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let next = auto_gui_scale_for(window.width(), window.height());
+    if (ui_scale.0 - next).abs() > 0.01 {
+        ui_scale.0 = next;
+    }
+}
+
+fn auto_gui_scale_for(width: f32, height: f32) -> f32 {
+    const SCALES: [f32; 11] = [0.75, 0.85, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
+    let fit_scale = (width / 1060.0).min(height / 700.0);
+    SCALES
+        .into_iter()
+        .filter(|scale| *scale <= fit_scale)
+        .last()
+        .unwrap_or(SCALES[0])
 }
 
 /// Esc on a sub-panel steps back one level; Esc on the hub closes it.
@@ -1098,11 +1090,7 @@ pub fn sync_mc_visibility(
 }
 
 fn apply_show(node: &mut Node, visibility: &mut Visibility, show: bool) {
-    let display = if show {
-        Display::Flex
-    } else {
-        Display::None
-    };
+    let display = if show { Display::Flex } else { Display::None };
     let visible = if show {
         Visibility::Inherited
     } else {
@@ -1123,6 +1111,7 @@ pub fn mc_nav_actions(
     mouse: Res<ButtonInput<MouseButton>>,
     mut state: ResMut<McUiState>,
     menu: Res<MenuState>,
+    mut gui_scale_mode: ResMut<GuiScaleMode>,
     mut ui_scale: ResMut<UiScale>,
     mut texts: Query<&mut Text>,
     btns: Query<(&Interaction, &McNav, &Children)>,
@@ -1151,19 +1140,37 @@ pub fn mc_nav_actions(
             McNav::BackToVideo => state.panel = Some(McPanel::Video),
             McNav::CloseAll => state.panel = None,
             McNav::CycleGuiScale => {
-                let next = if (ui_scale.0 - 1.0).abs() < 0.05 {
-                    1.25
-                } else if (ui_scale.0 - 1.25).abs() < 0.05 {
-                    1.5
-                } else if (ui_scale.0 - 1.5).abs() < 0.05 {
-                    0.85
-                } else {
-                    1.0
+                const MANUAL_SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+                let next = match gui_scale_mode.manual_scale {
+                    None => Some(MANUAL_SCALES[0]),
+                    Some(current) => MANUAL_SCALES
+                        .iter()
+                        .position(|scale| (*scale - current).abs() < 0.05)
+                        .and_then(|index| MANUAL_SCALES.get(index + 1).copied()),
                 };
-                ui_scale.0 = next;
+                gui_scale_mode.manual_scale = next;
+                if let Some(scale) = next {
+                    ui_scale.0 = scale;
+                }
+                let label = next.map_or_else(
+                    || "Skala GUI: Auto".to_string(),
+                    |scale| format!("Skala GUI: {scale:.2}x"),
+                );
                 for child in children.iter() {
                     if let Ok(mut t) = texts.get_mut(child) {
-                        t.0 = format!("Skala GUI: {next:.2}x");
+                        t.0 = label.clone();
+                    }
+                }
+
+                #[cfg(test)]
+                mod tests {
+                    use super::auto_gui_scale_for;
+
+                    #[test]
+                    fn auto_gui_scale_chooses_largest_fit_for_common_displays() {
+                        assert_eq!(auto_gui_scale_for(1280.0, 720.0), 1.0);
+                        assert_eq!(auto_gui_scale_for(1920.0, 1080.0), 1.5);
+                        assert_eq!(auto_gui_scale_for(3440.0, 1440.0), 2.0);
                     }
                 }
             }

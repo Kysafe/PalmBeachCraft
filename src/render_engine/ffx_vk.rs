@@ -139,9 +139,9 @@ mod imp {
                     };
 
                     let has_ext = |target: &CStr| -> bool {
-                        avail_props.iter().any(|prop| {
-                            CStr::from_ptr(prop.extension_name.as_ptr()) == target
-                        })
+                        avail_props
+                            .iter()
+                            .any(|prop| CStr::from_ptr(prop.extension_name.as_ptr()) == target)
                     };
 
                     let mut push_ext = |ext: &'static CStr| {
@@ -218,9 +218,9 @@ mod imp {
                                     .compute_derivative_group_linear,
                             },
                         ));
-                        args.create_info.p_next =
-                            (leaked as *mut VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR)
-                                .cast::<c_void>();
+                        args.create_info.p_next = (leaked
+                            as *mut VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR)
+                            .cast::<c_void>();
                     }
 
                     if support_fp8
@@ -234,9 +234,9 @@ mod imp {
                             shader_float8_cooperative_matrix: q_fp8
                                 .shader_float8_cooperative_matrix,
                         }));
-                        args.create_info.p_next =
-                            (leaked as *mut VkPhysicalDeviceShaderFloat8FeaturesEXT)
-                                .cast::<c_void>();
+                        args.create_info.p_next = (leaked
+                            as *mut VkPhysicalDeviceShaderFloat8FeaturesEXT)
+                            .cast::<c_void>();
                     }
 
                     if support_demote && q_demote.shader_demote_to_helper_invocation != 0 {
@@ -261,9 +261,9 @@ mod imp {
                                 p_next: args.create_info.p_next as *mut c_void,
                                 synchronization2: vk::TRUE,
                             }));
-                        args.create_info.p_next =
-                            (leaked as *mut VkPhysicalDeviceSynchronization2FeaturesKHR)
-                                .cast::<c_void>();
+                        args.create_info.p_next = (leaked
+                            as *mut VkPhysicalDeviceSynchronization2FeaturesKHR)
+                            .cast::<c_void>();
                     }
 
                     // Pure extension-only capabilities used by AMD FidelityFX Vulkan backend
@@ -323,9 +323,8 @@ mod imp {
                     shader_compiler: options.dx12_shader_compiler.clone(),
                     presentation_system: wgpu::wgt::Dx12SwapchainKind::from_env()
                         .unwrap_or_default(),
-                    latency_waitable_object: wgpu::wgt::Dx12UseFrameLatencyWaitableObject::from_env(
-                    )
-                    .unwrap_or_default(),
+                    latency_waitable_object:
+                        wgpu::wgt::Dx12UseFrameLatencyWaitableObject::from_env().unwrap_or_default(),
                     force_shader_model: wgpu::ForceShaderModelToken::default(),
                     agility_sdk: None,
                 },
@@ -669,8 +668,9 @@ mod imp {
                 )
                 .ok()?;
                 let create_context = *lib.get::<PfnFfxCreateContext>(b"ffxCreateContext\0").ok()?;
-                let destroy_context =
-                    *lib.get::<PfnFfxDestroyContext>(b"ffxDestroyContext\0").ok()?;
+                let destroy_context = *lib
+                    .get::<PfnFfxDestroyContext>(b"ffxDestroyContext\0")
+                    .ok()?;
                 let query = *lib.get::<PfnFfxQuery>(b"ffxQuery\0").ok()?;
                 let dispatch = *lib.get::<PfnFfxDispatch>(b"ffxDispatch\0").ok()?;
                 Some(Self {
@@ -781,9 +781,9 @@ mod imp {
             vk::Format::R8_UINT | vk::Format::S8_UINT => FFX_SURFACE_FORMAT_R8_UINT,
             vk::Format::R8G8_UNORM => FFX_SURFACE_FORMAT_R8G8_UNORM,
             vk::Format::R8G8_UINT => FFX_SURFACE_FORMAT_R8G8_UINT,
-            vk::Format::R32_SFLOAT
-            | vk::Format::D32_SFLOAT
-            | vk::Format::D32_SFLOAT_S8_UINT => FFX_SURFACE_FORMAT_R32_FLOAT,
+            vk::Format::R32_SFLOAT | vk::Format::D32_SFLOAT | vk::Format::D32_SFLOAT_S8_UINT => {
+                FFX_SURFACE_FORMAT_R32_FLOAT
+            }
             vk::Format::E5B9G9R9_UFLOAT_PACK32 => FFX_SURFACE_FORMAT_R9G9B9E5_SHAREDEXP,
             vk::Format::R32G32_UINT => FFX_SURFACE_FORMAT_R32G32_UINT,
             _ => FFX_SURFACE_FORMAT_UNKNOWN,
@@ -1209,7 +1209,8 @@ mod imp {
 
             let dispatch_fn = self.api.dispatch;
             for scale in PRESET_SCALES {
-                let rdim = (((PREWARM_DIM as f32 * scale).round() as u32) & !1).clamp(64, PREWARM_DIM);
+                let rdim =
+                    (((PREWARM_DIM as f32 * scale).round() as u32) & !1).clamp(64, PREWARM_DIM);
                 let mut enc =
                     self.wgpu_device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {

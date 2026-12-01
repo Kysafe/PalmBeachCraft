@@ -354,11 +354,29 @@ pub fn propagate_border_for_chunk(
                     let i = ChunkData::idx(x, y, z);
                     let sl = chunk.sky[i];
                     if sl > 1 {
-                        sky_q.push_back((GlobalPos { cx: c_cx, cz: c_cz, x, y, z }, sl));
+                        sky_q.push_back((
+                            GlobalPos {
+                                cx: c_cx,
+                                cz: c_cz,
+                                x,
+                                y,
+                                z,
+                            },
+                            sl,
+                        ));
                     }
                     let bl = chunk.block_light[i];
                     if bl > 1 {
-                        blk_q.push_back((GlobalPos { cx: c_cx, cz: c_cz, x, y, z }, bl));
+                        blk_q.push_back((
+                            GlobalPos {
+                                cx: c_cx,
+                                cz: c_cz,
+                                x,
+                                y,
+                                z,
+                            },
+                            bl,
+                        ));
                     }
                 }
             }
@@ -471,14 +489,52 @@ pub fn propagate_local(
     };
 
     for d in -1..=1 {
-        seed_outer_edge(loaded, center_cx - 2, center_cz + d, Some(W - 1), None, &mut sky_q, &mut blk_q);
-        seed_outer_edge(loaded, center_cx + 2, center_cz + d, Some(0), None, &mut sky_q, &mut blk_q);
-        seed_outer_edge(loaded, center_cx + d, center_cz - 2, None, Some(D - 1), &mut sky_q, &mut blk_q);
-        seed_outer_edge(loaded, center_cx + d, center_cz + 2, None, Some(0), &mut sky_q, &mut blk_q);
+        seed_outer_edge(
+            loaded,
+            center_cx - 2,
+            center_cz + d,
+            Some(W - 1),
+            None,
+            &mut sky_q,
+            &mut blk_q,
+        );
+        seed_outer_edge(
+            loaded,
+            center_cx + 2,
+            center_cz + d,
+            Some(0),
+            None,
+            &mut sky_q,
+            &mut blk_q,
+        );
+        seed_outer_edge(
+            loaded,
+            center_cx + d,
+            center_cz - 2,
+            None,
+            Some(D - 1),
+            &mut sky_q,
+            &mut blk_q,
+        );
+        seed_outer_edge(
+            loaded,
+            center_cx + d,
+            center_cz + 2,
+            None,
+            Some(0),
+            &mut sky_q,
+            &mut blk_q,
+        );
     }
 
     let mut modified = HashSet::new();
-    run_queues(loaded, &mut sky_q, &mut blk_q, Some(&region_set), &mut modified);
+    run_queues(
+        loaded,
+        &mut sky_q,
+        &mut blk_q,
+        Some(&region_set),
+        &mut modified,
+    );
 
     let mut changed = Vec::new();
     for (key, old_sky, old_blk) in snapshots {
