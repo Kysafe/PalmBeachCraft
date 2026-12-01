@@ -1,6 +1,8 @@
 target/
 settings.json
+# Keep local worlds and screenshots out of commits.
 saves/**
+screenshots/**
 resourcepacks/**
 !resourcepacks/.keep
 mods/**
