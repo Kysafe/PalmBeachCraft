@@ -137,7 +137,8 @@ pub fn update_weather(
             weather.intensity = 0.0;
             info!("Weather: debug Alt+R — deszcz przerwany");
         } else {
-            weather.force_rain(weather.rng_range(60.0, 150.0));
+            let dur = weather.rng_range(60.0, 150.0);
+            weather.force_rain(dur);
             info!("Weather: debug Alt+R — deszcz wymuszony");
         }
     }
