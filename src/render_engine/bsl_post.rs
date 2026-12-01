@@ -30,7 +30,11 @@ pub struct BslPostSettings {
     pub gamma: f32,
     pub underwater: f32,
     pub lens_flare: f32,
+    pub rain_intensity: f32,
+    pub rain_overdrive: f32,
+    pub rain_time: f32,
     pub _pad2: f32,
+    pub _pad3: f32,
 }
 impl Default for BslPostSettings {
     fn default() -> Self {
@@ -42,7 +46,11 @@ impl Default for BslPostSettings {
             gamma: 1.0,
             underwater: 0.0,
             lens_flare: 0.0,
+            rain_intensity: 0.0,
+            rain_overdrive: 0.0,
+            rain_time: 0.0,
             _pad2: 0.0,
+            _pad3: 0.0,
         }
     }
 }

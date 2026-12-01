@@ -98,6 +98,9 @@ pub struct AudioChannel {
 #[derive(Component)]
 pub struct MusicTrackEntity;
 
+#[derive(Component)]
+struct RainLoopEntity;
+
 #[derive(Clone, Debug)]
 pub struct MusicTrackEntry {
     pub asset_path: String,
@@ -325,6 +328,7 @@ pub struct AudioBank {
     pub swim: Vec<Handle<AudioSource>>,
     pub water_ambient: Vec<Handle<AudioSource>>,
     pub cave_ambient: Vec<Handle<AudioSource>>,
+    pub rain_ambient: Vec<Handle<AudioSource>>,
     pub ui_click: Vec<Handle<AudioSource>>,
     pub ui_wood_click: Vec<Handle<AudioSource>>,
     pub pop: Vec<Handle<AudioSource>>,
@@ -367,6 +371,11 @@ impl AudioBank {
             swim: load_numbered(asset_server, "sounds/liquid/swim", 1..=4),
             water_ambient: load_list(asset_server, &["sounds/liquid/water.ogg"]),
             cave_ambient: load_numbered(asset_server, "sounds/ambient/cave/cave", 1..=13),
+            rain_ambient: load_numbered(
+                asset_server,
+                "sounds/ambient/weather/rain",
+                1..=4,
+            ),
             ui_click: load_list(asset_server, &["sounds/random/click.ogg"]),
             ui_wood_click: load_list(asset_server, &["sounds/random/wood_click.ogg"]),
             pop: load_list(asset_server, &["sounds/random/pop.ogg"]),
@@ -660,12 +669,14 @@ pub fn update_audio_and_music(
     asset_server: Res<AssetServer>,
     settings: Res<crate::RuntimeSettings>,
     session: Res<crate::GameSession>,
+    weather: Res<crate::weather::WeatherState>,
     library: Res<MusicLibrary>,
     bank: Res<AudioBank>,
     mut audio: ResMut<AudioState>,
     mut player_state: ResMut<MusicPlayerState>,
     music_entities: Query<Entity, With<MusicTrackEntity>>,
-    mut sinks: Query<(&mut AudioSink, &AudioChannel)>,
+    rain_entities: Query<Entity, With<RainLoopEntity>>,
+    mut sinks: Query<(&mut AudioSink, &AudioChannel, Option<&RainLoopEntity>)>,
 ) {
     let cfg = &settings.0;
     if audio.muted != cfg.muted {
@@ -791,7 +802,31 @@ pub fn update_audio_and_music(
         }
     }
 
-    // 3. Live volume synchronization across active AudioSinks.
+    // 3. Rain ambience loops only while rain is active (or fading out). Pick one
+    // of the existing weather recordings for each storm and fade it with intensity.
+    let rain_audio_active = session.screen == crate::AppScreen::Playing
+        && (weather.is_raining || weather.intensity > 0.01);
+    if !rain_audio_active {
+        for entity in &rain_entities {
+            commands.entity(entity).despawn();
+        }
+    } else if rain_entities.is_empty() && !bank.rain_ambient.is_empty() {
+        let pick_idx = (player_state.next_u64() as usize) % bank.rain_ambient.len();
+        let handle = bank.rain_ambient[pick_idx].clone();
+        let channel = AudioChannel {
+            kind: AudioChannelKind::Ambient,
+            base_gain: 0.48,
+        };
+        let volume = compute_channel_volume(cfg, channel) * weather.intensity.clamp(0.0, 1.0);
+        commands.spawn((
+            RainLoopEntity,
+            AudioPlayer::new(handle),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(volume)),
+            channel,
+        ));
+    }
+
+    // 4. Live volume synchronization across active AudioSinks.
     let vol_key = (
         cfg.muted,
         (cfg.master_volume * 1000.0).round() as u32,
@@ -803,9 +838,14 @@ pub fn update_audio_and_music(
     if volume_changed {
         player_state.last_volume_key = vol_key;
     }
-    for (mut sink, channel) in &mut sinks {
-        if volume_changed || sink.is_added() {
-            let target = compute_channel_volume(cfg, *channel);
+    for (mut sink, channel, rain_loop) in &mut sinks {
+        if volume_changed || sink.is_added() || rain_loop.is_some() {
+            let rain_gain = if rain_loop.is_some() {
+                weather.intensity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let target = compute_channel_volume(cfg, *channel) * rain_gain;
             sink.set_volume(Volume::Linear(target));
         }
     }

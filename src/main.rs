@@ -894,6 +894,7 @@ fn main() {
                     .after(player::move_player)
                     .after(player::block_interaction)
                     .after(audio::update_ambient_sounds)
+                    .after(weather::update_weather)
                     .after(ui_hud::main_menu_actions)
                     .after(ui_hud::pause_menu_actions)
                     .after(ui_hud::options_actions)
@@ -911,6 +912,9 @@ fn main() {
             (
                 sky::update_sky_dome,
                 update_shader_uniforms.after(weather::update_weather),
+                update_rain_post_settings
+                    .after(weather::update_weather)
+                    .after(update_day_night),
                 sync_quality_profile,
                 sync_window_settings,
                 quick_save_shortcut,
@@ -2185,6 +2189,43 @@ fn quick_save_shortcut(
     }
 }
 
+fn overdrive_preset_selected(settings: &GameSettings) -> bool {
+    let mode = settings.render_engine_mode();
+    mode == crate::settings::RenderEngineMode::Overdrive
+        || (mode == crate::settings::RenderEngineMode::Raytracing
+            && settings.solari_quality(mode).preset == 3)
+        || (mode == crate::settings::RenderEngineMode::Pathtracing
+            && settings.solari_quality(mode).preset == 3)
+}
+
+// The BSL post pass always draws the screen-space streaks; the extra scene-color
+// tint is reserved for the selected Pathtracing Overdrive quality preset.
+fn update_rain_post_settings(
+    time: Res<Time>,
+    settings: Res<RuntimeSettings>,
+    weather: Res<weather::WeatherState>,
+    session: Res<GameSession>,
+    mut cameras: Query<&mut render_engine::bsl_post::BslPostSettings, With<Camera3d>>,
+) {
+    let in_game = session.screen == AppScreen::Playing;
+    let rain_intensity = if in_game {
+        weather.intensity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let overdrive = if in_game && overdrive_preset_selected(&settings.0) {
+        1.0
+    } else {
+        0.0
+    };
+
+    for mut post in &mut cameras {
+        post.rain_intensity = rain_intensity * (1.0 - post.underwater.clamp(0.0, 1.0));
+        post.rain_overdrive = overdrive;
+        post.rain_time = time.elapsed_secs();
+    }
+}
+
 fn update_shader_uniforms(
     mut commands: Commands,
     day_time: Res<DayTime>,
@@ -2213,12 +2254,7 @@ fn update_shader_uniforms(
 
     // Kałuże: tylko gdy Solari RT preset = Pathtracing Overdrive (Max) + losowy deszcz.
     // Legacy Overdrive engine też zaliczamy dla migracji.
-    let mode = settings.0.render_engine_mode();
-    let is_overdrive = mode == crate::settings::RenderEngineMode::Overdrive
-        || (mode == crate::settings::RenderEngineMode::Raytracing
-            && settings.0.solari_quality(mode).preset == 3)
-        || (mode == crate::settings::RenderEngineMode::Pathtracing
-            && settings.0.solari_quality(mode).preset == 3);
+    let is_overdrive = overdrive_preset_selected(&settings.0);
     let wet_raw = if is_overdrive { weather.wetness * 0.78 } else { 0.0 };
     let rain_raw = if is_overdrive { weather.intensity } else { 0.0 };
     let wet_changed = (wet_raw - *last_wet).abs() >= 0.005;
