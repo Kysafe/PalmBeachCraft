@@ -105,8 +105,15 @@ pub(crate) fn lightweight_terrain_for(settings: &GameSettings) -> bool {
 }
 
 pub fn fsr_active_for(settings: &GameSettings) -> bool {
-    settings.render_engine_mode() != RenderEngineMode::UltraPerformance
-        && settings.fsr_mode_enum() != FsrMode::Off
+    let mode = settings.fsr_mode_enum();
+    if mode == FsrMode::Off {
+        return false;
+    }
+    if settings.render_engine_mode() == RenderEngineMode::UltraPerformance || compatibility_backend() {
+        settings.fsr_version_enum() == FsrVersion::V1
+    } else {
+        true
+    }
 }
 
 pub(crate) fn timestamped_gpu_span_ms(diagnostics: &bevy::diagnostic::DiagnosticsStore) -> f64 {
