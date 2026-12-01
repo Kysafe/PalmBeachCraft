@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PalmBeachCraft — indeks kodu</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10151b;
+      --panel: #18212a;
+      --panel-2: #1d2a35;
+      --line: #30404d;
+      --text: #e7eef4;
+      --muted: #a7b6c2;
+      --accent: #6de0bd;
+      --accent-2: #90baff;
+      --code: #d3e6f4;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 10% 0%, #1c3b42 0, transparent 34rem),
+        var(--bg);
+      color: var(--text);
+      font: 16px/1.6 "Segoe UI", system-ui, sans-serif;
+    }
+
+    a { color: var(--accent-2); text-decoration: none; }
+    a:hover { color: var(--accent); text-decoration: underline; }
+    code, .path { color: var(--code); font-family: Consolas, "Cascadia Code", monospace; }
+
+    .wrap { width: min(1180px, calc(100% - 32px)); margin: 0 auto; }
+    header { padding: 52px 0 28px; }
+    .eyebrow {
+      color: var(--accent);
+      font-size: .78rem;
+      font-weight: 750;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 8px 0; font-size: clamp(2rem, 5vw, 3.5rem); line-height: 1.08; }
+    h2 { margin: 0; font-size: 1.55rem; }
+    h3 { margin: 0; font-size: 1.04rem; }
+    p { margin: 8px 0; }
+    .lead { max-width: 760px; color: var(--muted); font-size: 1.08rem; }
+
+    .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+    .stat, .tag {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: #17232cbb;
+      color: var(--muted);
+      padding: 5px 11px;
+      font-size: .82rem;
+    }
+    .stat strong { color: var(--text); }
+
+    .panel, .file-card {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: linear-gradient(145deg, #1a252e, #151d25);
+    }
+    .panel { padding: 22px; margin: 18px 0; }
+    .panel h2 { margin-bottom: 12px; }
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+    }
+    .flow {
+      border-left: 3px solid var(--accent);
+      border-radius: 5px 10px 10px 5px;
+      background: var(--panel-2);
+      padding: 13px 15px;
+    }
+    .flow strong { display: block; margin-bottom: 4px; }
+    .flow p { color: var(--muted); font-size: .92rem; }
+
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      display: flex;
+      gap: 10px;
+      padding: 12px 0;
+      background: #10151beF;
+      backdrop-filter: blur(12px);
+    }
+    input, select {
+      min-height: 44px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--panel);
+      color: var(--text);
+      padding: 8px 12px;
+      font: inherit;
+    }
+    input { flex: 1; min-width: 180px; }
+    select { width: min(230px, 40%); }
+    input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+    .section { margin: 30px 0; scroll-margin-top: 76px; }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .section-head p { color: var(--muted); font-size: .9rem; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+      gap: 12px;
+    }
+    .file-card { padding: 16px; }
+    .file-card[hidden] { display: none; }
+    .file-title { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
+    .file-title code { font-size: .96rem; overflow-wrap: anywhere; }
+    .tag { flex: 0 0 auto; padding: 2px 9px; font-size: .72rem; }
+    .tag.generated { color: #ffd28b; border-color: #725936; }
+    .tag.shader { color: #c4b1ff; border-color: #51416f; }
+    .description { color: var(--muted); margin: 10px 0; }
+    .relations { border-top: 1px solid #293741; padding-top: 9px; font-size: .86rem; }
+    .relations strong { color: #d8e5ed; }
+    .relations a { display: inline-block; margin: 2px 4px 2px 0; }
+
+    .note { color: var(--muted); font-size: .9rem; }
+    footer { border-top: 1px solid var(--line); margin-top: 38px; padding: 20px 0 34px; color: var(--muted); }
+    #result-count { color: var(--muted); align-self: center; white-space: nowrap; font-size: .85rem; }
+
+    @media (max-width: 620px) {
+      header { padding-top: 34px; }
+      .toolbar { flex-wrap: wrap; }
+      input { flex-basis: 100%; }
+      select { flex: 1; width: auto; }
+      #result-count { flex: 1; text-align: right; }
+      .panel { padding: 17px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="wrap">
+    <div class="eyebrow">Przewodnik po kodzie</div>
+    <h1>PalmBeachCraft</h1>
+    <p class="lead">
+      Indeks plików źródłowych, narzędzi generatora i shaderów. Przy każdym pliku
+      znajdziesz krótki opis oraz odnośniki do głównych zależności. Kliknięcie
+      nazwy otwiera plik w domyślnej przeglądarce lokalnej.
+    </p>
+    <div class="stats">
+      <span class="stat"><strong>36</strong> plików Rust</span>
+      <span class="stat"><strong>3</strong> skrypty Python</span>
+      <span class="stat"><strong>11</strong> shaderów</span>
+      <span class="stat">projekt Cargo / Bevy</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="panel" aria-labelledby="map-title">
+      <h2 id="map-title">Jak elementy łączą się w całość</h2>
+      <div class="flow-grid">
+        <div class="flow">
+          <strong>Start i pętla gry</strong>
+          <p><a href="src/main.rs"><code>main.rs</code></a> uruchamia moduły, rejestruje systemy Bevy i spina menu, gracza, świat, renderowanie oraz zapis.</p>
+        </div>
+        <div class="flow">
+          <strong>Rozgrywka</strong>
+          <p><a href="src/player/mod.rs"><code>player/mod.rs</code></a> korzysta z <a href="src/physics.rs"><code>physics.rs</code></a> i <a href="src/world/chunk.rs"><code>chunk.rs</code></a>; UI oraz ekwipunek obsługują sterowanie i przedmioty.</p>
+        </div>
+        <div class="flow">
+          <strong>Budowanie świata</strong>
+          <p><a href="src/world/chunk.rs"><code>chunk.rs</code></a> używa generatora biomów, płynów i struktur. Oświetlenie, siatki oraz mapa tekstur przygotowują chunk do wyświetlenia.</p>
+        </div>
+        <div class="flow">
+          <strong>Grafika</strong>
+          <p><a href="src/render_engine/mod.rs"><code>render_engine/mod.rs</code></a> zarządza trybami renderowania, post-processingiem, FSR i Solari; materiały ładują shadery z <code>assets/shaders/</code>.</p>
+        </div>
+        <div class="flow">
+          <strong>Zapisy i multiplayer</strong>
+          <p><a href="src/save_load.rs"><code>save_load.rs</code></a> zapisuje metadane, ekwipunek i zmiany chunków. <a href="src/server.rs"><code>server.rs</code></a> udostępnia te dane klientom.</p>
+        </div>
+        <div class="flow">
+          <strong>Generowane zasoby</strong>
+          <p>Narzędzia z <code>tools/</code> budują mapę tekstur bloków i archiwum ikon. Kod Rust ładuje wygenerowane pliki podczas tworzenia atlasu i modeli UI.</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="toolbar" role="search">
+      <input id="search" type="search" placeholder="Szukaj pliku, funkcji lub zależności…" aria-label="Szukaj w indeksie">
+      <select id="category" aria-label="Filtruj kategorię">
+        <option value="">Wszystkie kategorie</option>
+        <option value="gra">Gra i UI</option>
+        <option value="swiat">Świat i symulacja</option>
+        <option value="grafika">Grafika i shadery</option>
+        <option value="dane">Dane i sieć</option>
+        <option value="narzedzia">Narzędzia i generatory</option>
+      </select>
+      <span id="result-count" aria-live="polite"></span>
+    </div>
+
+    <section class="section" id="gra">
+      <div class="section-head">
+        <h2>Gra, sterowanie i interfejs</h2>
+        <p>Wejście, systemy gameplayu, UI i konfiguracja.</p>
+      </div>
+      <div class="cards">
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/main.rs"><code>src/main.rs</code></a><span class="tag">punkt wejścia</span></div>
+          <p class="description">Składa aplikację Bevy: rejestruje pluginy, zasoby i systemy, zarządza stanem gry, menu, ładowaniem świata i strumieniowaniem chunków. Ten sam plik jest targetem binarnym gry i serwera.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="Cargo.toml">Cargo.toml</a>, <a href="src/player/mod.rs">player</a>, <a href="src/ui_hud.rs">ui_hud</a>, <a href="src/world/mod.rs">world</a>, <a href="src/save_load.rs">save_load</a>, <a href="src/render_engine/mod.rs">render_engine</a>, <a href="src/server.rs">server</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/player/mod.rs"><code>src/player/mod.rs</code></a><span class="tag">gameplay</span></div>
+          <p class="description">Komponent gracza oraz systemy ruchu, widoku, interakcji z blokami, kopania, używania przedmiotów i światła trzymanej pochodni.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/physics.rs">physics</a>, <a href="src/world/chunk.rs">world/chunk</a>, <a href="src/inventory_crafting.rs">inventory</a>, <a href="src/audio.rs">audio</a>, <a href="src/settings.rs">settings</a>, <a href="src/main.rs">main</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/physics.rs"><code>src/physics.rs</code></a><span class="tag">gameplay</span></div>
+          <p class="description">Raycast voxelowy (DDA) do wskazywania bloków i rozwiązywanie kolizji AABB, również dla częściowych kształtów.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/player/mod.rs">player</a>, <a href="src/world/chunk.rs">Block / ChunkData</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/inventory_crafting.rs"><code>src/inventory_crafting.rs</code></a><span class="tag">dane gry</span></div>
+          <p class="description">Typy ekwipunku, stosy przedmiotów, receptury, dopasowanie siatki craftingu, katalog kreatywny i nazwy przedmiotów.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/ui_hud.rs">ui_hud</a>, <a href="src/player/mod.rs">player</a>, <a href="src/save_load.rs">save_load</a>, <a href="tools/generate_creative_item_icons.py">generator ikon</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/ui_hud.rs"><code>src/ui_hud.rs</code></a><span class="tag">interfejs</span></div>
+          <p class="description">Główny HUD oraz interakcje: ekwipunek, crafting, menu świata, opcje, multiplayer, mody, benchmark, komunikaty i statystyki.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/main.rs">zasoby i stany gry</a>, <a href="src/inventory_crafting.rs">inventory</a>, <a href="src/settings.rs">settings</a>, <a href="src/server.rs">server</a>, <a href="src/modding.rs">modding</a>, <a href="src/benchmark.rs">benchmark</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/ui_mc.rs"><code>src/ui_mc.rs</code></a><span class="tag">interfejs</span></div>
+          <p class="description">Warstwa wizualna menu w stylu Minecrafta: font, ekran logo, przyciski, panele opcji i nawigacja między zakładkami.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/ui_hud.rs">akcje i stan UI</a>, <a href="src/settings.rs">settings</a>, <a href="assets/">assets</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/settings.rs"><code>src/settings.rs</code></a><span class="tag">konfiguracja</span></div>
+          <p class="description">Ustawienia gry i typy opcji: API graficzne, tryb renderowania, FSR, efekty, język, audio, rozdzielczość i limit FPS; odczyt/zapis <code>settings.json</code>.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="settings.json">settings.json</a>, <a href="src/ui_hud.rs">UI opcji</a>, <a href="src/render_engine/mod.rs">renderer</a>, <a href="src/main.rs">inicjalizacja gry</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/audio.rs"><code>src/audio.rs</code></a><span class="tag">audio</span></div>
+          <p class="description">Bank dźwięków, kanały głośności, muzyka i odgłosy otoczenia, kroków, kopania oraz interfejsu.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">materiał bloku</a>, <a href="src/player/mod.rs">zdarzenia gameplayu</a>, <a href="src/ui_hud.rs">kliknięcia UI</a>, <a href="assets/sounds/">assets/sounds</a>, <a href="assets/music/">assets/music</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/benchmark.rs"><code>src/benchmark.rs</code></a><span class="tag">narzędzie gry</span></div>
+          <p class="description">Scenariusz benchmarku, rozgrzewka, stała trasa testowa, pomiary FPS/CPU/GPU i raport wyników.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/gpu_telemetry.rs">telemetria GPU</a>, <a href="src/render_engine/mod.rs">tryb renderowania</a>, <a href="src/lighting.rs">pora dnia</a>, <a href="src/ui_hud.rs">overlay</a>, <a href="benchmark-results/">benchmark-results</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/item_debug.rs"><code>src/item_debug.rs</code></a><span class="tag">debug</span></div>
+          <p class="description">Narzędzie raportowania problemów z blokami/przedmiotami w świecie debug; zapisuje opis do pliku tekstowego.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/inventory_crafting.rs">nazwy przedmiotów</a>, <a href="src/world/chunk.rs">bloki</a>, <a href="src/ui_hud.rs">okno raportu</a>, <a href="debug_reports/">debug_reports</a></div>
+        </article>
+        <article class="file-card" data-category="gra">
+          <div class="file-title"><a href="src/wand.rs"><code>src/wand.rs</code></a><span class="tag">narzędzie gry</span></div>
+          <p class="description">Diamentowa motyka jako narzędzie zaznaczania regionu w trybie Creative; eksportuje Sponge Schematic v2 i JSON.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">odczyt bloków</a>, <a href="src/main.rs">systemy gry</a>, <code>schematics/*.schem</code>, <code>schematics/*.json</code></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="swiat">
+      <div class="section-head">
+        <h2>Świat i symulacja</h2>
+        <p>Generacja, bloki, światło, geometria i struktury.</p>
+      </div>
+      <div class="cards">
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/mod.rs"><code>src/world/mod.rs</code></a><span class="tag">moduł nadrzędny</span></div>
+          <p class="description">Publiczna fasada modułu świata: eksportuje typy bloków, chunków, generatora, siatek, oświetlenia tekstur i struktur.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">chunk</a>, <a href="src/world/biome_gen.rs">biome_gen</a>, <a href="src/world/fluid.rs">fluid</a>, <a href="src/world/mesh.rs">mesh</a>, <a href="src/world/visuals.rs">visuals</a>, <a href="src/world/structures.rs">structures</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/chunk.rs"><code>src/world/chunk.rs</code></a><span class="tag">rdzeń świata</span></div>
+          <p class="description">Definicje bloków i chunków, wymiary świata, dostęp do voxelów, generowanie chunków, woda, biomy oraz kolejka aktualizacji płynów.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/biome_gen.rs">teren i dekoracje</a>, <a href="src/world/fluid.rs">symulacja płynów</a>, <a href="src/world/structures.rs">budowle</a>, <a href="src/lighting.rs">światło</a>, <a href="src/modding.rs">definicje modów</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/biome_gen.rs"><code>src/world/biome_gen.rs</code></a><span class="tag">generator</span></div>
+          <p class="description">Klimat i wybór biomu, wysokość terenu, warstwy podłoża, jaskinie, rudy, drzewa oraz dekoracje powierzchni.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">wywoływany przy generacji chunków</a>, <a href="src/world/structures.rs">mineshafty</a>, <a href="src/world/chunk.rs">typy bloków</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/fluid.rs"><code>src/world/fluid.rs</code></a><span class="tag">symulacja</span></div>
+          <p class="description">Kolejkowa symulacja wody i lawy: spadanie, rozlewanie, źródła, cofanie strumieni i reakcje między płynami.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">VoxelWorld / kolejka</a>, <a href="src/main.rs">system ticków</a>, <a href="src/lighting.rs">przeliczenie światła</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/structures.rs"><code>src/world/structures.rs</code></a><span class="tag">generator</span></div>
+          <p class="description">Deterministyczne rozmieszczanie i budowanie struktur na podstawie współrzędnych świata; przechowuje ich typ, nazwę i właściciela.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">generacja chunków</a>, <a href="src/save_load.rs">zapis własności</a>, <a href="src/ui_hud.rs">informacje o strukturze</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/mesh.rs"><code>src/world/mesh.rs</code></a><span class="tag">geometria</span></div>
+          <p class="description">Buduje siatki chunków i wody, łączy widoczne ściany, oblicza kształty kolizji oraz warianty geometrii dla ray tracingu.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">dane voxelowe</a>, <a href="src/world/visuals.rs">układ tekstur</a>, <a href="src/main.rs">streaming chunków</a>, <a href="src/render_engine/solari.rs">siatki RT</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/visuals.rs"><code>src/world/visuals.rs</code></a><span class="tag">grafika świata</span></div>
+          <p class="description">Mapuje ID bloków na indeksy i sloty atlasu tekstur; synchronizuje katalog bloków z layoutem atlasu.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/generated_block_catalog.rs">katalog bloków</a>, <a href="src/world/generated_texture_map.rs">mapa tekstur</a>, <a href="src/resource_pack.rs">atlas zasobów</a>, <a href="src/world/mesh.rs">sloty w siatkach</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/lighting.rs"><code>src/lighting.rs</code></a><span class="tag">oświetlenie</span></div>
+          <p class="description">Liczy światło nieba i bloków, propaguje je w chunkach i przez ich granice, aktualizuje światło po edycjach.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">bufory światła</a>, <a href="src/main.rs">generowanie i edycja</a>, <a href="src/sky.rs">cykl dnia</a>, <a href="src/render_engine/solari.rs">światła emisyjne RT</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/generated_block_catalog.rs"><code>src/world/generated_block_catalog.rs</code></a><span class="tag generated">dane generowane</span></div>
+          <p class="description">Duży, statyczny katalog bloków: ID, właściwości, flagi, kształty i nazwy używane przez generator oraz renderer. Nie jest samodzielnym skryptem.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/chunk.rs">typy bloków</a>, <a href="src/world/visuals.rs">sloty wizualne</a>, <a href="tools/generate_generated_block_texture_map.py">wejście generatora tekstur</a></div>
+        </article>
+        <article class="file-card" data-category="swiat">
+          <div class="file-title"><a href="src/world/generated_texture_map.rs"><code>src/world/generated_texture_map.rs</code></a><span class="tag generated">dane generowane</span></div>
+          <p class="description">Tabela ścieżek tekstur dla ścian bloków i roślin; kolejność wierszy odpowiada katalogowi wygenerowanych bloków.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="tools/generate_generated_block_texture_map.py">generator</a>, <a href="src/world/visuals.rs">layout</a>, <a href="src/resource_pack.rs">budowa atlasu</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="dane">
+      <div class="section-head">
+        <h2>Dane, zapisy i telemetria</h2>
+        <p>Trwałość świata, multiplayer i pomiary urządzeń.</p>
+      </div>
+      <div class="cards">
+        <article class="file-card" data-category="dane">
+          <div class="file-title"><a href="src/save_load.rs"><code>src/save_load.rs</code></a><span class="tag">persistencja</span></div>
+          <p class="description">Metadane świata, listowanie/usuwanie zapisów, delty zmienionych bloków, ładowanie chunków i serializacja ekwipunku.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="saves/">saves/</a>, <a href="src/world/chunk.rs">VoxelWorld</a>, <a href="src/inventory_crafting.rs">ItemStack</a>, <a href="src/server.rs">serwer</a>, <a href="src/main.rs">start i zapis gry</a></div>
+        </article>
+        <article class="file-card" data-category="dane">
+          <div class="file-title"><a href="src/server.rs"><code>src/server.rs</code></a><span class="tag">multiplayer</span></div>
+          <p class="description">Autorytatywny serwer TCP z protokołem JSON: ping, pobieranie chunków, zmiany bloków, start z argumentów i zapis stanu świata.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/main.rs">wspólny punkt wejścia</a>, <a href="src/save_load.rs">zapisy</a>, <a href="src/world/chunk.rs">świat i bloki</a>, <a href="src/modding.rs">bloki modów</a>, <a href="Cargo.toml">target pbc-server</a></div>
+        </article>
+        <article class="file-card" data-category="dane">
+          <div class="file-title"><a href="src/modding.rs"><code>src/modding.rs</code></a><span class="tag">modding</span></div>
+          <p class="description">Odkrywa katalogi modów, czyta manifesty TOML oraz definicje bloków i receptur JSON; zbiera błędy ładowania.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="mods/">mods/</a>, <a href="src/world/chunk.rs">BlockDef w świecie</a>, <a href="src/inventory_crafting.rs">receptury</a>, <a href="src/ui_hud.rs">lista modów</a>, <a href="src/server.rs">serwer</a></div>
+        </article>
+        <article class="file-card" data-category="dane">
+          <div class="file-title"><a href="src/gpu_telemetry.rs"><code>src/gpu_telemetry.rs</code></a><span class="tag">telemetria</span></div>
+          <p class="description">Odczytuje obciążenie i VRAM GPU zależnie od platformy (Windows/Linux), udostępnia próbki pozostałym systemom.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/benchmark.rs">raporty benchmarku</a>, <a href="src/ui_hud.rs">HUD i statystyki</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="grafika">
+      <div class="section-head">
+        <h2>Renderer i materiały</h2>
+        <p>Tryby renderowania, atlas, post-processing i shadery.</p>
+      </div>
+      <div class="cards">
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/mod.rs"><code>src/render_engine/mod.rs</code></a><span class="tag">moduł nadrzędny</span></div>
+          <p class="description">Wybór trybu Raster/Ultra/RT/PT, konfiguracja kamery i synchronizacja efektów, pipeline’ów oraz historii renderowania.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/settings.rs">ustawienia</a>, <a href="src/shader_pack.rs">VoxelMaterial</a>, <a href="src/render_engine/fsr.rs">FSR</a>, <a href="src/render_engine/solari.rs">Solari RT/PT</a>, <a href="src/main.rs">chunky i kamera</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/solari.rs"><code>src/render_engine/solari.rs</code></a><span class="tag">feature: solari</span></div>
+          <p class="description">Integracja Bevy Solari: materiały deferred, siatki BVH, źródła światła bloków, proxy wody i reset historii RT.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/render_engine/mod.rs">tryby renderera</a>, <a href="src/world/mesh.rs">siatki RT</a>, <a href="src/world/chunk.rs">bloki emitujące</a>, <a href="src/sky.rs">niebo</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/fsr.rs"><code>src/render_engine/fsr.rs</code></a><span class="tag">upscaling</span></div>
+          <p class="description">Pipeline upscalingu: AMD FSR/FFX na wspieranej konfiguracji oraz przestrzenny EASU/RCAS jako fallback.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/render_engine/ffx_vk.rs">runtime Vulkan</a>, <a href="assets/shaders/fsr_upscale.wesl">shader FSR</a>, <a href="src/settings.rs">tryb i jakość</a>, <a href="src/render_engine/mod.rs">rejestracja pluginu</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/ffx_vk.rs"><code>src/render_engine/ffx_vk.rs</code></a><span class="tag">Vulkan / Windows</span></div>
+          <p class="description">Warstwa FFI do bibliotek AMD FidelityFX Vulkan: inicjalizacja urządzenia, zasobów i wywołań upscalera.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/render_engine/fsr.rs">FSR</a>, <a href="build.rs">kopiowanie DLL</a>, <a href="vendor/amd_fidelityfx/">vendor/amd_fidelityfx</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/bsl_post.rs"><code>src/render_engine/bsl_post.rs</code></a><span class="tag">post-process</span></div>
+          <p class="description">Końcowy transform obrazu: ekspozycja, gamma, nasycenie, winieta, underwater i lens flare.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="assets/shaders/bsl_post.wesl">shader BSL</a>, <a href="src/render_engine/mod.rs">ustawienia efektów</a>, <a href="src/sky.rs">uniformy nieba</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/cloud_post.rs"><code>src/render_engine/cloud_post.rs</code></a><span class="tag">post-process</span></div>
+          <p class="description">Renderuje wolumetryczne chmury i shafts w osobnych teksturach, a następnie łączy je z obrazem kamery.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="assets/shaders/cloud_post.wesl">shader kompozycji</a>, <a href="assets/shaders/cloud_volume.wesl">funkcje chmur</a>, <a href="src/sky.rs">SkyUniform</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/render_engine/environment_textures.rs"><code>src/render_engine/environment_textures.rs</code></a><span class="tag">zasoby GPU</span></div>
+          <p class="description">Ładuje tekstury środowiska do właściwych formatów GPU (HDR nieba i dane normalnych wody).</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/render_engine/solari.rs">oświetlenie środowiskowe</a>, <a href="assets/textures/environment/">tekstury środowiska</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/shader_pack.rs"><code>src/shader_pack.rs</code></a><span class="tag">materiały</span></div>
+          <p class="description">Wczytuje shadery paczki zasobów, profile jakości i parametry materiału voxelowego; wiąże uniformy z atlasem tekstur.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="resourcepacks/">resourcepacks/</a>, <a href="src/resource_pack.rs">atlas</a>, <a href="assets/shaders/voxel_shader.wesl">shader voxelowy</a>, <a href="assets/shaders/voxel_vertex.wesl">vertex shader</a>, <a href="assets/shaders/voxel_prepass.wesl">prepass</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/resource_pack.rs"><code>src/resource_pack.rs</code></a><span class="tag">zasoby</span></div>
+          <p class="description">Wczytuje paczki tekstur, buduje atlas bloków i mapy PBR, ikony przedmiotów, sprite’y HUD oraz tekstury pęknięć.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="src/world/visuals.rs">sloty atlasu</a>, <a href="src/world/generated_texture_map.rs">mapa ścian</a>, <a href="src/inventory_crafting.rs">katalog itemów</a>, <a href="assets/creative_item_icons.zip">archiwum ikon</a>, <a href="resourcepacks/">resourcepacks/</a></div>
+        </article>
+        <article class="file-card" data-category="grafika">
+          <div class="file-title"><a href="src/sky.rs"><code>src/sky.rs</code></a><span class="tag">niebo</span></div>
+          <p class="description">Tworzy kopułę nieba i aktualizuje kierunek słońca, kolory horyzontu oraz uniformy efektów zależnie od czasu i ustawień.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="assets/shaders/sky_shader.wesl">shader nieba</a>, <a href="src/lighting.rs">pora dnia</a>, <a href="src/render_engine/cloud_post.rs">chmury</a>, <a href="src/render_engine/solari.rs">środowisko RT</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="narzedzia">
+      <div class="section-head">
+        <h2>Narzędzia, generatory i shadery</h2>
+        <p>Skrypty deweloperskie, wygenerowane źródła i pliki GPU.</p>
+      </div>
+      <div class="cards">
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="build.rs"><code>build.rs</code></a><span class="tag">build script</span></div>
+          <p class="description">Skrypt Cargo dla Windows: kopiuje biblioteki DLL FidelityFX z vendora do katalogu wynikowego profilu kompilacji.</p>
+          <div class="relations"><strong>Powiązania:</strong> <a href="vendor/amd_fidelityfx/">vendor/amd_fidelityfx</a>, <a href="src/render_engine/ffx_vk.rs">FFX Vulkan</a>, <a href="Cargo.toml">Cargo</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="tools/generate_generated_block_texture_map.py"><code>tools/generate_generated_block_texture_map.py</code></a><span class="tag">Python</span></div>
+          <p class="description">Analizuje blockstates, modele, registry i domyślne stany bloków z lokalnego snapshotu Minecrafta; generuje mapę tekstur ścian bloków.</p>
+          <div class="relations"><strong>Wejście → wynik:</strong> <a href="src/world/generated_block_catalog.rs">catalog</a> + pliki modeli/registry → <a href="src/world/generated_texture_map.rs">generated_texture_map.rs</a>; testy: <a href="tools/test_generate_generated_block_texture_map.py">test generatora</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="tools/generate_creative_item_icons.py"><code>tools/generate_creative_item_icons.py</code></a><span class="tag">Python</span></div>
+          <p class="description">Buduje offline’owe archiwum ikon 64×64 z lokalnej paczki Faithful; sprawdza katalog itemów i mapuje nietypowe tekstury.</p>
+          <div class="relations"><strong>Wejście → wynik:</strong> <a href="src/inventory_crafting.rs">all_creative_items</a> + <a href="resourcepacks/Faithful%2064x%20-%20Release%2015.zip">Faithful ZIP</a> → <a href="assets/creative_item_icons.zip">creative_item_icons.zip</a> → <a href="src/resource_pack.rs">resource_pack</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="tools/test_generate_generated_block_texture_map.py"><code>tools/test_generate_generated_block_texture_map.py</code></a><span class="tag">testy Python</span></div>
+          <p class="description">Testy jednostkowe generatora mapy tekstur: dekodowanie stanów, obrót ścian, warunki multipart, dziedziczenie modeli i CLI.</p>
+          <div class="relations"><strong>Testuje:</strong> <a href="tools/generate_generated_block_texture_map.py">generator mapy tekstur</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/bsl_post.wesl"><code>assets/shaders/bsl_post.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Shader końcowego post-processingu obrazu: kolor, ekspozycja i efekty powierzchniowe.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/render_engine/bsl_post.rs">bsl_post.rs</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/cloud_post.wesl"><code>assets/shaders/cloud_post.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Integruje wolumetryczne chmury i shafts oraz kompozytuje wynik z obrazem sceny.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/render_engine/cloud_post.rs">cloud_post.rs</a>, <a href="assets/shaders/cloud_volume.wesl">cloud_volume.wesl</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/cloud_volume.wesl"><code>assets/shaders/cloud_volume.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Wspólne funkcje obliczania gęstości chmur i promieni słonecznych importowane przez shader kompozycji.</p>
+          <div class="relations"><strong>Importuje:</strong> <a href="assets/shaders/cloud_post.wesl">cloud_post.wesl</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/fsr_upscale.wesl"><code>assets/shaders/fsr_upscale.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Przestrzenny shader skalowania i wyostrzania obrazu używany przez fallback EASU/RCAS.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/render_engine/fsr.rs">fsr.rs</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/sky_shader.wesl"><code>assets/shaders/sky_shader.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Shader materiału kopuły nieba; konsumuje uniformy słońca, nieba i efektów.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/sky.rs">sky.rs</a>, <a href="src/render_engine/cloud_post.rs">cloud post-process</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/sky_shader.wgsl"><code>assets/shaders/sky_shader.wgsl</code></a><span class="tag shader">WGSL</span></div>
+          <p class="description">Wariant WGSL shadera nieba; runtime materiału ładuje wariant <code>.wesl</code>.</p>
+          <div class="relations"><strong>Powiązany:</strong> <a href="assets/shaders/sky_shader.wesl">sky_shader.wesl</a>, <a href="src/sky.rs">sky.rs</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/voxel_prepass.wesl"><code>assets/shaders/voxel_prepass.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Warianty shaderów prepass dla geometrii voxelowej; uwzględniają m.in. odrzucanie przezroczystych fragmentów.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/shader_pack.rs">shader_pack.rs</a>, <a href="src/render_engine/mod.rs">wymagania prepass</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/voxel_shader.wesl"><code>assets/shaders/voxel_shader.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Fragment shader materiału voxelowego: tekstury atlasu, światło i parametry materiału.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/shader_pack.rs">VoxelMaterial</a>, <a href="src/resource_pack.rs">atlas</a>, <a href="assets/shaders/voxel_vertex.wesl">vertex shader</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/voxel_shader.wgsl"><code>assets/shaders/voxel_shader.wgsl</code></a><span class="tag shader">WGSL</span></div>
+          <p class="description">Wariant WGSL shadera voxelowego; runtime materiałów korzysta z wariantu <code>.wesl</code>.</p>
+          <div class="relations"><strong>Powiązany:</strong> <a href="assets/shaders/voxel_shader.wesl">voxel_shader.wesl</a>, <a href="src/shader_pack.rs">shader_pack.rs</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/voxel_vertex.wesl"><code>assets/shaders/voxel_vertex.wesl</code></a><span class="tag shader">WESL</span></div>
+          <p class="description">Vertex shader materiału voxelowego; przekazuje pozycję, normalne i dane interpolowane do fragment shadera.</p>
+          <div class="relations"><strong>Używa:</strong> <a href="src/shader_pack.rs">VoxelMaterial</a>, <a href="assets/shaders/voxel_shader.wesl">fragment shader</a></div>
+        </article>
+        <article class="file-card" data-category="narzedzia">
+          <div class="file-title"><a href="assets/shaders/voxel_vertex.wgsl"><code>assets/shaders/voxel_vertex.wgsl</code></a><span class="tag shader">WGSL</span></div>
+          <p class="description">Wariant WGSL vertex shadera voxelowego; aplikacja ładuje obecnie wariant <code>.wesl</code>.</p>
+          <div class="relations"><strong>Powiązany:</strong> <a href="assets/shaders/voxel_vertex.wesl">voxel_vertex.wesl</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Uwagi do katalogu</h2>
+      <p class="note">
+        Indeks obejmuje źródła Rust w <code>src/</code>, skrypty Python w <code>tools/</code>,
+        build script Cargo oraz shadery w <code>assets/shaders/</code>. Wygenerowane katalogi
+        bloków i mapy tekstur są oznaczone osobno. Pliki graficzne, dźwiękowe, zapisy świata
+        i zawartość <code>vendor/</code> nie są skryptami, dlatego pokazano je jedynie jako
+        zależności.
+      </p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    PalmBeachCraft · lokalny indeks źródeł · filtry działają bez połączenia z internetem
+  </footer>
+
+  <script>
+    const search = document.querySelector("#search");
+    const category = document.querySelector("#category");
+    const cards = [...document.querySelectorAll(".file-card")];
+    const resultCount = document.querySelector("#result-count");
+
+    function filterCards() {
+      const query = search.value.trim().toLocaleLowerCase("pl");
+      const selectedCategory = category.value;
+      let visible = 0;
+
+      for (const card of cards) {
+        const matchesText = card.textContent.toLocaleLowerCase("pl").includes(query);
+        const matchesCategory = !selectedCategory || card.dataset.category === selectedCategory;
+        card.hidden = !(matchesText && matchesCategory);
+        if (!card.hidden) visible += 1;
+      }
+
+      resultCount.textContent = `${visible} / ${cards.length} plików`;
+      for (const section of document.querySelectorAll(".section")) {
+        section.hidden = !section.querySelector(".file-card:not([hidden])");
+      }
+    }
+
+    search.addEventListener("input", filterCards);
+    category.addEventListener("change", filterCards);
+    filterCards();
+  </script>
+</body>
+</html>

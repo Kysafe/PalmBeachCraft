@@ -128,6 +128,10 @@ fn needs_depth_prepass(
 }
 
 pub struct RenderEnginePlugin;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RenderEngineSyncSet;
+
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
@@ -138,7 +142,9 @@ impl Plugin for RenderEnginePlugin {
         .add_systems(
             Update,
             (
-                sync_post_settings.after(crate::ui_hud::options_actions),
+                sync_post_settings
+                    .after(crate::ui_hud::options_actions)
+                    .in_set(RenderEngineSyncSet),
                 reset_fsr_temporal_history,
             ),
         );
@@ -155,7 +161,7 @@ impl Plugin for RenderEnginePlugin {
             .add_systems(
                 Update,
                 (
-                    solari::reset_camera_history,
+                    solari::reset_camera_history.after(sync_post_settings),
                     solari::update_sky_environment_light.after(sync_post_settings),
                 ),
             );

@@ -788,7 +788,7 @@ fn main() {
                 sync_quality_profile,
                 sync_window_settings,
                 quick_save_shortcut,
-                stream_chunks,
+                stream_chunks.after(render_engine::RenderEngineSyncSet),
                 item_debug::handle_report_input.after(ui_hud::toggle_pause),
                 item_debug::sync_dialog_ui,
                 wand::handle_wand_hotkeys.after(player::block_interaction),
@@ -1462,36 +1462,122 @@ pub fn reload_resource_pack_assets(
 }
 
 pub fn find_surface_spawn(world: &VoxelWorld, cx: i32, cz: i32) -> Vec3 {
-    let mut spawn = Vec3::new(cx as f32 * 16.0 + 8.5, 70.0, cz as f32 * 16.0 + 8.5);
-    if let Some(chunk) = world.loaded.get(&(cx, cz)) {
-        'find_spawn: for z in 0usize..16 {
-            for x in 0usize..16 {
-                for y in (1usize..128).rev() {
-                    let blk = chunk.get(x as i32, y as i32, z as i32);
-                    if blk.solid()
-                        && blk != world::Block::LEAVES
-                        && blk != world::Block::SPRUCE_LEAVES
-                        && blk != world::Block::BIRCH_LEAVES
-                        && blk != world::Block::ACACIA_LEAVES
-                        && blk != world::Block::JUNGLE_LEAVES
-                        && blk != world::Block::CHERRY_LEAVES
-                        && blk != world::Block::DARK_OAK_LEAVES
-                        && blk != world::Block::CACTUS
-                        && chunk.get(x as i32, y as i32 + 1, z as i32) == world::Block::AIR
-                        && chunk.get(x as i32, y as i32 + 2, z as i32) == world::Block::AIR
+    let target_x = cx * world::W as i32 + world::W as i32 / 2;
+    let target_z = cz * world::D as i32 + world::D as i32 / 2;
+    let allow_below_sea = matches!(
+        world.seed,
+        world::DEBUG_SHOWCASE_SEED | world::SKYBLOCK_SEED | world::SUPERFLAT_SEED
+    );
+    let mut best = None;
+
+    for chunk_z in (cz - 1)..=(cz + 1) {
+        for chunk_x in (cx - 1)..=(cx + 1) {
+            let Some(chunk) = world.loaded.get(&(chunk_x, chunk_z)) else {
+                continue;
+            };
+            for local_z in 0..world::D {
+                for local_x in 0..world::W {
+                    let block_x = chunk_x * world::W as i32 + local_x as i32;
+                    let block_z = chunk_z * world::D as i32 + local_z as i32;
+                    let surface_y = world.terrain_height_at(block_x, block_z);
+                    if surface_y + 2 >= world::H
+                        || (!allow_below_sea && surface_y <= world::SEA_LEVEL)
                     {
-                        spawn = Vec3::new(
-                            cx as f32 * 16.0 + x as f32 + 0.5,
-                            y as f32 + 2.8,
-                            cz as f32 * 16.0 + z as f32 + 0.5,
-                        );
-                        break 'find_spawn;
+                        continue;
+                    }
+
+                    let ground = chunk.get(local_x as i32, surface_y as i32, local_z as i32);
+                    if !ground.solid()
+                        || matches!(
+                            ground,
+                            world::Block::LEAVES
+                                | world::Block::SPRUCE_LEAVES
+                                | world::Block::BIRCH_LEAVES
+                                | world::Block::ACACIA_LEAVES
+                                | world::Block::JUNGLE_LEAVES
+                                | world::Block::CHERRY_LEAVES
+                                | world::Block::DARK_OAK_LEAVES
+                                | world::Block::CACTUS
+                        )
+                        || chunk.get(local_x as i32, surface_y as i32 + 1, local_z as i32)
+                            != world::Block::AIR
+                        || chunk.get(local_x as i32, surface_y as i32 + 2, local_z as i32)
+                            != world::Block::AIR
+                    {
+                        continue;
+                    }
+
+                    let dx = block_x - target_x;
+                    let dz = block_z - target_z;
+                    let candidate = (dx * dx + dz * dz, block_z, block_x, surface_y);
+                    if best.map_or(true, |current| candidate < current) {
+                        best = Some(candidate);
                     }
                 }
             }
         }
     }
-    spawn
+
+    if let Some((_, block_z, block_x, surface_y)) = best {
+        return Vec3::new(
+            block_x as f32 + 0.5,
+            surface_y as f32 + 2.8,
+            block_z as f32 + 0.5,
+        );
+    }
+
+    let fallback_y = if allow_below_sea {
+        world.terrain_height_at(target_x, target_z)
+    } else {
+        world::SEA_LEVEL
+    };
+    Vec3::new(
+        target_x as f32 + 0.5,
+        fallback_y as f32 + 2.8,
+        target_z as f32 + 0.5,
+    )
+}
+
+#[cfg(test)]
+mod spawn_tests {
+    use super::*;
+
+    #[test]
+    fn surface_spawn_never_selects_an_air_cave_below_ocean() {
+        let seed = 0xC0FFEE;
+        let world = VoxelWorld::new(seed, std::collections::BTreeMap::new());
+        let mut found = None;
+        'search: for chunk_z in -1..=1 {
+            for chunk_x in -1..=1 {
+                for local_z in 0..world::D {
+                    for local_x in 0..world::W {
+                        let block_x = chunk_x * world::W as i32 + local_x as i32;
+                        let block_z = chunk_z * world::D as i32 + local_z as i32;
+                        let height = world.terrain_height_at(block_x, block_z);
+                        if height > 2 && height <= world::SEA_LEVEL {
+                            found = Some((chunk_x, chunk_z, local_x, local_z, height));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        let (chunk_x, chunk_z, local_x, local_z, height) =
+            found.expect("test seed should include an ocean column near spawn");
+        let mut ocean_chunk = ChunkData::new(chunk_x, chunk_z);
+        ocean_chunk.set(local_x, height, local_z, world::Block::STONE);
+        for y in (height + 1)..=world::SEA_LEVEL {
+            ocean_chunk.set(local_x, y, local_z, world::Block::WATER);
+        }
+        ocean_chunk.set(local_x, height + 1, local_z, world::Block::AIR);
+        ocean_chunk.set(local_x, height + 2, local_z, world::Block::AIR);
+        let mut world = world;
+        world.loaded.insert((chunk_x, chunk_z), ocean_chunk);
+
+        let spawn = find_surface_spawn(&world, chunk_x, chunk_z);
+
+        assert!(spawn.y > world::SEA_LEVEL as f32 + 1.0);
+    }
 }
 
 pub(crate) fn spawn_loaded_chunk_meshes(

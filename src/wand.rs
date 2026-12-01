@@ -573,9 +573,9 @@ mod tests {
         // Offset = IntArray [4, 5, 6].
         assert!(raw.windows(12).any(|w| {
             w == [
-                4, 0, 0, 0, // 4
-                5, 0, 0, 0, // 5
-                6, 0, 0, 0, // 6
+                0, 0, 0, 4, // 4
+                0, 0, 0, 5, // 5
+                0, 0, 0, 6, // 6
             ]
         }));
         // Eksport to gzip.

@@ -1959,6 +1959,7 @@ fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
 mod tests {
     use super::{
         decode_loaded_texture, item_icon_texture, load_bundled_item_icon, BUNDLED_CREATIVE_ICONS,
+        LEGACY_TEXTURE_COUNT,
     };
     use image::{DynamicImage, Rgba, RgbaImage};
     use std::io::{Cursor, Read};

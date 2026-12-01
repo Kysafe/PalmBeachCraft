@@ -725,7 +725,8 @@ mod tests {
         // Stabilność + format „Typ Poziom Klan" (3 człony).
         assert_eq!(structure_name(1, &inst), structure_name(1, &inst));
         assert_eq!(structure_name(1, &inst), village_name(1, &inst));
-        let parts: Vec<&str> = structure_name(1, &inst).split(' ').collect();
+        let name = structure_name(1, &inst);
+        let parts: Vec<&str> = name.split(' ').collect();
         assert_eq!(parts.len(), 3);
         assert!(["Osada", "Wioska", "Warownia", "Stolica"].contains(&parts[1]));
         assert!(["Rogale", "Bartnicy", "Kowale", "Kupcy"].contains(&parts[2]) || !parts[2].is_empty());

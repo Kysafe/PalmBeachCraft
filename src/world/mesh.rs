@@ -1862,6 +1862,47 @@ fn texture_slot(block: Block, face: usize, texture_layout: &BlockTextureLayout) 
     }
 }
 
+pub(crate) fn build_emissive_block_mesh(
+    block: Block,
+    size: f32,
+    texture_layout: &BlockTextureLayout,
+) -> Mesh {
+    let normals = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let half = size * 0.5;
+    let mut built = BuiltMesh {
+        positions: Vec::with_capacity(24),
+        normals: Vec::with_capacity(24),
+        colors: Vec::new(),
+        uvs: Vec::with_capacity(24),
+        light_uvs: Vec::new(),
+        indices: Vec::with_capacity(36),
+        rt_hidden_quads: Vec::new(),
+    };
+
+    for (face, normal) in normals.iter().enumerate() {
+        let base = built.positions.len() as u32;
+        built
+            .positions
+            .extend(box_quad(-half, -half, -half, half, half, half, face));
+        built.normals.extend([*normal; 4]);
+        built
+            .uvs
+            .extend(uv_quad(texture_slot(block, face, texture_layout), 64));
+        built
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    built.to_solari_mesh(false)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GeneratedGeometry {
     EnchantingTable,
@@ -2864,6 +2905,26 @@ mod rt_tests {
     }
 
     #[test]
+    fn emissive_glowstone_mesh_uses_its_atlas_tile() {
+        let block = Block::from_item_id("glowstone").unwrap();
+        let layout = BlockTextureLayout::default();
+        let slot = texture_slot(block, 0, &layout);
+        let mesh = build_emissive_block_mesh(block, 1.002, &layout);
+        let VertexAttributeValues::Float32x2(uvs) =
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0).expect("mesh has UVs")
+        else {
+            panic!("emissive mesh UVs must be float2");
+        };
+        let span = 1.0 / ATLAS_COLS as f32;
+        let min_u = (slot % ATLAS_COLS as usize) as f32 * span;
+        let min_v = (slot / ATLAS_COLS as usize) as f32 * span;
+        assert!(uvs
+            .iter()
+            .all(|uv| (min_u..min_u + span).contains(&uv[0])
+                && (min_v..min_v + span).contains(&uv[1])));
+    }
+
+    #[test]
     fn lava_mesh_is_visible_without_becoming_collidable_or_translucent() {
         let mut chunk = ChunkData::new(0, 0);
         chunk.set(1, 1, 1, Block::LAVA);
@@ -2910,7 +2971,7 @@ mod rt_tests {
                 let mut c = ChunkData::new(cx, cz);
                 for z in 0..D as i32 {
                     for x in 0..W as i32 {
-                        c.set(x, 0, z, Block::STONE);
+                        c.set(x as usize, 0, z as usize, Block::STONE);
                     }
                 }
                 world.loaded.insert((cx, cz), c);
@@ -2918,7 +2979,10 @@ mod rt_tests {
         }
         assert!(world.set_block_world(8, 1, 8, Block::WATER));
         for _ in 0..32 {
-            if super::super::fluid::step_fluids(&mut world, 256).is_empty() {
+            if super::super::fluid::simulate_queued(&mut world, 256, true)
+                .changed_positions
+                .is_empty()
+            {
                 break;
             }
         }
@@ -3083,6 +3147,7 @@ mod rt_tests {
             slot: 1,
             is_translucent: false,
             is_leaves: false,
+            rt_hidden: false,
             touches_water: false,
             water_depth: 0,
             ao: [3; 4],

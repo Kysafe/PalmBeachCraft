@@ -1162,6 +1162,14 @@ fn set_air_only(chunk: &mut ChunkData, x: i32, y: usize, z: i32, block: Block) {
     }
 }
 
+fn set_tree_trunk(chunk: &mut ChunkData, x: i32, y: usize, z: i32, block: Block) {
+    if (0..W as i32).contains(&x) && (0..D as i32).contains(&z) && y < H {
+        if !chunk.get(x, y as i32, z).is_leaves() {
+            chunk.set(x as usize, y, z as usize, block);
+        }
+    }
+}
+
 fn set_solid(chunk: &mut ChunkData, x: i32, y: usize, z: i32, block: Block) {
     if (0..W as i32).contains(&x) && (0..D as i32).contains(&z) && y < H {
         chunk.set(x as usize, y, z as usize, block);
@@ -1201,7 +1209,7 @@ fn place_leaf_tree(
 
 fn place_spruce_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
     for y in (height + 1)..=(height + 6) {
-        chunk.set(x, y, z, Block::SPRUCE_LOG);
+        set_tree_trunk(chunk, x as i32, y, z as i32, Block::SPRUCE_LOG);
     }
     for dy in 2usize..=7 {
         let radius = match dy {
@@ -1230,12 +1238,12 @@ fn place_acacia_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, s
     let lean_x: i32 = if (seed_hash >> 3) % 2 == 0 { 1 } else { -1 };
     let lean_z: i32 = if (seed_hash >> 5) % 2 == 0 { 0 } else { 1 };
     for dy in 1..=3 {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::ACACIA_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::ACACIA_LOG);
     }
     let top_x = (x as i32 + lean_x).clamp(2, W as i32 - 3);
     let top_z = (z as i32 + lean_z).clamp(2, D as i32 - 3);
     for dy in 4..=5 {
-        set_solid(chunk, top_x, height + dy, top_z, Block::ACACIA_LOG);
+        set_tree_trunk(chunk, top_x, height + dy, top_z, Block::ACACIA_LOG);
     }
     // Flat savanna umbrella canopy
     for dx in -2i32..=2 {
@@ -1266,7 +1274,7 @@ fn place_acacia_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, s
 fn place_jungle_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
     let trunk_h = 6 + (seed_hash % 3) as usize;
     for dy in 1..=trunk_h {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::JUNGLE_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::JUNGLE_LOG);
     }
     let crown_base = trunk_h - 1;
     for dy in crown_base..=(trunk_h + 2) {
@@ -1290,7 +1298,7 @@ fn place_jungle_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize, s
 
 fn place_cherry_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
     for dy in 1..=5 {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::CHERRY_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::CHERRY_LOG);
     }
     for dy in 3usize..=6 {
         let radius = if dy <= 5 { 2i32 } else { 1i32 };
@@ -1313,7 +1321,7 @@ fn place_cherry_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
 
 fn place_dark_oak_tree(chunk: &mut ChunkData, x: usize, height: usize, z: usize) {
     for dy in 1..=4 {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::DARK_OAK_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::DARK_OAK_LOG);
     }
     for dy in 3usize..=5 {
         let radius = if dy <= 4 { 2i32 } else { 1i32 };
@@ -1406,6 +1414,17 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn spruce_trunk_does_not_replace_existing_leaves() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(8, 15, 8, Block::SPRUCE_LEAVES);
+
+        place_spruce_tree(&mut chunk, 8, 10, 8);
+
+        assert_eq!(chunk.get(8, 15, 8), Block::SPRUCE_LEAVES);
+        assert_eq!(chunk.get(8, 17, 8), Block::SPRUCE_LEAVES);
+    }
 
     #[test]
     fn opacity_stats_track_set() {

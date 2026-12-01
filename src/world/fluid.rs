@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn water_at_a_ledge_does_not_spread_horizontally_over_its_falling_column() {
+    fn water_at_a_ledge_forms_a_falling_column() {
         let mut world = flat_test_world();
         assert!(world.set_block_world(9, 5, 8, Block::AIR));
         assert!(world.set_block_world(8, 6, 8, Block::WATER));
@@ -526,6 +526,23 @@ mod tests {
             Block::flowing_water(1, false)
         );
         assert_eq!(world.block_at_world(9, 5, 8), Block::flowing_water(1, true));
+    }
+
+    #[test]
+    fn water_does_not_fan_out_over_an_existing_falling_column() {
+        let mut world = flat_test_world();
+        assert!(world.set_block_world(9, 5, 8, Block::flowing_water(1, true)));
+        assert!(world.set_block_world(9, 6, 8, Block::flowing_water(1, false)));
+
+        let mut changed = HashSet::new();
+        spread_from(
+            &mut world,
+            (9, 6, 8),
+            Block::flowing_water(1, false),
+            &mut changed,
+        );
+
         assert_eq!(world.block_at_world(10, 6, 8), Block::AIR);
+        assert!(changed.is_empty());
     }
 }

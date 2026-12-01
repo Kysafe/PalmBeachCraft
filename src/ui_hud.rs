@@ -24,7 +24,9 @@ use bevy::{
 use std::{
     collections::{HashMap, HashSet},
     fs,
-
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 use crate::{
@@ -796,6 +798,12 @@ pub enum MainMenuBtn {
     OpenSingleplayer,
     OpenCreateWorld,
     OpenMultiplayer,
+    OpenBenchmark,
+    StartBenchmark,
+    HostServer,
+    JoinServer,
+    EditServerAddress,
+    EditServerWorld,
 
     OpenMods,
     OpenOptions,
@@ -5234,7 +5242,8 @@ pub fn refresh_hud(
             DynamicText::NoticeBody => {
                 let next = tr(
                     lang,
-
+                    "Host a world or connect to a server (IP:port). Default port: 21370.",
+                    "Hostuj swiat lub polacz sie z serwerem (IP:port). Domyslny port: 21370.",
                 );
                 set_text_if_changed(&mut text, next);
             }

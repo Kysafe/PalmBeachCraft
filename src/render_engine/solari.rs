@@ -1,9 +1,13 @@
 use crate::{
     settings::RenderEngineMode,
     shader_pack::VoxelMaterial,
-    world::{ChunkMesh, ChunkRtSourceMesh, ChunkWaterMesh},
+    world::{
+        build_emissive_block_mesh, Block, BlockTextureLayout, ChunkMesh, ChunkRtSourceMesh,
+        ChunkWaterMesh, GENERATED_BLOCKS, GENERATED_BLOCK_START_ID,
+    },
     ChunkRenderAssets,
 };
+use bevy::platform::collections::HashMap;
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     light::EnvironmentMapLight,
@@ -20,8 +24,7 @@ pub struct RtMaterials {
     pub glow_mats: Vec<Handle<StandardMaterial>>,
     pub torch_emitter_mesh: Handle<Mesh>,
     pub lava_emitter_mesh: Handle<Mesh>,
-    pub glow_mesh: Handle<Mesh>,
-    pub glow_mesh_small: Handle<Mesh>,
+    pub glow_meshes: HashMap<u16, Handle<Mesh>>,
     pub revision: u64,
 }
 
@@ -163,23 +166,44 @@ fn glow_style(b: crate::world::Block) -> Option<usize> {
     })
 }
 
-fn glow_material(style: &GlowStyle) -> StandardMaterial {
+fn glow_material(style: &GlowStyle, source: &VoxelMaterial) -> StandardMaterial {
     // Absolute radiance calibrated like the torch emitter: a level-15 full
     // block lands near 2.6k cd/m^2 per face (~2-3klux at 1m), scaled by
     // light level so magma/lichen stay subtle.
     let s = 2600.0 * (f32::from(style.level) / 15.0).powf(1.5);
     let [r, g, b] = style.color;
-    StandardMaterial {
-        base_color: Color::srgb(r, g, b),
-        emissive: LinearRgba::rgb(r * s, g * s, b * s),
-        perceptual_roughness: 0.9,
-        opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
-        ..default()
-    }
+    let texture = source.base.base_color_texture.clone();
+    let mut material = source.base.clone();
+    material.base_color = Color::WHITE;
+    material.emissive_texture = texture;
+    material.emissive = LinearRgba::rgb(r * s, g * s, b * s);
+    material.perceptual_roughness = 0.9;
+    material.opaque_render_method = bevy::material::OpaqueRendererMethod::Deferred;
+    material
+}
+
+fn build_glow_meshes(
+    texture_layout: &BlockTextureLayout,
+    meshes: &mut Assets<Mesh>,
+) -> HashMap<u16, Handle<Mesh>> {
+    GENERATED_BLOCKS
+        .iter()
+        .enumerate()
+        .filter_map(|(index, info)| {
+            let block = Block(GENERATED_BLOCK_START_ID + index as u16);
+            glow_style(block)?;
+            let size = if info.decoration { 0.42 } else { 1.002 };
+            Some((
+                block.0,
+                meshes.add(build_emissive_block_mesh(block, size, texture_layout)),
+            ))
+        })
+        .collect()
 }
 
 fn build_rt_materials(
     source: &VoxelMaterial,
+    texture_layout: &BlockTextureLayout,
     materials: &mut Assets<StandardMaterial>,
     meshes: &mut Assets<Mesh>,
 ) -> RtMaterials {
@@ -214,14 +238,11 @@ fn build_rt_materials(
         }),
         glow_mats: GLOW_STYLES
             .iter()
-            .map(|s| materials.add(glow_material(s)))
+            .map(|s| materials.add(glow_material(s, source)))
             .collect(),
         torch_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.14, 0.16, 0.14))),
         lava_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.92, 0.06, 0.92))),
-        // 1.002: just large enough to cover the block's own faces (the box
-        // *is* the glow), tiny enough that adjacent emitters never z-fight.
-        glow_mesh: meshes.add(build_emitter_box_mesh(Vec3::splat(1.002))),
-        glow_mesh_small: meshes.add(build_emitter_box_mesh(Vec3::splat(0.42))),
+        glow_meshes: build_glow_meshes(texture_layout, meshes),
         revision: 0,
     }
 }
@@ -283,11 +304,23 @@ pub fn sync_chunks(
             if let Some(mut m) = materials.get_mut(&rt_mats.solari_deferred) {
                 *m = build_rt_standard_material(source);
             }
+            for (style, handle) in GLOW_STYLES.iter().zip(&rt_mats.glow_mats) {
+                if let Some(mut material) = materials.get_mut(handle) {
+                    *material = glow_material(style, source);
+                }
+            }
+            rt_mats.glow_meshes =
+                build_glow_meshes(assets.texture_layout.as_ref(), &mut meshes);
             rt_mats.revision = assets.texture_layout_revision;
             rt_mats.clone()
         }
         None => {
-            let mut built = build_rt_materials(source, &mut materials, &mut meshes);
+            let mut built = build_rt_materials(
+                source,
+                assets.texture_layout.as_ref(),
+                &mut materials,
+                &mut meshes,
+            );
             built.revision = assets.texture_layout_revision;
             commands.insert_resource(built.clone());
             built
@@ -334,7 +367,7 @@ pub fn sync_chunks(
                                     MeshMaterial3d(rt_mats.torch_emitter_mat.clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
-                                        y as f32 + 0.68,
+                                        y as f32 + 0.545,
                                         z as f32 + 0.5,
                                     ),
                                     ChildOf(entity),
@@ -362,16 +395,13 @@ pub fn sync_chunks(
                                 count += 1;
                             } else if let Some(style) = glow_style(block) {
                                 // Other luminous blocks (glowstone, sea lanterns,
-                                // froglights, ...): a full-block emissive box just
-                                // outside the block faces replaces their raster
-                                // lightmap glow in the ray-traced modes.
-                                let small =
-                                    block.generated_info().is_some_and(|info| info.decoration);
-                                let mesh = if small {
-                                    rt_mats.glow_mesh_small.clone()
-                                } else {
-                                    rt_mats.glow_mesh.clone()
-                                };
+                                // froglights, ...): an emissive atlas-mapped mesh
+                                // preserves each block's normal face textures.
+                                let mesh = rt_mats
+                                    .glow_meshes
+                                    .get(&block.0)
+                                    .expect("glowing generated blocks have a prepared mesh")
+                                    .clone();
                                 commands.spawn((
                                     Mesh3d(mesh.clone()),
                                     RaytracingMesh3d(mesh),
@@ -439,6 +469,7 @@ pub fn reset_camera_history(
     session: Res<crate::GameSession>,
     mut last_world: Local<Option<String>>,
     mut last_position: Local<Option<Vec3>>,
+    mut last_mode: Local<Option<RenderEngineMode>>,
     mut cameras: Query<(
         &Transform,
         &mut SolariLighting,
@@ -447,10 +478,13 @@ pub fn reset_camera_history(
 ) {
     let world = session.active_world.as_ref().map(|w| w.id.clone());
     let changed = *last_world != world;
+    let mode = super::active_mode();
+    let mode_changed = last_mode.is_some_and(|previous| previous != mode);
+    *last_mode = Some(mode);
     for (transform, mut solari, taa) in &mut cameras {
         let jumped =
             last_position.is_some_and(|p| p.distance_squared(transform.translation) > 64.0);
-        if changed || jumped {
+        if changed || jumped || mode_changed {
             solari.reset = true;
             if let Some(mut taa) = taa {
                 taa.reset = true;

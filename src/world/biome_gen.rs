@@ -10,7 +10,7 @@
 use super::{
     hash, has_nearby_tree, lerp, place_acacia_tree, place_cherry_tree, place_dark_oak_tree,
     place_ice_spike, place_jungle_tree, place_leaf_tree, place_spruce_tree, set_air_only,
-    set_solid, smooth, smooth_range, value_noise, Block, ChunkData, D, H, SEA_LEVEL, W,
+    set_tree_trunk, smooth, smooth_range, value_noise, Block, ChunkData, D, H, SEA_LEVEL, W,
 };
 
 // ── Bloki z katalogu generowanego (istniejące, append-only ID) ─────────────
@@ -797,7 +797,7 @@ fn mineshaft_block(seed: u64, world_x: i32, y: i32, world_z: i32) -> Option<Carv
 pub fn place_big_oak(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
     let trunk_h = 7 + (seed_hash % 3) as usize;
     for dy in 1..=trunk_h {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::LOG);
     }
     // Gałęzie.
     for &(dx, dz) in &[(2i32, 0i32), (-2, 0), (0, 2), (0, -2)] {
@@ -827,7 +827,7 @@ pub fn place_big_oak(chunk: &mut ChunkData, x: usize, height: usize, z: usize, s
 pub fn place_giant_spruce(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
     let trunk_h = 10 + (seed_hash % 5) as usize;
     for dy in 1..=trunk_h {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::SPRUCE_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::SPRUCE_LOG);
     }
     for dy in 2..=(trunk_h + 1) {
         let from_top = (trunk_h + 1) - dy;
@@ -854,36 +854,11 @@ pub fn place_giant_spruce(chunk: &mut ChunkData, x: usize, height: usize, z: usi
     }
 }
 
-/// Karłowata świerkowa krzaczora do tundry i śnieżnych równin.
-pub fn place_dwarf_spruce(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
-    let trunk_h = 2 + (seed_hash % 2) as usize;
-    for dy in 1..=trunk_h {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::SPRUCE_LOG);
-    }
-    for dy in 1..=(trunk_h + 1) {
-        let radius = if dy == trunk_h + 1 { 0i32 } else { 1i32 };
-        for dx in -radius..=radius {
-            for dz in -radius..=radius {
-                if dx.abs() + dz.abs() > 1 {
-                    continue;
-                }
-                set_air_only(
-                    chunk,
-                    x as i32 + dx,
-                    height + dy,
-                    z as i32 + dz,
-                    Block::SPRUCE_LEAVES,
-                );
-            }
-        }
-    }
-}
-
 /// Wysoka brzoza (7–9).
 pub fn place_tall_birch(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
     let trunk_h = 7 + (seed_hash % 3) as usize;
     for dy in 1..=trunk_h {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::BIRCH_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::BIRCH_LOG);
     }
     for dy in (trunk_h - 2)..=(trunk_h + 2) {
         let radius: i32 = if dy <= trunk_h { 2 } else { 1 };
@@ -902,7 +877,7 @@ pub fn place_tall_birch(chunk: &mut ChunkData, x: usize, height: usize, z: usize
 pub fn place_giant_jungle(chunk: &mut ChunkData, x: usize, height: usize, z: usize, seed_hash: u64) {
     let trunk_h = 14 + (seed_hash % 7) as usize;
     for dy in 1..=trunk_h {
-        set_solid(chunk, x as i32, height + dy, z as i32, Block::JUNGLE_LOG);
+        set_tree_trunk(chunk, x as i32, height + dy, z as i32, Block::JUNGLE_LOG);
     }
     for dy in (trunk_h - 3)..=(trunk_h + 3) {
         let radius: i32 = if dy <= trunk_h { 4 } else { 2 };
@@ -1004,7 +979,11 @@ fn place_tree(
         }
         Biome::SnowyPlains | Biome::Tundra => {
             if feat_hash % 151 == 0 && !crowded {
-                place_dwarf_spruce(chunk, x, height, z, feat_hash);
+                if big {
+                    place_giant_spruce(chunk, x, height, z, feat_hash);
+                } else {
+                    place_spruce_tree(chunk, x, height, z);
+                }
             }
         }
         Biome::AlpineMeadow | Biome::WindsweptHills => {
@@ -1296,6 +1275,38 @@ fn place_ground_deco(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snowy_plains_generate_full_sized_spruce_trees() {
+        let mut chunk = ChunkData::new(0, 0);
+        let climate = Climate {
+            biome: Biome::SnowyPlains,
+            height: 10,
+            temp: 0.1,
+            moist: 0.5,
+            cont: 0.5,
+            ridge: 0.0,
+            weird: 0.0,
+            river: 0.0,
+        };
+
+        place_tree(&mut chunk, &climate, 8, 10, 8, 151);
+
+        assert_eq!(chunk.get(8, 16, 8), Block::SPRUCE_LOG);
+        assert_eq!(chunk.get(8, 17, 8), Block::SPRUCE_LEAVES);
+    }
+
+    #[test]
+    fn giant_spruce_has_a_leaf_cap_above_its_trunk() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(8, 19, 8, Block::SPRUCE_LEAVES);
+
+        place_giant_spruce(&mut chunk, 8, 10, 8, 0);
+
+        assert_eq!(chunk.get(8, 19, 8), Block::SPRUCE_LEAVES);
+        assert_eq!(chunk.get(8, 20, 8), Block::SPRUCE_LOG);
+        assert_eq!(chunk.get(8, 21, 8), Block::SPRUCE_LEAVES);
+    }
 
     #[test]
     fn all_biomes_have_names() {
