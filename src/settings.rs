@@ -683,8 +683,9 @@ impl SolariQuality {
                 self.gi_distance = 48;
                 self.denoiser = 2;
                 self.rt_shadows = true;
-                self.rt_reflections = false;
-                self.rt_colored_glass = false;
+                // Szkło: kolorowe szkło i odbicia RT domyślnie włączone nawet w Lite — szkło ma być farbowane kolorem obramówki i odbijać
+                self.rt_reflections = true;
+                self.rt_colored_glass = true;
             }
             (false, 2) => {
                 self.primary = 2;
@@ -721,7 +722,7 @@ impl SolariQuality {
                 self.denoiser = 2;
                 self.rt_shadows = true;
                 self.rt_reflections = true;
-                self.rt_colored_glass = false;
+                self.rt_colored_glass = true;
             }
             (true, 2) => {
                 self.primary = 4;

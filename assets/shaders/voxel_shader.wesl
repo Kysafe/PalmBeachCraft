@@ -529,6 +529,29 @@ fn fragment(
         let clarity = (1.0 - roughness) * (1.0 - roughness * 0.55);
         out.color = vec4<f32>(out.color.rgb + env * fresnel * clarity * pbr_input.specular_occlusion, out.color.a);
     }
+    // Szkło i szyby: przeźroczyste bloki raytracing źle łapał, teraz kolorowe szkło jest farbowane kolorem obramówki
+    // i daje odbicie RT (gracz, pochodnia, diamenty). Wykrywamy szkło po alfa < 0.98 (stained/clear glass, tinted_glass, pane).
+    // SSR dla szkła używa tej samej trasy co woda, żeby odbijać obiekty w kadrze.
+    if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && !is_vegetation && voxel_color.a < 0.98 {
+        let ndotv_g = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
+        // Niska chropowatość szkła — szkło ma być gładkie i częściowo odbijające
+        let glass_rough = 0.08;
+        let glass_f0 = 0.04 + 0.02 * length(albedo - vec3<f32>(0.5)); // lekki tint F0 od koloru obramówki (barwione szkło)
+        let fresnel_g = glass_f0 + (1.0 - glass_f0) * pow(1.0 - ndotv_g, 5.0);
+        let reflect_dir_g = reflect(-pbr_input.V, pbr_input.N);
+        var env_g = sky_environment(reflect_dir_g, glass_rough, shader_cfg.sun_factor);
+        if effect_enabled(10u) && shader_cfg.profile_level >= 1u {
+            env_g = water_ssr(wp, reflect_dir_g, env_g);
+        }
+        // Barwienie odbicia kolorem szkła (ramka) + lekka poświata dla kolorowego szkła
+        let tint = mix(vec3<f32>(1.0), albedo, 0.22);
+        let glass_alpha = clamp(1.0 - voxel_color.a, 0.15, 0.65);
+        out.color = vec4<f32>(out.color.rgb + env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * 0.55 * pbr_input.specular_occlusion, out.color.a);
+        // Delikatne podbicie emisyjności dla powierzchni szkła przy świetle pochodni — diamenty/pochodnie lepiej się odbijają
+        if torch_glow > 0.001 {
+            out.color = vec4<f32>(out.color.rgb + tint * torch_glow * 0.06, out.color.a);
+        }
+    }
     if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && touches_water && effect_enabled(11u) {
         let shadow = clamp(pbr_input.directional_shadow_factor, 0.18, 1.0);
         let sun = (0.14 + 0.86 * shader_cfg.sun_factor) * sky_curve * shadow;
