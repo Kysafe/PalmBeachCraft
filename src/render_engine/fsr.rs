@@ -268,7 +268,9 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
             continue;
         };
         if let Some(mut fsr) = fsr {
-            if camera.is_active && fsr.scale < 0.999 {
+            // Aktywny gdy upscaling (<100%) lub Native AA (=100% ale z AA FSR).
+            let native_aa_active = (fsr.scale - 1.0).abs() < 0.001 && ffx_available && fsr.temporal_ffx;
+            if camera.is_active && (fsr.scale < 0.999 || native_aa_active) {
                 let mut extracted = *fsr;
                 extracted.temporal_ffx &= ffx_available;
                 let sized_target = camera
@@ -276,7 +278,7 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
                     .or_else(|| camera.physical_viewport_size())
                     .filter(|size| size.x >= 64 && size.y >= 64);
                 if let Some(target_size) = sized_target {
-                    let scale = extracted.scale.clamp(0.33, 0.99);
+                    let scale = extracted.scale.clamp(0.33, 1.0);
                     let render_size = UVec2::new(
                         quantize_render_dim(target_size.x, scale),
                         quantize_render_dim(target_size.y, scale),

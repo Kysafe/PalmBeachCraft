@@ -5876,6 +5876,7 @@ fn option_impact_badge(
         },
         OptionId::Fsr => match s.fsr_mode_enum() {
             FsrMode::Off => 0,
+            FsrMode::NativeAa => -1,
             FsrMode::UltraQuality => 1,
             FsrMode::Quality => 1,
             FsrMode::Balanced => 2,
@@ -8058,6 +8059,7 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             let choices = FsrMode::ALL.iter().map(|&mode| {
                 let detail = match mode {
                     FsrMode::Off => tr(lang, "native rendering; no upscaling.", "natywna rozdzielczość; bez skalowania."),
+                    FsrMode::NativeAa => tr(lang, "native AA (no upscaling, FSR anti-aliasing only).", "natywny AA (bez skalowania, tylko wygładzanie FSR)."),
                     FsrMode::UltraQuality => tr(lang, "closest to native resolution.", "najbliżej natywnej rozdzielczości."),
                     FsrMode::Quality => tr(lang, "prioritizes detail.", "stawia na szczegóły."),
                     FsrMode::Balanced => tr(lang, "middle ground.", "kompromis jakości i wydajności."),
@@ -8066,7 +8068,7 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
                 };
                 format!("{} — {detail}", mode.label())
             }).collect::<Vec<_>>().join("\n");
-            return format!("{}\n{choices}", tr(lang, "Internal resolution (% of width and height)", "Rozdzielczość wewnętrzna (% szerokości i wysokości)"));
+            return format!("{}\n{choices}", tr(lang, "Internal resolution (% of width and height) — Native AA = 100% + FSR AA only", "Rozdzielczość wewnętrzna (% szerokości i wysokości) — Native AA = 100% + tylko AA z FSR"));
         }
         OptionId::MotionBlur => tr(lang,
             "Off — no motion blur; cheapest.\nLow / Medium / High — progressively stronger blur and more samples. High is the most expensive when the effect is active.",

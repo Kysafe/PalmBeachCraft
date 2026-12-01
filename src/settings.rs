@@ -33,6 +33,10 @@ pub enum FrameLimit {
 pub enum FsrMode {
     #[default]
     Off,
+    /// Natywna rozdzielczość + FSR AA (brak upscalingu, tylko wygładzanie).
+    /// Natywny odpowiednik „Native AA” — najostrzejszy obraz, koszt dodatkowego
+    /// passa AA (temporal gdy FSR 2/3/4, przestrzenny fallback przy FSR 1).
+    NativeAa,
     UltraQuality,
     Quality,
     Balanced,
@@ -43,6 +47,7 @@ pub enum FsrMode {
 impl FsrMode {
     pub const ALL: &'static [Self] = &[
         Self::Off,
+        Self::NativeAa,
         Self::UltraQuality,
         Self::Quality,
         Self::Balanced,
@@ -52,6 +57,8 @@ impl FsrMode {
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "nativeaa" | "native_aa" | "native-aa" | "native" | "naa" | "native_aa_100"
+            | "nativeaa100" => Self::NativeAa,
             "ultraquality" | "ultra_quality" | "ultra" => Self::UltraQuality,
             "quality" => Self::Quality,
             "balanced" => Self::Balanced,
@@ -64,6 +71,7 @@ impl FsrMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "Off",
+            Self::NativeAa => "NativeAa",
             Self::UltraQuality => "UltraQuality",
             Self::Quality => "Quality",
             Self::Balanced => "Balanced",
@@ -75,6 +83,7 @@ impl FsrMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off (100%)",
+            Self::NativeAa => "Native AA (100%)",
             Self::UltraQuality => "Ultra Quality (77%)",
             Self::Quality => "Quality (67%)",
             Self::Balanced => "Balanced (59%)",
@@ -86,6 +95,7 @@ impl FsrMode {
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Off => "Off",
+            Self::NativeAa => "Native AA",
             Self::UltraQuality => "Ultra Quality",
             Self::Quality => "Quality",
             Self::Balanced => "Balanced",
@@ -97,12 +107,18 @@ impl FsrMode {
     pub fn scale(self) -> f32 {
         match self {
             Self::Off => 1.0,
+            Self::NativeAa => 1.0,
             Self::UltraQuality => 0.77,
             Self::Quality => 0.67,
             Self::Balanced => 0.59,
             Self::Performance => 0.50,
             Self::UltraPerformance => 0.33,
         }
+    }
+
+    /// Czy tryb renderuje w natywnej rozdzielczości, ale z AA z FSR?
+    pub fn is_native_aa(self) -> bool {
+        self == Self::NativeAa
     }
 
     pub fn step(self, forward: bool) -> Self {
@@ -1328,6 +1344,9 @@ mod tests {
         s.step_resolution(true);
         assert_eq!((s.window_width, s.window_height), (1366, 768));
         s.step_fsr_mode(true);
+        assert_eq!(s.fsr_mode_enum(), FsrMode::NativeAa);
+        assert!((s.fsr_mode_enum().scale() - 1.0).abs() < 1e-6);
+        s.step_fsr_mode(true);
         assert_eq!(s.fsr_mode_enum(), FsrMode::UltraQuality);
         assert!((s.fsr_mode_enum().scale() - 0.77).abs() < 1e-6);
         // Pełny cykl presetów dociera do Ultra Performance (33%) i wraca do Off.
@@ -1338,6 +1357,10 @@ mod tests {
         assert!((s.fsr_mode_enum().scale() - 0.33).abs() < 1e-6);
         s.step_fsr_mode(true);
         assert_eq!(s.fsr_mode_enum(), FsrMode::Off);
+        // Parsowanie Native AA z różnych aliasów
+        assert_eq!(FsrMode::parse("native"), FsrMode::NativeAa);
+        assert_eq!(FsrMode::parse("NativeAA"), FsrMode::NativeAa);
+        assert_eq!(FsrMode::parse("naa"), FsrMode::NativeAa);
     }
 
     #[test]
