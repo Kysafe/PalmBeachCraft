@@ -835,6 +835,14 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                     OptionId::ChunkThreads,
                 ],
             );
+            mc_setting_grid_row(
+                root,
+                &[
+                    OptionId::TerrainLighting,
+                    OptionId::PostProcessPreset,
+                    OptionId::ShadowBudget,
+                ],
+            );
             mc_setting_grid_row(root, &[OptionId::DeferChunkUpdates]);
             header(root, "Efekty zaawansowane");
             root.spawn(Node {

@@ -5,8 +5,9 @@ use bevy::{
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    time::Real,
     render::renderer::{RenderAdapterInfo, RenderDevice},
-    window::{CursorGrabMode, CursorOptions, Monitor, PrimaryMonitor, PrimaryWindow},
+    window::{CursorGrabMode, CursorOptions, Monitor, PrimaryMonitor, PrimaryWindow, Window},
 };
 use std::{
     fs,
@@ -155,6 +156,7 @@ pub(super) struct TelemetryParams<'w, 's> {
     adapter_info: Option<Res<'w, RenderAdapterInfo>>,
     gpu_telemetry: Res<'w, GpuTelemetry>,
     primary_monitor: Query<'w, 's, &'static Monitor, With<PrimaryMonitor>>,
+    primary_window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
 
 pub(super) fn start_requested(mut scene: SceneParams, mut benchmark: ResMut<BenchmarkState>) {
@@ -398,7 +400,7 @@ pub(super) fn start_requested(mut scene: SceneParams, mut benchmark: ResMut<Benc
 }
 
 pub(super) fn tick(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     cpu_threads: Res<crate::ui_hud::CpuThreadTracker>,
     mut session: ResMut<GameSession>,
@@ -421,7 +423,7 @@ pub(super) fn tick(
         return;
     }
 
-    let delta = f64::from(time.delta_secs().max(0.0));
+    let delta = time.delta_secs_f64();
     if benchmark.phase == Phase::Warmup {
         benchmark.warmup_elapsed += delta;
         if benchmark.warmup_elapsed >= WARMUP_SECONDS {
@@ -775,6 +777,11 @@ fn build_report(
             )
         })
         .unwrap_or_else(|| "Unavailable".to_string());
+    let window_size = telemetry
+        .primary_window
+        .single()
+        .map(|window| format!("{}x{}", window.physical_width(), window.physical_height()))
+        .unwrap_or_else(|_| "Unavailable".to_string());
     let adapter = telemetry
         .adapter_info
         .as_deref()
@@ -809,6 +816,7 @@ fn build_report(
          Result: {}\n\
          Duration measured: {:.2} s\n\
          Display: {display}\n\
+         Window output: {window_size}\n\
          CPU: {cpu_name} ({cpu_cores} cores)\n\
          System RAM total: {system_memory}\n\
          GPU: {adapter}\n\
@@ -818,6 +826,9 @@ fn build_report(
          FSR: {} ({})\n\
          Render distance: {} chunks\n\
          Shader profile: {}\n\
+         Voxel terrain lighting: {}\n\
+         Post FX preset: {:?} (saved AA: {}, saved CAS: {:.2})\n\
+         Shadow LOD: {:?} (shadows setting: {})\n\
          Frame limit: {}\n\
          Scene seed: 0x{:016X}\n\
          Blocks shown: {} ({} generated catalog + 50 legacy block IDs)\n\
@@ -849,6 +860,16 @@ fn build_report(
         render_engine::fsr::active_backend_label(),
         settings.render_distance,
         settings.shader_profile,
+        if render_engine::lightweight_terrain_for(settings) {
+            "Lite"
+        } else {
+            "PBR"
+        },
+        settings.post_process_preset,
+        settings.anti_aliasing,
+        settings.cas_strength,
+        settings.shadow_budget,
+        settings.shadows_enabled,
         settings.frame_limit_label(),
         SHOWCASE_SEED,
         benchmark.blocks_tested,

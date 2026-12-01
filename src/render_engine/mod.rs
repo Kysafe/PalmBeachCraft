@@ -79,13 +79,22 @@ pub fn rt_bvh_active() -> bool {
 
 pub fn sync_atomics_from_settings(settings: &GameSettings) -> RenderEngineMode {
     let hw = rt_hardware_supported();
-    let effective_mode = if hw {
-        settings.render_engine_mode()
-    } else {
-        RenderEngineMode::Raster
-    };
+    let effective_mode = effective_engine_mode(settings.render_engine_mode(), hw);
     ACTIVE_ENGINE_MODE.store(encode_mode(effective_mode), Ordering::Relaxed);
     effective_mode
+}
+
+fn effective_engine_mode(requested: RenderEngineMode, hardware_rt: bool) -> RenderEngineMode {
+    if requested.uses_raytracing() && !hardware_rt {
+        RenderEngineMode::Raster
+    } else {
+        requested
+    }
+}
+
+pub(crate) fn lightweight_terrain_for(settings: &GameSettings) -> bool {
+    settings.lightweight_terrain
+        && settings.render_engine_mode() == RenderEngineMode::UltraPerformance
 }
 
 pub fn fsr_active_for(settings: &GameSettings) -> bool {
@@ -212,6 +221,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     let fsr_mode = settings.fsr_mode_enum();
     let use_fsr = fsr_active_for(settings);
     let aa = settings.anti_aliasing.to_ascii_lowercase();
+    let camera_aa = settings.post_process_preset.camera_aa();
     let mode = active_mode();
     let ffx_temporal =
         use_fsr && fsr::ffx_active() && settings.fsr_version_enum() != FsrVersion::V1;
@@ -227,14 +237,14 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     {
         if mode.uses_solari_gi() {
             camera.insert(solari::solari_lighting_for(mode));
-            if aa == "taa" && !use_fsr {
+            if camera_aa && aa == "taa" && !use_fsr {
                 camera.insert(bevy::anti_alias::taa::TemporalAntiAliasing::default());
             }
         }
     }
 
     camera.insert(ContrastAdaptiveSharpening {
-        sharpening_strength: if ffx_temporal {
+        sharpening_strength: if ffx_temporal || !settings.post_process_preset.camera_cas() {
             0.0
         } else if use_fsr {
             base_strength.max(0.45)
@@ -256,10 +266,10 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
         }
     }
 
-    if aa == "taa" && !rt_active() && !ffx_temporal {
+    if camera_aa && aa == "taa" && !rt_active() && !ffx_temporal {
         warn!("TAA needs Solari or Vulkan FSR; using SMAA for the raster material.");
     }
-    if aa != "off" && !(rt_active() && aa == "taa" && !use_fsr) && !ffx_temporal {
+    if camera_aa && aa != "off" && !(rt_active() && aa == "taa" && !use_fsr) && !ffx_temporal {
         camera.insert(Smaa::default());
     }
 }
@@ -318,8 +328,9 @@ fn sync_post_settings(
     let ffx_temporal = use_fsr && fsr::ffx_active() && fsr_version != FsrVersion::V1;
     let need_depth_prepass = needs_depth_prepass(&settings.0, eff_mode, ffx_temporal);
     let aa = settings.0.anti_aliasing.to_ascii_lowercase();
-    let want_taa = eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
-    let want_smaa = aa != "off" && !want_taa && !ffx_temporal;
+    let camera_aa = settings.0.post_process_preset.camera_aa();
+    let want_taa = camera_aa && eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
+    let want_smaa = camera_aa && aa != "off" && !want_taa && !ffx_temporal;
     let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
     let shaders_on = settings.0.active_shader_effects() != 0;
 
@@ -338,7 +349,7 @@ fn sync_post_settings(
             0.0
         };
         if let Some(mut cas) = cas {
-            cas.sharpening_strength = if ffx_temporal {
+            cas.sharpening_strength = if ffx_temporal || !settings.0.post_process_preset.camera_cas() {
                 0.0
             } else if use_fsr {
                 cas_strength.max(0.45)
@@ -451,4 +462,39 @@ fn reset_fsr_temporal_history(
         *last_position = Some(transform.translation);
     }
     *last_world = world_id;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ray_tracing_modes_require_hardware_rt() {
+        use RenderEngineMode::*;
+
+        assert_eq!(effective_engine_mode(Raster, false), Raster);
+        assert_eq!(effective_engine_mode(UltraPerformance, false), UltraPerformance);
+        assert_eq!(effective_engine_mode(Raytracing, false), Raster);
+        assert_eq!(effective_engine_mode(Pathtracing, false), Raster);
+        assert_eq!(effective_engine_mode(Pathtracing, true), Pathtracing);
+    }
+
+    #[test]
+    fn lite_shader_is_opt_in_and_only_available_in_ultra_performance() {
+        let mut settings = GameSettings::default();
+        for mode in [
+            RenderEngineMode::Raster,
+            RenderEngineMode::Raytracing,
+            RenderEngineMode::UltraPerformance,
+        ] {
+            settings.render_engine = mode.as_str().into();
+            settings.lightweight_terrain = false;
+            assert!(!lightweight_terrain_for(&settings));
+            settings.lightweight_terrain = true;
+            assert_eq!(
+                lightweight_terrain_for(&settings),
+                mode == RenderEngineMode::UltraPerformance
+            );
+        }
+    }
 }

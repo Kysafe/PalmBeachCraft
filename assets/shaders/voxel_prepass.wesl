@@ -1,3 +1,4 @@
+import super::voxel_common::{VoxelShaderUniform, animated_frame_tiles};
 import bevy_pbr::prepass::io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex};
 import bevy_pbr::render::{
     mesh_bindings::mesh,
@@ -18,86 +19,7 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 @if(DEFERRED_PREPASS)
 import bevy_pbr::render::rgb9e5;
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(105)
-var animation_metadata_atlas: texture_2d<f32>;
-
-struct PrepassFrameSelection {
-    current: vec2<f32>,
-    next: vec2<f32>,
-    blend: f32,
-}
-
-fn animated_frame_tiles(base_tile: vec2<f32>, time_seconds: f32) -> PrepassFrameSelection {
-    var selection = PrepassFrameSelection(base_tile, base_tile, 0.0);
-    let descriptor = vec4<u32>(round(
-        textureLoad(animation_metadata_atlas, vec2<i32>(base_tile), 0) * 255.0,
-    ));
-    if descriptor.b == 0u {
-        return selection;
-    }
-    let first_frame = descriptor.r + (descriptor.g << 8u);
-    let frame_count = descriptor.b;
-    var total_ticks = 0u;
-    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
-        let frame_slot = first_frame + frame_scan;
-        let frame_time = vec4<u32>(round(textureLoad(
-            animation_metadata_atlas,
-            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
-            0,
-        ) * 255.0));
-        total_ticks = total_ticks + max(frame_time.r + (frame_time.g << 8u), 1u);
-    }
-    let cycle_ticks = max(total_ticks, 1u);
-    let elapsed_ticks = max(time_seconds, 0.0) * 20.0;
-    var frame_elapsed = elapsed_ticks
-        - floor(elapsed_ticks / f32(cycle_ticks)) * f32(cycle_ticks);
-    var frame_index = 0u;
-    var frame_duration = 1u;
-    for (var frame_scan = 0u; frame_scan < frame_count; frame_scan = frame_scan + 1u) {
-        let frame_slot = first_frame + frame_scan;
-        let frame_time = vec4<u32>(round(textureLoad(
-            animation_metadata_atlas,
-            vec2<i32>(i32(frame_slot % 44u), i32(frame_slot / 44u + 44u)),
-            0,
-        ) * 255.0));
-        let duration = max(frame_time.r + (frame_time.g << 8u), 1u);
-        if frame_elapsed < f32(duration) {
-            frame_index = frame_scan;
-            frame_duration = duration;
-            break;
-        }
-        frame_elapsed = frame_elapsed - f32(duration);
-    }
-    let current_frame = first_frame + frame_index;
-    let next_frame = first_frame + ((frame_index + 1u) % frame_count);
-    selection.current = vec2<f32>(f32(current_frame % 44u), f32(current_frame / 44u));
-    selection.next = vec2<f32>(f32(next_frame % 44u), f32(next_frame / 44u));
-    if descriptor.a > 0u {
-        selection.blend = clamp(frame_elapsed / f32(frame_duration), 0.0, 1.0);
-    }
-    return selection;
-}
-
 @group(0) @binding(1) var<uniform> prepass_globals: Globals;
-
-struct VoxelShaderUniform {
-    caustics_threshold: f32,
-    enabled: u32,
-    is_water: u32,
-    sun_factor: f32,
-    water_wave_strength: f32,
-    warmth: f32,
-    saturation: f32,
-    shadow_boost: f32,
-    ao_strength: f32,
-    hemisphere_intensity: f32,
-    caustics_speed: f32,
-    profile_level: u32,
-    ambient_light: f32,
-    freeze_geometry: f32,
-    effects: u32,
-    caustics_brightness: f32,
-}
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> shader_cfg: VoxelShaderUniform;
@@ -245,9 +167,9 @@ fn voxel_prepass_alpha_discard(in: VertexOutput) {
             var sample_uv = in.uv;
             var next_sample_uv = in.uv;
             var animation_blend = 0.0;
+            let source_uv_ddx = dpdx(in.uv);
+            let source_uv_ddy = dpdy(in.uv);
             if in.uv.x >= 5.0 {
-                let source_uv_ddx = dpdx(in.uv);
-                let source_uv_ddy = dpdy(in.uv);
                 let uv_is_explicit = dot(source_uv_ddx, source_uv_ddx)
                     + dot(source_uv_ddy, source_uv_ddy) > 0.000001;
                 let base_tile = floor(in.uv - vec2<f32>(10.0));
