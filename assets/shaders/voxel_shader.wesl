@@ -99,10 +99,14 @@ fn water_normal_map(wp: vec3<f32>, face_normal: vec3<f32>, t: f32) -> vec3<f32> 
     let flat_uv = wp.xz;
     let side_uv = vec2<f32>(wp.x + wp.z, -wp.y * 1.4);
     let uv = mix(side_uv, flat_uv, abs(normal.y));
-    let n1 = textureSample(water_normal, water_normal_sampler, uv * 0.21 + vec2<f32>(t * 0.032, t * 0.019)).xyz * 2.0 - vec3<f32>(1.0);
-    let n2 = textureSample(water_normal, water_normal_sampler, uv.yx * 0.37 + vec2<f32>(-t * 0.024, t * 0.029)).xyz * 2.0 - vec3<f32>(1.0);
+    // W RT High/Ultra — drobniejsze fale dla fotorealizmu, subtelniejsze pofalowanie niż w Low
+    let scale = select(1.0, 0.72, shader_cfg.profile_level >= 2u);
+    let n1 = textureSample(water_normal, water_normal_sampler, uv * 0.21 * scale + vec2<f32>(t * 0.032, t * 0.019)).xyz * 2.0 - vec3<f32>(1.0);
+    let n2 = textureSample(water_normal, water_normal_sampler, uv.yx * 0.37 * scale + vec2<f32>(-t * 0.024, t * 0.029)).xyz * 2.0 - vec3<f32>(1.0);
     var tangent = normalize(n1 + vec3<f32>(n2.xy * 0.8, n2.z));
-    tangent = vec3<f32>(tangent.xy * (0.35 + shader_cfg.water_wave_strength * 2.2), tangent.z);
+    // W fototrybie fale łagodniejsze (mniej choppy) — woda jak lustro do zdjęć
+    let wave_amp = select(shader_cfg.water_wave_strength * 2.2, shader_cfg.water_wave_strength * 1.2, shader_cfg.profile_level >= 2u);
+    tangent = vec3<f32>(tangent.xy * (0.35 + wave_amp), tangent.z);
     return normalize(voxel_tbn(normal) * normalize(tangent));
 }
 
@@ -409,26 +413,44 @@ fn fragment(
             pbr_input.world_normal = perturbed_n;
 
             let ndotv = clamp(dot(perturbed_n, pbr_input.V), 0.0, 1.0);
-            let fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
+            // Fotorealistyczna woda dla RT Photo Mode: bazowy F0 wody 0.02 (IOR 1.33), ale w trybach High/Ultra podbijamy do 0.04
+            // żeby przy patrzeniu z góry nadal było widać odbicia nieba/chmur i obiektów (gracz/pochodnia/diamenty)
+            let f0_water = select(0.02, 0.04, shader_cfg.profile_level >= 2u);
+            let fresnel = f0_water + (1.0 - f0_water) * pow(1.0 - ndotv, 5.0);
             let reflect_dir = reflect(-pbr_input.V, perturbed_n);
-            var env = sky_environment(reflect_dir, 0.04, shader_cfg.sun_factor) * sky_curve;
+            // W RT chropowatość wody bliska 0 — ostre odbicia mirror-like dla zdjęć
+            let env_rough = select(0.04, 0.01, shader_cfg.profile_level >= 2u);
+            var env = sky_environment(reflect_dir, env_rough, shader_cfg.sun_factor) * sky_curve;
+            // SSR dla wody: High/Ultra = dłuższe promienie i mocniejsza mieszanka, żeby odbijać wszystko (gracz, bloki, pochodnie)
             if effect_enabled(10u) && shader_cfg.profile_level >= 1u {
-                env = water_ssr(wp, reflect_dir, env);
+                let ssr = water_ssr(wp, reflect_dir, env);
+                // W fototrybie RT mieszamy 95% SSR + 5% tła, w niższych 88%
+                let mix_factor = select(0.88, 0.95, shader_cfg.profile_level >= 2u);
+                env = mix(env, ssr, mix_factor);
             }
+            // Sun specular highlight na wodzie — fotorealistyczny błysk słońca/księżyca
+            let sun_dir_ws = normalize(view_bindings::view.world_position - wp + vec3<f32>(200.0, 400.0, 150.0) * shader_cfg.sun_factor);
+            let half_dir = normalize(pbr_input.V + sun_dir_ws);
+            let sun_spec = pow(max(dot(perturbed_n, half_dir), 0.0), select(64.0, 180.0, shader_cfg.profile_level >= 2u)) * 0.8 * sky_curve;
+            env = env + vec3<f32>(sun_spec);
             let view_path = water_depth / max(abs(pbr_input.V.y), 0.30);
             let depth_factor = select(0.45, 1.0 - exp(-view_path * 0.24), effect_enabled(22u));
-            let shallow = pbr_input.material.base_color.rgb * vec3<f32>(0.24, 0.56, 0.58) * sky_curve;
-            let deep = vec3<f32>(0.008, 0.040, 0.068) * sky_curve;
-            let absorb = mix(shallow, deep, depth_factor);
+            // Fizyczniejsze Beer's law: płytka woda turkusowa, głęboka granatowa + absorbancja
+            let shallow = pbr_input.material.base_color.rgb * vec3<f32>(0.28, 0.62, 0.64) * sky_curve;
+            let deep = vec3<f32>(0.006, 0.028, 0.055) * sky_curve;
+            let absorb = mix(shallow, deep, pow(depth_factor, 0.9));
             let alpha = select(
                 pbr_input.material.base_color.a,
-                clamp(mix(0.32, 0.86, depth_factor) + fresnel * 0.42, 0.30, 0.97),
+                clamp(mix(0.38, 0.88, depth_factor) + fresnel * 0.32, 0.35, 0.98),
                 effect_enabled(22u),
             );
-            water_reflection = select(vec3<f32>(0.0), env * fresnel, effect_enabled(7u) || effect_enabled(10u));
+            // W RT woda zawsze odbija (env*fresnel), nawet jeśli Environment off — do zdjęć
+            let reflect_enabled = effect_enabled(7u) || effect_enabled(10u) || shader_cfg.profile_level >= 2u;
+            water_reflection = select(vec3<f32>(0.0), env * fresnel, reflect_enabled);
             pbr_input.material.base_color = vec4<f32>(absorb * (1.0 - fresnel), alpha);
-            pbr_input.material.perceptual_roughness = 0.05;
-            pbr_input.material.reflectance = vec3<f32>(0.35);
+            // Fotorealistyczna gładkość wody w RT High/Ultra — lustro
+            pbr_input.material.perceptual_roughness = select(0.05, 0.02, shader_cfg.profile_level >= 2u);
+            pbr_input.material.reflectance = vec3<f32>(0.42);
             pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve);
             pbr_input.specular_occlusion *= sky_curve;
             pbr_input.directional_shadow_factor *= smoothstep(0.02, 0.25, sky_light);
