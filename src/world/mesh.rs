@@ -57,11 +57,12 @@ impl BuiltMesh {
 
     pub(crate) fn prepare_opaque_for(self, solari: bool, rt_bvh: bool) -> PreparedChunkMesh {
         if solari {
-            // The raster mesh renders everything; the ray-tracing BLAS skips
-            // transparent blocks (glass) so they do not cast shadows or block
-            // GI rays.
-            let rt_proxy = (!self.is_empty() && !self.rt_hidden_quads.is_empty())
-                .then(|| self.to_solari_mesh(true));
+            // Szkło jest przeźroczyste ale musi być w BVH dla Solari:
+            // - farbowanie światłem przechodzącym przez kolorowe szkło (rt_colored_glass)
+            // - częściowe odbicia RT na szybach/taflach (gracz, pochodnia, diamenty)
+            // Dlatego domyślnie szkło NIE jest już ukrywane przed ray-query;
+            // Solari samo zajmuje się transmisją/barwieniem zamiast blokowania GI.
+            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(false));
             PreparedChunkMesh {
                 primary: self.to_solari_mesh(false),
                 rt_proxy,

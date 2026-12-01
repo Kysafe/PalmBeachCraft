@@ -4851,6 +4851,7 @@ pub struct HudReadContext<'w, 's> {
     inv_state: Res<'w, InventoryState>,
     audio: Res<'w, AudioState>,
     benchmark: Res<'w, crate::benchmark::BenchmarkState>,
+    weather: Res<'w, crate::weather::WeatherState>,
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
     primary_monitor:
         Query<'w, 's, &'static bevy::window::Monitor, With<bevy::window::PrimaryMonitor>>,
@@ -4908,6 +4909,7 @@ pub fn refresh_hud(
         inv_state,
         audio,
         benchmark,
+        weather,
         player_query,
         primary_monitor,
     } = ctx;
@@ -5280,6 +5282,13 @@ pub fn refresh_hud(
                         .map(monitor_output_label)
                         .unwrap_or_else(|| "Unknown".to_string());
 
+                    let weather_str = if weather.is_raining {
+                        format!("Rain {:.0}% wet {:.0}% #{} | Alt+R toggle", weather.intensity*100.0, weather.wetness*100.0, weather.rain_count)
+                    } else if weather.wetness > 0.01 {
+                        format!("Drying {:.0}% puddles | Next {:.0}s | Alt+R", weather.wetness*100.0, weather.next_check_secs())
+                    } else {
+                        format!("Dry | Next rain {:.0}s | Alt+R", weather.next_check_secs())
+                    };
                     let dbg = format!(
                         "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
                          FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
@@ -5288,6 +5297,7 @@ pub fn refresh_hud(
                          RAM: App {} | Sys: {}\n\
                          GPU: {} ({}) | Usage: {}\n\
                          VRAM: {}\n\
+                         Weather: {}\n\
                          Chunks: Vis {}/{} (Water {}/{}) | Loaded {} | Updating {} | Dirty {}\n\
                          XYZ: {:.1} / {:.1} / {:.1} | Chunk: {}, {} | Biome: {} | {:02}:{:02} ({})\n\
                          HP: {:.0}/20 | Hunger: {:.0}/20 | XP: Lvl {} | Hand: {}",
@@ -5315,6 +5325,7 @@ pub fn refresh_hud(
                         gpu_backend,
                         gpu_usage_str,
                         vram_str,
+                        weather_str,
                         vis_opaque,
                         tot_opaque,
                         vis_water,
@@ -5855,8 +5866,12 @@ fn option_impact_badge(
         OptionId::RenderEngine => match s.render_engine_mode() {
             RenderEngineMode::UltraPerformance => 3,
             RenderEngineMode::Raster => 0,
-            RenderEngineMode::Raytracing => -2,
+            RenderEngineMode::Raytracing => {
+                // Max preset RT = PT (5 bounces), traktuj jako najcięższy
+                if s.solari_quality(s.render_engine_mode()).preset == 3 { -3 } else { -2 }
+            },
             RenderEngineMode::Pathtracing => -3,
+            RenderEngineMode::Overdrive => -4,
         },
         OptionId::Fsr => match s.fsr_mode_enum() {
             FsrMode::Off => 0,
@@ -6150,8 +6165,10 @@ fn format_option_label(
                     format!("{}: {v}", tr(lang, "Denoiser", "Odszumianie"))
                 }
                 _ => {
-                    let pt = s.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing;
-                    let prefix = if pt { "PT" } else { "RT" };
+                    // Silnik ma już tylko Solari RT — Max (3) to Path Tracing jako wyznacznik mocy.
+                    let is_pt = s.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing
+                        || (s.render_engine_mode() == crate::settings::RenderEngineMode::Raytracing && quality.preset == 3);
+                    let prefix = if is_pt { "PT" } else { "RT" };
                     let v = match quality.preset {
                         1 => format!("{prefix} Lite"),
                         2 => format!("{prefix} Balance"),
@@ -6871,6 +6888,7 @@ pub fn options_actions(
                     | OptionId::SolariDenoiser
                     | OptionId::SolariPreset => {
                         use crate::settings::SolariQuality;
+                        // Silnik: Normalny / Szybki / Solari RT. Legacy PT nadal obsługiwany dla starych zapisów.
                         let pt = draft.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing;
                         let quality = draft.solari_quality_mut();
                         match id {
@@ -6885,7 +6903,33 @@ pub fn options_actions(
                                     (3, true) => 1,
                                     _ => 2,
                                 };
-                                quality.apply_preset(pt, next);
+                                // Dla Solari RT preset Max = Path Tracing (legacy PT używa starej gałęzi)
+                                let use_pt = pt;
+                                quality.apply_preset(use_pt, next);
+                                // Path Tracing jako wyznacznik mocy — preset Max musi zawierać pełne 7 elementów fotorealizmu:
+                                // GI 5 odbić + Color Bleeding + AO + Reflections + Emissive + Caustics + Volumetria
+                                // Dlatego gdy wybierasz Max na Solari RT, automatycznie włączamy brakujące efekty shaderowe
+                                // i podbijamy profil na Ultra, żeby AO/Caustics/Volumetric nie były wyłączone przez Low/Medium.
+                                if next == 3 && draft.render_engine_mode() == crate::settings::RenderEngineMode::Raytracing {
+                                    use crate::settings::ShaderEffect as E;
+                                    // GI/Color Bleeding/Emissive są już w SolariQuality (8/8/5/Ultra/192)
+                                    // Uzupełniamy AO, Reflections, Caustics, Volumetria dla prawdziwego PT
+                                    let pt_effects = [
+                                        E::AmbientOcclusion, E::Pbr, E::Environment, E::WaterSsr,
+                                        E::Caustics, E::VolumetricFog, E::SunShafts, E::WaterWaves,
+                                        E::WaterDisplacement, E::WaterDepth, E::Wind, E::Stars,
+                                    ];
+                                    for e in pt_effects {
+                                        draft.shader_effects |= e.bit();
+                                    }
+                                    // Profil Ultra = wszystkie cienie/mgły włączone, bez sztucznych cięć Low
+                                    if draft.shader_profile != "Ultra" {
+                                        draft.shader_profile = "Ultra".into();
+                                        draft.shader_profile_custom = false;
+                                    }
+                                    draft.shadows_enabled = true;
+                                    draft.bloom_enabled = true;
+                                }
                             }
                             OptionId::SolariDenoiser => {
                                 SolariQuality::step(&mut quality.denoiser, &SolariQuality::DENOISER, forward);
@@ -8017,10 +8061,10 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
         }
         OptionId::RenderEngine => {
             let choices = [
-                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR.", 3i8),
                 (RenderEngineMode::Raster, "standard lighting; lighter than Solari.", "standardowe oświetlenie; lżejszy niż Solari.", 0),
-                (RenderEngineMode::Raytracing, "real-time indirect lighting; heavy on the GPU.", "oświetlenie pośrednie w czasie rzeczywistym; duży koszt GPU.", -2),
-                (RenderEngineMode::Pathtracing, "reference lighting; usually the heaviest.", "referencyjne oświetlenie; zwykle najcięższy.", -3),
+                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR.", 3i8),
+                (RenderEngineMode::Raytracing, "real-time raytraced GI; Max preset is Path Tracing.", "oświetlenie śledzone promieniami; preset Max to Path Tracing.", -3),
+                (RenderEngineMode::Overdrive, "photo-mode Overdrive — beats Cyberpunk: 7 bounces, reflections, volumetrics.", "foto-tryb Overdrive — przebija Cyberpunka: 7 odbić, odbicia, wolumetria.", -4),
             ];
             return choices.iter().map(|&(mode, en, pl, s)| {
                 format!("{} {} — {}", desc_badge(s), mode.label_localized(lang), tr(lang, en, pl))
@@ -8067,8 +8111,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Odszumianie i akumulacja czasowa RT/PT (Auto [0] / Czasowe [-] / Silne [--] / Wył. [+]). Silne wygładza szum przy niskich próbkach.",
         ),
         OptionId::SolariPreset => tr(lang,
-            "Quick RT/PT quality preset (Lite [++] / Balance [0] / Max [---]), tailored separately for Raytracing and Pathtracing.",
-            "Szybki preset jakości RT/PT (Lite [++] / Balance [0] / Max [---]), osobno dostrojony dla Raytracingu i Pathtracingu.",
+            "Quick Solari RT preset (Lite [++] / Balance [0] / Max [---] = Path Tracing). Max is Path Tracing — reference light with 5 bounces.",
+            "Szybki preset Solari RT (Lite [++] / Balance [0] / Max [---] = Path Tracing). Max to Path Tracing — referencyjne oświetlenie z 5 odbiciami.",
         ),
         OptionId::ChunkUpdateLimit => tr(lang,
             "Per-frame chunk update / mesh build limit (1 [+] / 2 [0] / 4 [-] / 6 [--] / 8 [---] / 10 [---]). Higher loads chunks faster but can cause frame spikes.",

@@ -280,6 +280,9 @@ pub struct VoxelShaderUniform {
     pub effects: u32,
     pub caustics_brightness: f32,
     pub lightweight: u32,
+    // --- Overdrive puddles ---
+    pub overdrive_wetness: f32,
+    pub rain_intensity: f32,
 }
 
 impl Default for VoxelShaderUniform {
@@ -302,6 +305,8 @@ impl Default for VoxelShaderUniform {
             effects: u32::MAX,
             caustics_brightness: 0.48,
             lightweight: 0,
+            overdrive_wetness: 0.0,
+            rain_intensity: 0.0,
         }
     }
 }

@@ -41,6 +41,7 @@ fn encode_mode(mode: RenderEngineMode) -> u8 {
         RenderEngineMode::UltraPerformance => 1,
         RenderEngineMode::Raytracing => 2,
         RenderEngineMode::Pathtracing => 3,
+        RenderEngineMode::Overdrive => 4,
     }
 }
 
@@ -49,6 +50,7 @@ fn decode_mode(code: u8) -> RenderEngineMode {
         1 => RenderEngineMode::UltraPerformance,
         2 => RenderEngineMode::Raytracing,
         3 => RenderEngineMode::Pathtracing,
+        4 => RenderEngineMode::Overdrive,
         _ => RenderEngineMode::Raster,
     }
 }

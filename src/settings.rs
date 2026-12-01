@@ -348,7 +348,11 @@ pub enum RenderEngineMode {
     Raster,
     UltraPerformance,
     Raytracing,
+    /// Legacy — nie jest już wybieralny w UI („Normalny / Szybki / Solari RT”).
+    /// Pozostaje dla wczytania starych `settings.json`; zostanie zmigrowany na `Raytracing`.
     Pathtracing,
+    /// PathTracing Overdrive — foto-tryb żeby przebić Cyberpunka: 7 odbić, 12+ próbek, RT cienie/odbicia, wolumetria.
+    Overdrive,
 }
 
 impl RenderEngineMode {
@@ -361,6 +365,7 @@ impl RenderEngineMode {
             | "potato" => Self::UltraPerformance,
             "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
             "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
+            "overdrive" | "pt_overdrive" | "path_tracing_overdrive" | "overdrive_pt" | "cyberpunk" => Self::Overdrive,
             _ => Self::Raster,
         }
     }
@@ -371,37 +376,57 @@ impl RenderEngineMode {
             Self::UltraPerformance => "UltraPerformance",
             Self::Raytracing => "Raytracing",
             Self::Pathtracing => "Pathtracing",
+            Self::Overdrive => "Overdrive",
         }
     }
 
     pub fn label_localized(self, lang: UiLanguage) -> &'static str {
         match self {
-            Self::Raster => "Raster (Forward+)",
-            Self::UltraPerformance => match lang {
-                UiLanguage::En => "Compatibility Mode",
-                UiLanguage::Pl => "Tryb kompatybilności",
+            Self::Raster => match lang {
+                UiLanguage::En => "Normal Engine",
+                UiLanguage::Pl => "Normalny silnik",
             },
-            Self::Raytracing => "Raytracing (Solari RT)",
-            Self::Pathtracing => "Pathtracing (Solari PT)",
+            Self::UltraPerformance => match lang {
+                UiLanguage::En => "Fast Engine",
+                UiLanguage::Pl => "Szybki silnik",
+            },
+            Self::Raytracing => match lang {
+                UiLanguage::En => "Solari RT Engine",
+                UiLanguage::Pl => "Silnik Solari RT",
+            },
+            Self::Pathtracing => match lang {
+                UiLanguage::En => "Solari RT Engine (Path Tracing)",
+                UiLanguage::Pl => "Silnik Solari RT (Path Tracing)",
+            },
+            Self::Overdrive => match lang {
+                UiLanguage::En => "PathTracing Overdrive",
+                UiLanguage::Pl => "PathTracing Overdrive",
+            },
         }
     }
 
     pub fn uses_raytracing(self) -> bool {
-        matches!(self, Self::Raytracing | Self::Pathtracing)
+        matches!(self, Self::Raytracing | Self::Pathtracing | Self::Overdrive)
     }
 
     pub fn uses_solari_gi(self) -> bool {
-        matches!(self, Self::Raytracing | Self::Pathtracing)
+        matches!(self, Self::Raytracing | Self::Pathtracing | Self::Overdrive)
     }
 
     pub fn step(self, forward: bool) -> Self {
+        // UI: Normalny / Szybki / Solari RT / Overdrive (foto-tryb żeby przebić Cyberpunka)
         const ALL: [RenderEngineMode; 4] = [
             RenderEngineMode::Raster,
             RenderEngineMode::UltraPerformance,
             RenderEngineMode::Raytracing,
-            RenderEngineMode::Pathtracing,
+            RenderEngineMode::Overdrive,
         ];
-        let idx = ALL.iter().position(|&m| m == self).unwrap_or(0);
+        // Legacy Pathtracing traktujemy jako Raytracing w cyklu.
+        let cur = match self {
+            Self::Pathtracing => Self::Raytracing,
+            other => other,
+        };
+        let idx = ALL.iter().position(|&m| m == cur).unwrap_or(0);
         let len = ALL.len();
         let next = if forward {
             (idx + 1) % len
@@ -646,14 +671,16 @@ impl Default for SolariQuality {
 
 impl SolariQuality {
     pub const SAMPLES: [u8; 5] = [0, 1, 2, 4, 8];
-    pub const BOUNCES: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    pub const BOUNCES: [u8; 7] = [0, 1, 2, 3, 4, 5, 7];
     pub const RESTIR: [u8; 3] = [0, 1, 2];
-    pub const WORLD_CACHE: [u8; 5] = [0, 1, 2, 3, 4];
-    pub const GI_DISTANCE: [u8; 5] = [0, 48, 96, 144, 192];
+    pub const WORLD_CACHE: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    pub const GI_DISTANCE: [u8; 6] = [0, 48, 96, 144, 192, 256];
     pub const DENOISER: [u8; 4] = [0, 1, 2, 3];
 
     pub fn apply_preset(&mut self, pathtracing: bool, preset: u8) {
         self.preset = preset;
+        // Dla wybieralnego Raytracingu preset Max (3) to teraz „Path Tracing” jako wyznacznik mocy.
+        // Dlatego (false,3) dostaje parametry dawnego (true,3): 8/8/5/192 — najcięższy.
         match (pathtracing, preset) {
             (false, 1) => {
                 self.primary = 1;
@@ -664,9 +691,12 @@ impl SolariQuality {
                 self.gi_distance = 48;
                 self.denoiser = 2;
                 self.rt_shadows = true;
-                self.rt_reflections = false;
-                self.rt_colored_glass = false;
+                // Szkło: kolorowe szkło i odbicia RT domyślnie włączone nawet w Lite — szkło ma być farbowane kolorem obramówki i odbijać
+                self.rt_reflections = true;
+                self.rt_colored_glass = true;
             }
+            // GI 1-2: GI działa (2 odbicia), Color Bleeding via world_cache Low, AO/Reflections/Caustics/Volumetria zależą od ShaderProfile
+            // PT Max musi mieć wszystkie 7 elementów fotorealizmu — patrz audyt niżej
             (false, 2) => {
                 self.primary = 2;
                 self.secondary = 2;
@@ -680,12 +710,13 @@ impl SolariQuality {
                 self.rt_colored_glass = true;
             }
             (false, 3) => {
-                self.primary = 4;
-                self.secondary = 4;
-                self.bounces = 4;
+                // RT Ultra = Path Tracing (wyznacznik totalnej mocy graficznej)
+                self.primary = 8;
+                self.secondary = 8;
+                self.bounces = 5;
                 self.restir = 1;
                 self.world_cache = 4;
-                self.gi_distance = 144;
+                self.gi_distance = 192;
                 self.denoiser = 1;
                 self.rt_shadows = true;
                 self.rt_reflections = true;
@@ -701,7 +732,7 @@ impl SolariQuality {
                 self.denoiser = 2;
                 self.rt_shadows = true;
                 self.rt_reflections = true;
-                self.rt_colored_glass = false;
+                self.rt_colored_glass = true;
             }
             (true, 2) => {
                 self.primary = 4;
@@ -1003,9 +1034,19 @@ impl GameSettings {
         settings.fsr_version = FsrVersion::parse(&settings.fsr_version).as_str().into();
         settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
         settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
-        settings.render_engine = RenderEngineMode::parse(&settings.render_engine)
-            .as_str()
-            .into();
+        // Migracja: stary Pathtracing nie jest już osobnym silnikiem — staje się Raytracing + preset Max (Path Tracing jako wyznacznik mocy)
+        let parsed_engine = RenderEngineMode::parse(&settings.render_engine);
+        if parsed_engine == RenderEngineMode::Pathtracing {
+            settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
+            // Jeśli użytkownik miał PT jako silnik, przenieś jego jakość PT na RT jako Max, jeśli RT było domyślne
+            if settings.solari_rt.preset == 0 && settings.solari_pt.preset != 0 {
+                settings.solari_rt = settings.solari_pt;
+            } else if settings.solari_rt.preset == 0 {
+                settings.solari_rt.apply_preset(false, 3);
+            }
+        } else {
+            settings.render_engine = parsed_engine.as_str().into();
+        }
         if let Ok(v) = std::env::var("VOXEL_RT") {
             match v.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" | "rt" => {
@@ -1013,7 +1054,9 @@ impl GameSettings {
                     settings.apply_recommended_fsr_for_rt();
                 }
                 "pt" | "pathtracing" => {
-                    settings.render_engine = RenderEngineMode::Pathtracing.as_str().into();
+                    // Legacy PT alias — mapuj na Raytracing + Max (=PT)
+                    settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
+                    settings.solari_rt.apply_preset(false, 3);
                     settings.apply_recommended_fsr_for_rt();
                 }
                 "shadows" | "rtshadows" => {
@@ -1150,15 +1193,20 @@ impl GameSettings {
     }
 
     pub fn solari_quality(&self, mode: RenderEngineMode) -> SolariQuality {
-        if mode == RenderEngineMode::Pathtracing { self.solari_pt } else { self.solari_rt }
+        if mode == RenderEngineMode::Pathtracing || mode == RenderEngineMode::Overdrive { self.solari_pt } else { self.solari_rt }
     }
 
     pub fn solari_quality_mut(&mut self) -> &mut SolariQuality {
-        if self.render_engine_mode() == RenderEngineMode::Pathtracing {
+        if self.render_engine_mode() == RenderEngineMode::Pathtracing || self.render_engine_mode() == RenderEngineMode::Overdrive {
             &mut self.solari_pt
         } else {
             &mut self.solari_rt
         }
+    }
+
+    pub fn solari_overdrive_quality(&self) -> SolariQuality {
+        // Overdrive = solari_pt zapisany jako osobny profil żeby nie mieszać z RT Balance
+        self.solari_pt
     }
 
     pub fn any_rt_requested(&self) -> bool {
@@ -1170,6 +1218,7 @@ impl GameSettings {
         if self.render_engine_mode().uses_solari_gi() && self.fsr_mode_enum() == FsrMode::Off {
             self.fsr_mode = match self.render_engine_mode() {
                 RenderEngineMode::Pathtracing => FsrMode::Balanced.as_str().into(),
+                RenderEngineMode::Overdrive => FsrMode::Quality.as_str().into(), // Overdrive = natywna jakość, tylko lekki upscale
                 _ => FsrMode::Quality.as_str().into(),
             };
         }
