@@ -2047,7 +2047,7 @@ pub fn setup_ui(
                              - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Auto-Recommended for RT/PT)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
-                             - 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
+                             - 29-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
                         ),
                         TextFont {
                             font_size: FontSize::Px(14.0),
@@ -3575,7 +3575,7 @@ pub fn refresh_hud(
                      Built on the PalmBeach Engine:\n\
                      - Raytracing & Pathtracing (Solari ReSTIR GI)\n\
                      - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
-                     - 12-Biome Procedural Voxel World & Async Streaming\n\n\
+                     - 29-Biome Procedural Voxel World & Async Streaming\n\n\
                      Enter Singleplayer to create, load, or manage your local worlds!",
                     "Tryb wieloosobowy nie jest jeszcze aktywny w tej wersji PalmBeachCraft.\n\n\
                      Oparte na silniku PalmBeach Engine:\n\
