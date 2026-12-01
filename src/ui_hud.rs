@@ -1003,7 +1003,7 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
         return Some(tr(lang, "OpenGL uses Compatibility Mode. Change the graphics API and restart to switch modes.",
             "OpenGL działa w trybie kompatybilności. Zmień API i uruchom grę ponownie, aby zmienić tryb."));
     }
-    if id == AntiAliasing && crate::render_engine::fsr_active_for(s) {
+    if id == Aa && crate::render_engine::fsr_active_for(s) {
         return Some(tr(lang,
             "Disabled while FSR is active (FSR handles upscaling/AA).",
             "Wyłączone, gdy aktywny jest FSR (FSR przejmuje skalowanie/wygładzanie)."));
@@ -5605,7 +5605,7 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::OptionImpact(id) => {
-                let disabled = option_disabled_reason(id, opt_view, &shader_state).is_some();
+                let disabled = option_disabled_reason(id, opt_view).is_some();
                 if disabled {
                     set_text_if_changed(&mut text, "");
                 } else if let Some((badge, color)) = option_impact_badge(id, opt_view, &shader_state) {
@@ -5760,9 +5760,9 @@ fn option_impact_badge(
 ) -> Option<(&'static str, Color)> {
     const RED: Color = Color::srgb(0.95, 0.34, 0.34);
     const GREEN: Color = Color::srgb(0.36, 0.88, 0.42);
-    use crate::render_engine::{FsrMode, RenderEngineMode};
-    use crate::settings::{ShadowBudget, ShaderEffect as E};
+    use crate::settings::{FsrMode, RenderEngineMode, ShadowBudget, ShaderEffect as E};
     let shaders_on = s.shaders_enabled && shader_state.enabled;
+    let sq = s.solari_quality(s.render_engine_mode());
 
     let score: i8 = match id {
         OptionId::RenderEngine => match s.render_engine_mode() {
@@ -5771,25 +5771,27 @@ fn option_impact_badge(
             RenderEngineMode::Raytracing => -2,
             RenderEngineMode::Pathtracing => -3,
         },
-        OptionId::FsrMode => match s.fsr_mode_enum() {
+        OptionId::Fsr => match s.fsr_mode_enum() {
             FsrMode::Off => 0,
             FsrMode::Native => -1,
             FsrMode::Quality => 1,
             FsrMode::Balanced => 2,
             FsrMode::Performance | FsrMode::UltraPerformance => 3,
         },
-        OptionId::AntiAliasing => match s.anti_aliasing.to_ascii_lowercase().as_str() {
+        OptionId::Aa => match s.anti_aliasing.to_ascii_lowercase().as_str() {
             "off" => 1,
             "smaa" => -1,
             "taa" => -1,
             _ => 0,
         },
         OptionId::ShadowBudget => match s.shadow_budget {
-            ShadowBudget::Low => 2,
-            ShadowBudget::Medium => 1,
+            ShadowBudget::Near => 2,
+            ShadowBudget::Compact => 1,
             ShadowBudget::Profile => -2,
         },
         OptionId::Shadows => if s.shadows_enabled { -1 } else { 2 },
+        OptionId::Bloom => if s.bloom_enabled { -1 } else { 1 },
+        OptionId::MotionBlur => if s.motion_blur_mode() != crate::settings::MotionBlurMode::Off { -1 } else { 1 },
         OptionId::ChunkUpdateLimit => match s.chunk_update_limit {
             1 => 1,
             2 => 0,
@@ -5814,7 +5816,7 @@ fn option_impact_badge(
             0 => -2,
             _ => 0,
         },
-        OptionId::FullDetailDistance => {
+        OptionId::TerrainDetail => {
             if s.terrain_detail_distance == 0 {
                 -2
             } else if s.terrain_detail_distance <= 4 {
@@ -5839,11 +5841,7 @@ fn option_impact_badge(
             }
         }
         OptionId::SolariPrimary | OptionId::SolariSecondary => {
-            let v = if id == OptionId::SolariPrimary {
-                s.solari_quality_raw().primary
-            } else {
-                s.solari_quality_raw().secondary
-            };
+            let v = if id == OptionId::SolariPrimary { sq.primary } else { sq.secondary };
             match v {
                 0 => 0,
                 1 => 2,
@@ -5853,7 +5851,7 @@ fn option_impact_badge(
                 _ => 0,
             }
         }
-        OptionId::SolariBounces => match s.solari_quality_raw().bounces {
+        OptionId::SolariBounces => match sq.bounces {
             0 => 0,
             1 => 2,
             2 => 1,
@@ -5862,35 +5860,35 @@ fn option_impact_badge(
             5 => -3,
             _ => 0,
         },
-        OptionId::SolariRestir => match s.solari_quality_raw().restir {
+        OptionId::SolariRestir => match sq.restir {
             1 => -1,
             2 => 1,
             _ => 0,
         },
-        OptionId::SolariWorldCache => match s.solari_quality_raw().world_cache {
+        OptionId::SolariWorldCache => match sq.world_cache {
             1 => 2,
             2 => 0,
             3 => -1,
             4 => -2,
             _ => 0,
         },
-        OptionId::SolariGiDistance => match s.solari_quality_raw().gi_distance {
+        OptionId::SolariGiDistance => match sq.gi_distance {
             48 => 1,
             96 => 0,
             144 => -1,
             192 => -2,
             _ => 0,
         },
-        OptionId::SolariRtShadows => if s.solari_quality_raw().rt_shadows { -2 } else { 2 },
-        OptionId::SolariRtReflections => if s.solari_quality_raw().rt_reflections { -2 } else { 2 },
-        OptionId::SolariColoredGlass => if s.solari_quality_raw().rt_colored_glass { -1 } else { 1 },
-        OptionId::SolariDenoiser => match s.solari_quality_raw().denoiser {
+        OptionId::SolariRtShadows => if sq.rt_shadows { -2 } else { 2 },
+        OptionId::SolariRtReflections => if sq.rt_reflections { -2 } else { 2 },
+        OptionId::SolariColoredGlass => if sq.rt_colored_glass { -1 } else { 1 },
+        OptionId::SolariDenoiser => match sq.denoiser {
             1 => -1,
             2 => -2,
             3 => 1,
             _ => 0,
         },
-        OptionId::SolariPreset => match s.solari_quality_raw().preset {
+        OptionId::SolariPreset => match sq.preset {
             1 => 2,
             2 => 0,
             3 => -3,
@@ -5898,10 +5896,10 @@ fn option_impact_badge(
         },
         OptionId::ShaderEffect(e) if shaders_on && s.shader_effect(e) => match e {
             E::VolumetricFog | E::WaterSsr | E::Caustics => -2,
-            E::Shadows | E::SunShafts | E::DepthOfField | E::Bloom | E::MotionBlur | E::Pbr | E::WaterWaves | E::WaterDisplacement => -1,
+            E::SunShafts | E::DepthOfField | E::Pbr | E::WaterWaves | E::WaterDisplacement => -1,
             _ => 0,
         },
-        OptionId::ShadersMaster => if s.shaders_enabled { -2 } else { 2 },
+        OptionId::ShaderPack => if s.shaders_enabled { -2 } else { 2 },
         _ => 0,
     };
 
@@ -6012,7 +6010,7 @@ fn format_option_label(
                     format!("{}: {v}", tr(lang, "Denoiser", "Odszumianie"))
                 }
                 _ => {
-                    let pt = s.render_engine_mode() == crate::render_engine::RenderEngineMode::Pathtracing;
+                    let pt = s.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing;
                     let prefix = if pt { "PT" } else { "RT" };
                     let v = match quality.preset {
                         1 => format!("{prefix} Lite"),
@@ -6662,6 +6660,7 @@ pub fn options_actions(
                 // so every click takes effect immediately (and is persisted).
                 let live = !menu.options_open;
                 let before = if live { Some(settings.0.clone()) } else { None };
+                let mut need_restart_notice = false;
                 let draft: &mut GameSettings = if live {
                     &mut settings.0
                 } else {
@@ -6674,7 +6673,7 @@ pub fn options_actions(
                 match id {
                     OptionId::GraphicsApi => {
                         draft.step_graphics_api(forward);
-                        menu.restart_notice = true;
+                        need_restart_notice = true;
                     }
                     OptionId::RenderEngine => {
                         draft.step_render_engine(forward);
@@ -6727,7 +6726,7 @@ pub fn options_actions(
                     | OptionId::SolariDenoiser
                     | OptionId::SolariPreset => {
                         use crate::settings::SolariQuality;
-                        let pt = draft.render_engine_mode() == crate::render_engine::RenderEngineMode::Pathtracing;
+                        let pt = draft.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing;
                         let quality = draft.solari_quality_mut();
                         match id {
                             OptionId::SolariPreset => {
@@ -6981,6 +6980,9 @@ pub fn options_actions(
                     | OptionId::CausticsSpeed | OptionId::SunshaftsSamples | OptionId::SunshaftsBlur
                 ) {
                     draft.shader_profile_custom = true;
+                }
+                if need_restart_notice {
+                    menu.restart_notice = true;
                 }
                 if let Some(before) = before {
                     // Minecraft-style panels: apply the change live, the same
