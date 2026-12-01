@@ -1222,6 +1222,8 @@ fn setup(
                 effects: active_effects,
                 caustics_brightness,
                 lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
+                overdrive_wetness: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.72 } else { 0.0 },
+                rain_intensity: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.45 } else { 0.0 },
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
@@ -1269,6 +1271,8 @@ fn setup(
                 effects: water_effects,
                 caustics_brightness,
                 lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
+                overdrive_wetness: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.72 } else { 0.0 },
+                rain_intensity: if settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive { 0.45 } else { 0.0 },
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
@@ -2224,6 +2228,9 @@ fn update_shader_uniforms(
                     .remove::<bevy::pbr::ScreenSpaceTransmission>();
             }
         }
+        let is_overdrive = settings.0.render_engine_mode() == crate::settings::RenderEngineMode::Overdrive;
+        let wet = if is_overdrive { 0.72 } else { 0.0 };
+        let rain = if is_overdrive { 0.45 } else { 0.0 };
         for handle in [&render_assets.material, &render_assets.water_material] {
             if let Some(mut mat) = materials.get_mut(handle) {
                 mat.extension.settings.enabled = enabled;
@@ -2253,6 +2260,8 @@ fn update_shader_uniforms(
                     mat.base.specular_transmission = if use_water_ssr { 0.01 } else { 0.0 };
                 }
                 mat.extension.settings.ambient_light = ambient_light;
+                mat.extension.settings.overdrive_wetness = wet;
+                mat.extension.settings.rain_intensity = rain;
             }
         }
     }

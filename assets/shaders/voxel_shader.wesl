@@ -400,6 +400,8 @@ fn fragment(
     var contact_ao = 1.0;
     var water_reflection = vec3<f32>(0.0);
     var surface_emissive = vec3<f32>(0.0);
+    var overdrive_puddle = 0.0;
+    var overdrive_puddle_n = pbr_input.N;
 
     if shader_cfg.enabled != 0u {
         let t = view_bindings::globals.time;
@@ -497,6 +499,34 @@ fn fragment(
                     base.r = base.r * (1.0 - wnoise * 0.02);
                 }
             }
+            // Overdrive kałuże: płytkie kałuże deszczowe generowane w PT Overdrive dla dodatkowych odbić
+            // Tylko na płaskim terenie na zewnątrz (sky_light), nie w jaskiniach, nie na liściach
+            if shader_cfg.overdrive_wetness > 0.01 && !is_vegetation && pbr_input.N.y > 0.75 && sky_light > 0.35 {
+                let wet = shader_cfg.overdrive_wetness;
+                // Maska kałuży: szum + płaskość + lekka animacja deszczu (rain_intensity)
+                let puddle_noise = world_noise_xz(wp * 0.45) * 0.5 + 0.5;
+                let slope_mask = smoothstep(0.75, 0.92, pbr_input.N.y);
+                let height_var = fract(sin(dot(wp.xz, vec2<f32>(12.7, 48.3))) * 43758.5);
+                let puddle_mask = clamp(puddle_noise * 0.6 + height_var * 0.3 + slope_mask * 0.4 - 0.35, 0.0, 1.0);
+                let rain_ripple = sin(wp.x * 4.2 + wp.z * 3.7 + t * 6.0 * shader_cfg.rain_intensity) * 0.03 * shader_cfg.rain_intensity;
+                let puddle_factor = clamp(puddle_mask * wet * (0.7 + rain_ripple), 0.0, 0.85);
+                if puddle_factor > 0.02 {
+                    // Mokra ziemia ciemniejsza, bardziej nasycona
+                    base = mix(base, base * vec3<f32>(0.62, 0.68, 0.75), puddle_factor * 0.45);
+                    // Gładkość kałuży jak lustro — przebija Cyberpunka w odbiciach
+                    let target_rough = mix(pbr_input.material.perceptual_roughness, 0.06, puddle_factor);
+                    pbr_input.material.perceptual_roughness = target_rough;
+                    pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.35), puddle_factor * 0.6);
+                    // Lekkie pofałdowanie tafli deszczem
+                    let puddle_n = normalize(pbr_input.N + vec3<f32>(rain_ripple * 2.0, 0.0, rain_ripple * 1.5));
+                    pbr_input.N = normalize(mix(pbr_input.N, puddle_n, puddle_factor * 0.3));
+                    pbr_input.world_normal = pbr_input.N;
+                    overdrive_puddle = puddle_factor;
+                    overdrive_puddle_n = pbr_input.N;
+                } else {
+                    overdrive_puddle = 0.0;
+                }
+            }
             @if(VERTEX_UVS_B) {
                 if effect_enabled(12u) && in.uv_b.y > 3.5 {
                     let breeze = sin(t * 1.65 + wp.x * 0.45 + wp.z * 0.40 + wp.y * 0.25);
@@ -550,6 +580,17 @@ fn fragment(
         let env = sky_environment(reflect(-pbr_input.V, pbr_input.N), roughness, shader_cfg.sun_factor);
         let clarity = (1.0 - roughness) * (1.0 - roughness * 0.55);
         out.color = vec4<f32>(out.color.rgb + env * fresnel * clarity * pbr_input.specular_occlusion, out.color.a);
+    }
+    // Kałuże Overdrive: SSR odbicia mokrej nawierzchni jak w Cyberpunk Overdrive — gracz, pochodnia, budynki w tafli
+    if shader_cfg.overdrive_wetness > 0.01 && overdrive_puddle > 0.03 && shader_cfg.is_water == 0u {
+        let ndotv_p = clamp(dot(overdrive_puddle_n, pbr_input.V), 0.0, 1.0);
+        let fresnel_p = 0.04 + 0.96 * pow(1.0 - ndotv_p, 5.0);
+        let reflect_dir_p = reflect(-pbr_input.V, overdrive_puddle_n);
+        var env_p = sky_environment(reflect_dir_p, 0.06, shader_cfg.sun_factor);
+        // W Overdrive SSR zawsze włączony niezależnie od WaterSsr — to efekt fototrybu
+        env_p = water_ssr(wp + vec3<f32>(0.0, 0.06, 0.0), reflect_dir_p, env_p);
+        let puddle_strength = overdrive_puddle * fresnel_p * 0.72 * pbr_input.specular_occlusion;
+        out.color = vec4<f32>(out.color.rgb + env_p * puddle_strength, out.color.a);
     }
     // Szkło i szyby: przeźroczyste bloki raytracing źle łapał, teraz kolorowe szkło jest farbowane kolorem obramówki
     // i daje odbicie RT (gracz, pochodnia, diamenty). Wykrywamy szkło po alfa < 0.98 (stained/clear glass, tinted_glass, pane).
