@@ -20,7 +20,7 @@ pub use mesh::{
     build_chunk_mesh, build_chunk_mesh_with_borders, collision_top, ChunkBorders, ChunkMesh,
     ChunkMeshes, ChunkRtSourceMesh, ChunkWaterMesh, PreparedChunkMesh,
 };
-pub(crate) use mesh::build_emissive_block_mesh;
+pub(crate) use mesh::{build_emissive_block_mesh, build_stream_chunk_mesh};
 #[allow(unused_imports)]
 pub use visuals::{
     BlockTextureLayout, GeneratedBlockTexturePaths, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT,

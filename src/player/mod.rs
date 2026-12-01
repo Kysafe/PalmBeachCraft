@@ -1175,6 +1175,9 @@ fn rebuild_chunks_around(
         let Some(data) = world.loaded.get(&(rcx, rcz)) else {
             continue;
         };
+        if entity_map.simplified_chunks.remove(&(rcx, rcz)) {
+            entity_map.queue_rebuild((rcx, rcz));
+        }
         let rev = entity_map.edit_revisions.entry((rcx, rcz)).or_insert(0);
         *rev = rev.wrapping_add(1);
         let built = crate::world::build_chunk_mesh(

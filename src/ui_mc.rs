@@ -12,12 +12,15 @@
 use bevy::asset::LoadState;
 use bevy::prelude::*;
 use bevy::text::FontSource;
-use bevy::ui_widgets::Button;
+use bevy::ui_widgets::{
+    slider_self_update, Button, Slider, SliderPrecision, SliderRange, SliderThumb, SliderValue,
+    TrackClick,
+};
 use bevy::window::PrimaryWindow;
 
 use crate::settings::ShaderEffect;
 use crate::ui_hud::{DynamicText, MainMenuBtn, OptionAction, OptionId, PauseBtn};
-use crate::{AppScreen, GameSession, MenuState};
+use crate::{AppScreen, GameSession, MenuState, RuntimeSettings};
 
 // ── Style, 1:1 from TODO/aaa.txt ─────────────────────────────────────────
 const BTN: Color = Color::srgb(0.435, 0.435, 0.435); // #6f6f6f
@@ -433,6 +436,129 @@ fn mc_setting_btn(
     });
 }
 
+#[derive(Component, Clone, Copy)]
+pub(crate) enum ChunkDistanceSlider {
+    Render,
+    FullDetail,
+}
+
+#[derive(Component)]
+pub(crate) struct ChunkSliderPart;
+
+impl ChunkDistanceSlider {
+    // Use step 1 for Off on the detail slider; 2..=32 are radii.
+    fn value(self, settings: &crate::settings::GameSettings) -> u8 {
+        match self {
+            Self::Render => settings.render_distance.clamp(2, 32),
+            Self::FullDetail => settings.terrain_detail_distance.clamp(1, 32),
+        }
+    }
+}
+
+fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceSlider) {
+    let min = match kind {
+        ChunkDistanceSlider::Render => 2.0,
+        ChunkDistanceSlider::FullDetail => 1.0,
+    };
+    parent
+        .spawn((
+            kind,
+            Slider {
+                track_click: TrackClick::Snap,
+                ..default()
+            },
+            SliderRange::new(min, 32.0),
+            SliderValue(min),
+            SliderPrecision(0),
+            Node {
+                width: Val::Px(HALF),
+                height: Val::Px(40.0),
+                border: UiRect::all(Val::Px(2.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(SLIDER_BG),
+            BorderColor::all(Color::BLACK),
+        ))
+        .observe(slider_self_update)
+        .with_children(|children| {
+            children.spawn((
+                SliderThumb,
+                ChunkSliderPart,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(4.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(BTN),
+                Pickable::IGNORE,
+            ));
+            children.spawn((mc_label("…", 16.0), ChunkSliderPart));
+        });
+}
+
+pub fn sync_chunk_distance_sliders(
+    mut commands: Commands,
+    ui: Res<McUiState>,
+    mut settings: ResMut<RuntimeSettings>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut was_open: Local<bool>,
+    sliders: Query<(Entity, &ChunkDistanceSlider, &SliderValue, &SliderRange, &Children)>,
+    mut parts: Query<(&mut Node, Option<&mut Text>), With<ChunkSliderPart>>,
+) {
+    if ui.panel != Some(McPanel::Video) {
+        *was_open = false;
+        return;
+    }
+    let opening = !*was_open;
+    *was_open = true;
+    let mut changed = false;
+    for (entity, kind, slider, range, parts_ids) in &sliders {
+        let value = if opening {
+            let value = kind.value(&settings.0);
+            commands.entity(entity).insert(SliderValue(f32::from(value)));
+            value
+        } else {
+            range.clamp(slider.0).round() as u8
+        };
+        let detail = if value == 1 { 0 } else { value };
+        if !opening && !mouse.pressed(MouseButton::Left) && value != kind.value(&settings.0) {
+            match kind {
+                ChunkDistanceSlider::Render => settings.0.render_distance = value,
+                ChunkDistanceSlider::FullDetail => settings.0.terrain_detail_distance = detail,
+            }
+            changed = true;
+        }
+        let label = match kind {
+            ChunkDistanceSlider::Render => format!("Zasięg renderowania: {value}"),
+            ChunkDistanceSlider::FullDetail if detail == 0 => "Pełny detal: cały zasięg".into(),
+            ChunkDistanceSlider::FullDetail => format!("Pełny detal: {detail} chunków"),
+        };
+        let progress = (f32::from(value) - range.start()) / range.span();
+        for child in parts_ids.iter() {
+            if let Ok((mut node, text)) = parts.get_mut(child) {
+                if let Some(mut text) = text {
+                    if text.0 != label {
+                        text.0.clone_from(&label);
+                    }
+                } else {
+                    let left = Val::Percent(progress * 96.0);
+                    if node.left != left {
+                        node.left = left;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        if let Err(error) = settings.0.save("settings.json") {
+            bevy::log::warn!("Could not save chunk distances: {error}");
+        }
+    }
+}
+
 fn header(parent: &mut ChildSpawnerCommands, text: &str) {
     parent.spawn(mc_label(text, 22.0));
 }
@@ -808,6 +934,11 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 mc_gui_scale_btn(r);
             });
             header(root, "Jakość i wydajność");
+            root.spawn(Node { column_gap: Val::Px(8.0), ..default() })
+                .with_children(|row| {
+                    chunk_distance_slider(row, ChunkDistanceSlider::Render);
+                    chunk_distance_slider(row, ChunkDistanceSlider::FullDetail);
+                });
             mc_setting_grid_row(
                 root,
                 &[
@@ -820,7 +951,6 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             mc_setting_grid_row(
                 root,
                 &[
-                    OptionId::RenderDistance,
                     OptionId::Shadows,
                     OptionId::Bloom,
                     OptionId::MotionBlur,
