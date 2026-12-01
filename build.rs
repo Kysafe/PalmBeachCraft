@@ -13,10 +13,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=build.rs");
     for dll in FFX_DLLS {
-        println!(
-            "cargo:rerun-if-changed={}",
-            vendor_dir.join(dll).display()
-        );
+        println!("cargo:rerun-if-changed={}", vendor_dir.join(dll).display());
     }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

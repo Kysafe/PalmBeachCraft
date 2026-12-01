@@ -12,9 +12,7 @@ use std::{
 };
 use zip::ZipArchive;
 
-use crate::world::{
-    BlockTextureLayout, GENERATED_BLOCK_TEXTURE_PATHS, LEGACY_TEXTURE_COUNT,
-};
+use crate::world::{BlockTextureLayout, GENERATED_BLOCK_TEXTURE_PATHS, LEGACY_TEXTURE_COUNT};
 
 /// Fixed square atlas for legacy slots, Java 26.3 model textures, fluid flow tiles,
 /// and animated frames while keeping the three GPU atlases compact.
@@ -158,10 +156,7 @@ impl ResourcePack {
         match meta.and_then(|s| serde_json::from_str::<Meta>(&s).ok()) {
             Some(m) => {
                 if let Some(p) = m.pack {
-                    r.description = p
-                        .description
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
+                    r.description = p.description.map(|v| v.to_string()).unwrap_or_default();
                     match (&p.min_format, &p.max_format) {
                         (Some(min), Some(max)) => {
                             if let (Some(lo), Some(hi)) =
@@ -214,9 +209,8 @@ impl ResourcePack {
                         None
                     }
                 } else if root.is_file() {
-                    Self::zip_bytes(root, &rel).map(|bytes| {
-                        image::load_from_memory(&bytes).map_err(|e| e.to_string())
-                    })
+                    Self::zip_bytes(root, &rel)
+                        .map(|bytes| image::load_from_memory(&bytes).map_err(|e| e.to_string()))
                 } else {
                     None
                 };
@@ -316,41 +310,41 @@ impl ResourcePack {
             "block/torch",               // 24
             "block/diamond_ore",         // 25
             // Decoration blocks (slots 26-31)
-            "block/short_grass",         // 26
-            "block/poppy",               // 27  flower_red
-            "block/dandelion",           // 28  flower_yellow
-            "block/oak_leaves",          // 29  bush (reuse oak_leaves)
-            "block/cobblestone",         // 30  pebbles (reuse cobblestone)
-            "block/stone",               // 31  small_rock (reuse stone)
+            "block/short_grass", // 26
+            "block/poppy",       // 27  flower_red
+            "block/dandelion",   // 28  flower_yellow
+            "block/oak_leaves",  // 29  bush (reuse oak_leaves)
+            "block/cobblestone", // 30  pebbles (reuse cobblestone)
+            "block/stone",       // 31  small_rock (reuse stone)
             // Extended biome blocks & flora (slots 32-58)
-            "block/red_sand",            // 32
-            "block/terracotta",          // 33
-            "block/red_terracotta",      // 34
-            "block/orange_terracotta",   // 35
-            "block/acacia_log",          // 36
-            "block/acacia_log_top",      // 37
-            "block/acacia_leaves",       // 38
-            "block/jungle_log",          // 39
-            "block/jungle_log_top",      // 40
-            "block/jungle_leaves",       // 41
-            "block/cherry_log",          // 42
-            "block/cherry_log_top",      // 43
-            "block/cherry_leaves",       // 44
-            "block/dark_oak_log",        // 45
-            "block/dark_oak_log_top",    // 46
-            "block/dark_oak_leaves",     // 47
-            "block/mud",                 // 48
-            "block/clay",                // 49
-            "block/packed_ice",          // 50
-            "block/blue_ice",            // 51
-            "block/podzol_top",          // 52
-            "block/podzol_side",         // 53
-            "block/moss_block",          // 54
-            "block/fern",                // 55
-            "block/pink_tulip",          // 56
-            "block/blue_orchid",         // 57
-            "block/dead_bush",           // 58
-            "block/lava_still",           // 59
+            "block/red_sand",          // 32
+            "block/terracotta",        // 33
+            "block/red_terracotta",    // 34
+            "block/orange_terracotta", // 35
+            "block/acacia_log",        // 36
+            "block/acacia_log_top",    // 37
+            "block/acacia_leaves",     // 38
+            "block/jungle_log",        // 39
+            "block/jungle_log_top",    // 40
+            "block/jungle_leaves",     // 41
+            "block/cherry_log",        // 42
+            "block/cherry_log_top",    // 43
+            "block/cherry_leaves",     // 44
+            "block/dark_oak_log",      // 45
+            "block/dark_oak_log_top",  // 46
+            "block/dark_oak_leaves",   // 47
+            "block/mud",               // 48
+            "block/clay",              // 49
+            "block/packed_ice",        // 50
+            "block/blue_ice",          // 51
+            "block/podzol_top",        // 52
+            "block/podzol_side",       // 53
+            "block/moss_block",        // 54
+            "block/fern",              // 55
+            "block/pink_tulip",        // 56
+            "block/blue_orchid",       // 57
+            "block/dead_bush",         // 58
+            "block/lava_still",        // 59
         ];
         let mut selected_pack_zip = self
             .root
@@ -555,8 +549,7 @@ impl ResourcePack {
                 None => generate_normal_height_tile(&tile, &paths[slot]),
             };
             let mut orm_tile = generate_orm_tile(&tile, &paths[slot]);
-            let mut specular_tile =
-                RgbaImage::from_pixel(cell, cell, image::Rgba([10, 0, 0, 255]));
+            let mut specular_tile = RgbaImage::from_pixel(cell, cell, image::Rgba([10, 0, 0, 255]));
             let specular_name = format!("{}_s", paths[slot]);
             let specular = load_pack_texture(&specular_name, &mut selected_pack_zip)
                 .map(|spec| resize_tile(&spec.image));
@@ -574,8 +567,7 @@ impl ResourcePack {
                         if let Some(spec) = &specular {
                             let p = spec.get_pixel(x, y);
                             let orm = orm_tile.get_pixel_mut(x, y);
-                            let (roughness, metallic, f0, emission) =
-                                decode_pbr_specular(p.0, lab);
+                            let (roughness, metallic, f0, emission) = decode_pbr_specular(p.0, lab);
                             orm[1] = roughness;
                             orm[2] = metallic;
                             let dst = specular_tile.get_pixel_mut(x, y);
@@ -782,8 +774,16 @@ impl ResourcePack {
             ("spruce_log", "block/spruce_log", None),
             ("birch_log", "block/birch_log", None),
             ("oak_leaves", "block/oak_leaves", Some([0.42, 0.78, 0.25])),
-            ("spruce_leaves", "block/spruce_leaves", Some([0.32, 0.56, 0.36])),
-            ("birch_leaves", "block/birch_leaves", Some([0.52, 0.82, 0.34])),
+            (
+                "spruce_leaves",
+                "block/spruce_leaves",
+                Some([0.32, 0.56, 0.36]),
+            ),
+            (
+                "birch_leaves",
+                "block/birch_leaves",
+                Some([0.52, 0.82, 0.34]),
+            ),
             ("cactus", "block/cactus_side", None),
             ("coal_ore", "block/coal_ore", None),
             ("iron_ore", "block/iron_ore", None),
@@ -802,13 +802,25 @@ impl ResourcePack {
             ("red_terracotta", "block/red_terracotta", None),
             ("orange_terracotta", "block/orange_terracotta", None),
             ("acacia_log", "block/acacia_log", None),
-            ("acacia_leaves", "block/acacia_leaves", Some([0.56, 0.74, 0.24])),
+            (
+                "acacia_leaves",
+                "block/acacia_leaves",
+                Some([0.56, 0.74, 0.24]),
+            ),
             ("jungle_log", "block/jungle_log", None),
-            ("jungle_leaves", "block/jungle_leaves", Some([0.32, 0.82, 0.20])),
+            (
+                "jungle_leaves",
+                "block/jungle_leaves",
+                Some([0.32, 0.82, 0.20]),
+            ),
             ("cherry_log", "block/cherry_log", None),
             ("cherry_leaves", "block/cherry_leaves", None),
             ("dark_oak_log", "block/dark_oak_log", None),
-            ("dark_oak_leaves", "block/dark_oak_leaves", Some([0.34, 0.62, 0.22])),
+            (
+                "dark_oak_leaves",
+                "block/dark_oak_leaves",
+                Some([0.34, 0.62, 0.22]),
+            ),
             ("mud", "block/mud", None),
             ("clay", "block/clay", None),
             ("packed_ice", "block/packed_ice", None),
@@ -842,9 +854,9 @@ impl ResourcePack {
             ("diamond_shovel", "item/diamond_shovel", None),
         ];
 
-        let overlay = self.load_square_rgba("block/grass_block_side_overlay").map(|img| {
-            image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest)
-        });
+        let overlay = self
+            .load_square_rgba("block/grass_block_side_overlay")
+            .map(|img| image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Nearest));
 
         let mut icons =
             HashMap::with_capacity(crate::inventory_crafting::all_creative_items().len());
@@ -934,21 +946,21 @@ impl ResourcePack {
             self.texture(logical).ok().map(|img| img.to_rgba8())
         };
 
-        let heart_bg = load_exact("gui/sprites/hud/heart/container")
-            .unwrap_or_else(|| fallback_heart_rgba(0));
-        let heart_full_ov = load_exact("gui/sprites/hud/heart/full")
-            .unwrap_or_else(|| fallback_heart_rgba(2));
-        let heart_half_ov = load_exact("gui/sprites/hud/heart/half")
-            .unwrap_or_else(|| fallback_heart_rgba(1));
+        let heart_bg =
+            load_exact("gui/sprites/hud/heart/container").unwrap_or_else(|| fallback_heart_rgba(0));
+        let heart_full_ov =
+            load_exact("gui/sprites/hud/heart/full").unwrap_or_else(|| fallback_heart_rgba(2));
+        let heart_half_ov =
+            load_exact("gui/sprites/hud/heart/half").unwrap_or_else(|| fallback_heart_rgba(1));
         let heart_full = composite_over(&heart_bg, &heart_full_ov);
         let heart_half = composite_over(&heart_bg, &heart_half_ov);
 
-        let food_bg = load_exact("gui/sprites/hud/food_empty")
-            .unwrap_or_else(|| fallback_food_rgba(0));
-        let food_full_ov = load_exact("gui/sprites/hud/food_full")
-            .unwrap_or_else(|| fallback_food_rgba(2));
-        let food_half_ov = load_exact("gui/sprites/hud/food_half")
-            .unwrap_or_else(|| fallback_food_rgba(1));
+        let food_bg =
+            load_exact("gui/sprites/hud/food_empty").unwrap_or_else(|| fallback_food_rgba(0));
+        let food_full_ov =
+            load_exact("gui/sprites/hud/food_full").unwrap_or_else(|| fallback_food_rgba(2));
+        let food_half_ov =
+            load_exact("gui/sprites/hud/food_half").unwrap_or_else(|| fallback_food_rgba(1));
         let food_full = composite_over(&food_bg, &food_full_ov);
         let food_half = composite_over(&food_bg, &food_half_ov);
 
@@ -1060,7 +1072,10 @@ fn decode_loaded_texture(bytes: &[u8], metadata: Option<&[u8]>) -> Option<Loaded
     let metadata: serde_json::Value = metadata
         .and_then(|bytes| serde_json::from_slice(bytes).ok())
         .unwrap_or(serde_json::Value::Null);
-    let Some(animation) = metadata.get("animation").and_then(serde_json::Value::as_object) else {
+    let Some(animation) = metadata
+        .get("animation")
+        .and_then(serde_json::Value::as_object)
+    else {
         return Some(LoadedTexture {
             image: square_rgba(DynamicImage::ImageRgba8(source)),
             animation: None,
@@ -1114,11 +1129,11 @@ fn decode_loaded_texture(bytes: &[u8], metadata: Option<&[u8]>) -> Option<Loaded
                             .get("time")
                             .and_then(serde_json::Value::as_u64)
                             .unwrap_or(default_frame_time as u64)
-                            .clamp(1, u32::MAX as u64) as u32;
+                            .clamp(1, u32::MAX as u64)
+                            as u32;
                         (index, frame_time_ticks)
                     };
-                    (index < available_frames as u64)
-                        .then_some((index as u32, frame_time_ticks))
+                    (index < available_frames as u64).then_some((index as u32, frame_time_ticks))
                 })
                 .collect::<Vec<_>>()
         })
@@ -1275,11 +1290,14 @@ fn fallback_enchantment_book_tile(size: u32) -> RgbaImage {
     let mut tile = RgbaImage::new(size, size);
     for (x, y, pixel) in tile.enumerate_pixels_mut() {
         let is_cover = y < half;
-        let edge = x < (size / 12).max(1)
-            || x >= size - (size / 12).max(1)
-            || y < (size / 12).max(1);
+        let edge =
+            x < (size / 12).max(1) || x >= size - (size / 12).max(1) || y < (size / 12).max(1);
         let base = if is_cover {
-            if edge { [224, 174, 48, 255] } else { [108, 61, 31, 255] }
+            if edge {
+                [224, 174, 48, 255]
+            } else {
+                [108, 61, 31, 255]
+            }
         } else if (x / 4 + y / 4) % 2 == 0 {
             [232, 220, 174, 255]
         } else {
@@ -1367,7 +1385,9 @@ fn load_bundled_item_icon<R: Read + std::io::Seek>(
     let mut entry = archive.by_name(&format!("item_icons/{item_id}.png")).ok()?;
     let mut bytes = Vec::new();
     entry.read_to_end(&mut bytes).ok()?;
-    image::load_from_memory(&bytes).ok().map(|image| image.to_rgba8())
+    image::load_from_memory(&bytes)
+        .ok()
+        .map(|image| image.to_rgba8())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1379,10 +1399,9 @@ pub enum AlphaClass {
 
 fn format_pair(value: &serde_json::Value, is_max: bool) -> Option<(u32, u32)> {
     match value {
-        serde_json::Value::Number(n) => Some((
-            n.as_u64()? as u32,
-            if is_max { u32::MAX } else { 0 },
-        )),
+        serde_json::Value::Number(n) => {
+            Some((n.as_u64()? as u32, if is_max { u32::MAX } else { 0 }))
+        }
         serde_json::Value::Array(a) if !a.is_empty() => Some((
             a.first()?.as_u64()? as u32,
             a.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as u32,
@@ -1529,12 +1548,16 @@ fn fallback_tile(path: &str, size: u32) -> RgbaImage {
                 size,
                 size,
                 image::imageops::FilterType::Nearest,
-            )
+            );
         }
     };
     let mut img = RgbaImage::new(size, size);
     for (x, y, p) in img.enumerate_pixels_mut() {
-        let shade = if (x / 8 + y / 8) % 2 == 0 { 0i16 } else { -10i16 };
+        let shade = if (x / 8 + y / 8) % 2 == 0 {
+            0i16
+        } else {
+            -10i16
+        };
         *p = image::Rgba([
             (color[0] as i16 + shade).clamp(0, 255) as u8,
             (color[1] as i16 + shade).clamp(0, 255) as u8,
@@ -1708,10 +1731,7 @@ fn generate_orm_tile(tile: &RgbaImage, path: &str) -> RgbaImage {
             // Crevices (darker pixels) get slightly higher roughness & subtle micro-AO
             let ao = (0.80 + 0.20 * lum).clamp(0.60, 1.0);
             let (rough, metal) = if solid_metal {
-                (
-                    (base_rough + (0.5 - lum) * 0.10).clamp(0.04, 0.99),
-                    1.0,
-                )
+                ((base_rough + (0.5 - lum) * 0.10).clamp(0.04, 0.99), 1.0)
             } else if base_metal > 0.0 && lum > 0.62 {
                 // Bright ore flecks: glossy and strongly metallic.
                 ((base_rough - 0.22).clamp(0.04, 0.99), base_metal)
@@ -1904,7 +1924,12 @@ fn fallback_destroy_stage_rgba(stage: usize, size: u32) -> RgbaImage {
         &[(12, 11, 15, 7), (4, 4, 1, 6), (11, 5, 15, 1)],
         &[(4, 14, 1, 15), (7, 4, 9, 1), (13, 9, 15, 14)],
         &[(2, 6, 0, 3), (3, 12, 0, 13), (9, 12, 6, 15)],
-        &[(1, 1, 5, 2), (12, 2, 15, 5), (5, 13, 11, 15), (14, 13, 15, 15)],
+        &[
+            (1, 1, 5, 2),
+            (12, 2, 15, 5),
+            (5, 13, 11, 15),
+            (14, 13, 15, 15),
+        ],
     ];
 
     let mut base = RgbaImage::new(16, 16);
@@ -1964,7 +1989,11 @@ mod tests {
         for &item_id in items {
             let icon = load_bundled_item_icon(&mut archive, item_id)
                 .unwrap_or_else(|| panic!("missing bundled Creative icon for {item_id}"));
-            assert_eq!((icon.width(), icon.height()), (64, 64), "wrong icon size for {item_id}");
+            assert_eq!(
+                (icon.width(), icon.height()),
+                (64, 64),
+                "wrong icon size for {item_id}"
+            );
         }
 
         let mut manifest_file = archive.by_name("manifest.json").unwrap();
@@ -1999,8 +2028,14 @@ mod tests {
         assert_eq!(animation.frames[1].frame_time_ticks, 7);
         assert_eq!(animation.frames[2].frame_time_ticks, 3);
         assert!(animation.interpolate);
-        assert_eq!(animation.frames[0].image.get_pixel(0, 0).0, [10, 20, 30, 255]);
-        assert_eq!(animation.frames[1].image.get_pixel(0, 0).0, [40, 50, 60, 255]);
+        assert_eq!(
+            animation.frames[0].image.get_pixel(0, 0).0,
+            [10, 20, 30, 255]
+        );
+        assert_eq!(
+            animation.frames[1].image.get_pixel(0, 0).0,
+            [40, 50, 60, 255]
+        );
     }
 
     #[test]
@@ -2035,17 +2070,25 @@ mod pbr_format_tests {
 
     #[test]
     fn lab_dielectric_keeps_f0_and_ignores_opaque_alpha() {
-        assert_eq!(decode_pbr_specular([200, 229, 120, 255], true), (55, 0, 229, 0));
+        assert_eq!(
+            decode_pbr_specular([200, 229, 120, 255], true),
+            (55, 0, 229, 0)
+        );
     }
 
     #[test]
     fn lab_metal_threshold_and_emission() {
-        assert_eq!(decode_pbr_specular([255, 230, 0, 254], true), (0, 255, 10, 254));
+        assert_eq!(
+            decode_pbr_specular([255, 230, 0, 254], true),
+            (0, 255, 10, 254)
+        );
     }
 
     #[test]
     fn seus_reads_metal_and_emission_from_different_channels() {
-        assert_eq!(decode_pbr_specular([64, 128, 192, 255], false), (191, 128, 10, 192));
+        assert_eq!(
+            decode_pbr_specular([64, 128, 192, 255], false),
+            (191, 128, 10, 192)
+        );
     }
 }
-

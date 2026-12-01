@@ -1,0 +1,32 @@
+Performance 
+Chnk update Threads 
+Always Defer Chunk updates
+leaf culling mode
+use block face culling
+use fog occlusion
+use Entity Culling
+Animate only visible textures
+Use no error context
+
+General 
+Simulation Distance
+View Bobbing
+Autosave Indicator
+
+Color Space
+HDR
+Clouds off/on
+Weather
+Leaves
+Particles
+Smooth Lightning
+Biome Blend
+Entity Distance
+Entity Shadows
+Vignette
+Mipmap Levels 
+Use Fog
+Cloud Height
+Use Persistent Mapping
+CPU Render-Ahead Limit
+

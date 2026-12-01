@@ -1,11 +1,14 @@
 use bevy::{
     app::AppExit,
+    asset::RenderAssetUsages,
     diagnostic::{
         DiagnosticsStore, FrameTimeDiagnosticsPlugin, SystemInfo,
         SystemInformationDiagnosticsPlugin,
     },
     ecs::system::SystemParam,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
     input::mouse::{MouseScrollUnit, MouseWheel},
+    picking::hover::HoverMap,
     prelude::*,
     render::{
         diagnostic::MeshAllocatorDiagnosticPlugin,
@@ -14,7 +17,12 @@ use bevy::{
     ui_widgets::Button,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use std::{fs, path::Path, process::Command};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
 use crate::{
     audio::{AudioState, Cue},
@@ -29,7 +37,8 @@ use crate::{
     shader_pack::ShaderPackState,
     world::{ChunkMesh, ChunkWaterMesh},
     AppScreen, ChunkEntityMap, ChunkRenderAssets, ChunkStreamer, DayTime, GameSession,
-    InventoryState, MainMenuPage, MenuMicroscene, MenuState, RuntimeSettings, WorldState,
+    InventoryState, MainMenuPage, MenuMicroscene, MenuState, PhotoModeState, RuntimeSettings,
+    WorldState,
 };
 
 #[inline]
@@ -42,6 +51,224 @@ fn tr(lang: UiLanguage, en: &'static str, pl: &'static str) -> &'static str {
     match lang {
         UiLanguage::En => en,
         UiLanguage::Pl => pl,
+    }
+}
+
+fn format_world_date(epoch: u64) -> String {
+    if epoch == 0 {
+        return "—".to_string();
+    }
+
+    let days = (epoch / 86_400) as i64;
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = month_part + if month_part < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod world_date_tests {
+    use super::format_world_date;
+
+    #[test]
+    fn formats_epoch_dates_and_marks_missing_values() {
+        assert_eq!(format_world_date(0), "—");
+        assert_eq!(format_world_date(1_704_067_200), "2024-01-01");
+        assert_eq!(format_world_date(951_782_400), "2000-02-29");
+    }
+}
+
+pub fn sync_world_cards(
+    mut commands: Commands,
+    session: Res<GameSession>,
+    settings: Res<RuntimeSettings>,
+    mut labels: Query<(&WorldCardLabel, &mut Text)>,
+    mut cards: Query<(&WorldCardSlot, &mut BackgroundColor, &mut BorderColor)>,
+    mut previews: Query<(&WorldCardPreview, &mut ImageNode)>,
+    mut rail: Query<
+        (
+            Entity,
+            Option<&Children>,
+            &mut ScrollPosition,
+            &ComputedNode,
+        ),
+        With<WorldCardRail>,
+    >,
+    mut images: ResMut<Assets<Image>>,
+    mut thumbnail_cache: Local<HashMap<String, Handle<Image>>>,
+    mut failed_thumbnails: Local<HashSet<String>>,
+    mut last_world_ids: Local<Option<Vec<String>>>,
+    mut last_selected: Local<Option<String>>,
+    mut last_viewport: Local<f32>,
+) {
+    if session.screen != AppScreen::MainMenu || session.menu_page != MainMenuPage::Singleplayer {
+        thumbnail_cache.clear();
+        failed_thumbnails.clear();
+        *last_world_ids = None;
+        *last_selected = None;
+        *last_viewport = 0.0;
+        return;
+    }
+
+    let world_ids: Vec<String> = session
+        .worlds_cache
+        .iter()
+        .map(|world| world.id.clone())
+        .collect();
+    let expected_cards = world_ids.len().max(1);
+    let Ok((rail_entity, children, mut position, computed)) = rail.single_mut() else {
+        return;
+    };
+    if children.map_or(0, |children| children.len()) != expected_cards
+        || last_world_ids.as_ref() != Some(&world_ids)
+    {
+        commands.entity(rail_entity).despawn_related::<Children>();
+        commands.entity(rail_entity).with_children(|rail| {
+            for slot in 0..expected_cards {
+                spawn_world_card(rail, slot);
+            }
+        });
+        *last_world_ids = Some(world_ids);
+        *last_selected = None;
+        *last_viewport = 0.0;
+        return;
+    }
+
+    let lang = settings.0.ui_language();
+    let selected_idx = session
+        .selected_world_id
+        .as_ref()
+        .and_then(|id| {
+            session
+                .worlds_cache
+                .iter()
+                .position(|world| &world.id == id)
+        })
+        .unwrap_or(0);
+    let viewport = computed.size().x * computed.inverse_scale_factor();
+    if (*last_selected != session.selected_world_id || (viewport - *last_viewport).abs() > 0.5)
+        && computed.size().x > 0.0
+    {
+        let card_left = selected_idx as f32 * 248.0;
+        let card_right = card_left + 236.0;
+        if card_left < position.0.x {
+            position.0.x = card_left;
+        } else if card_right > position.0.x + viewport {
+            position.0.x = card_right - viewport;
+        }
+        let max_scroll =
+            (computed.content_size().x - computed.size().x) * computed.inverse_scale_factor();
+        position.0.x = position.0.x.clamp(0.0, max_scroll.max(0.0));
+        *last_selected = session.selected_world_id.clone();
+        *last_viewport = viewport;
+    }
+
+    for (slot, mut text) in &mut labels {
+        let world = session.worlds_cache.get(slot.0);
+        let next = if let Some(world) = world {
+            let mode = if world.creative {
+                tr(lang, "Creative", "Kreatywny")
+            } else {
+                tr(lang, "Survival", "Przetrwanie")
+            };
+            format!(
+                "{}\nSeed: {}\n{}\n{}: {}\n{}: {}",
+                world.name,
+                world.seed,
+                mode,
+                tr(lang, "Created", "Utworzono"),
+                format_world_date(world.created_epoch),
+                tr(lang, "Last played", "Ostatnio grano"),
+                format_world_date(world.last_played_epoch),
+            )
+        } else if session.worlds_cache.is_empty() {
+            tr(
+                lang,
+                "No worlds yet.\nCreate your first one!",
+                "Brak światów.\nStwórz swój pierwszy!",
+            )
+            .to_string()
+        } else {
+            String::new()
+        };
+        set_text_if_changed(&mut text, &next);
+    }
+
+    for (slot, mut background, mut border) in &mut cards {
+        let selected = session
+            .worlds_cache
+            .get(slot.0)
+            .map(|world| session.selected_world_id.as_deref() == Some(world.id.as_str()))
+            == Some(true);
+        background.0 = if selected {
+            rgb_u8(33, 54, 68)
+        } else {
+            rgb_u8(22, 29, 39)
+        };
+        *border = BorderColor::all(if selected {
+            rgb_u8(116, 209, 184)
+        } else {
+            rgb_u8(72, 83, 101)
+        });
+    }
+
+    let visible_start = (position.0.x / 248.0).floor().max(0.0) as usize;
+    let visible_end = ((position.0.x + viewport) / 248.0).ceil() as usize + 1;
+    for (slot, mut image_node) in &mut previews {
+        if slot.0 < visible_start.saturating_sub(1) || slot.0 > visible_end {
+            image_node.image = Handle::default();
+            continue;
+        }
+        let image_handle = session.worlds_cache.get(slot.0).and_then(|world| {
+            if let Some(handle) = thumbnail_cache.get(&world.id) {
+                return Some(handle.clone());
+            }
+
+            let path = crate::save_load::world_dir(&world.id).join("thumbnail.png");
+            if !path.is_file() || failed_thumbnails.contains(&world.id) {
+                return None;
+            }
+
+            let result = fs::read(&path)
+                .map_err(|err| err.to_string())
+                .and_then(|bytes| {
+                    Image::from_buffer(
+                        &bytes,
+                        ImageType::Extension("png"),
+                        CompressedImageFormats::NONE,
+                        true,
+                        ImageSampler::Default,
+                        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+                    )
+                    .map_err(|err| err.to_string())
+                });
+            match result {
+                Ok(image) => {
+                    let handle = images.add(image);
+                    thumbnail_cache.insert(world.id.clone(), handle.clone());
+                    Some(handle)
+                }
+                Err(err) => {
+                    eprintln!("Could not load thumbnail for world '{}': {err}", world.name);
+                    failed_thumbnails.insert(world.id.clone());
+                    None
+                }
+            }
+        });
+
+        if let Some(handle) = image_handle {
+            image_node.image = handle;
+        } else {
+            image_node.image = Handle::default();
+        }
     }
 }
 
@@ -90,8 +317,7 @@ fn poll_linux_drm_gpu_metrics() -> CachedSysGpuMetrics {
         let dev = entry.path().join("device");
         let vram_used = read_sysfs_u64(&dev.join("mem_info_vram_used"));
         let vram_total = read_sysfs_u64(&dev.join("mem_info_vram_total"));
-        let gpu_busy =
-            read_sysfs_u64(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as u8);
+        let gpu_busy = read_sysfs_u64(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as u8);
         if vram_total.is_some() || vram_used.is_some() || gpu_busy.is_some() {
             out.vram_used_bytes = vram_used;
             out.vram_total_bytes = vram_total;
@@ -139,6 +365,12 @@ fn sanitize_ascii(input: &str, max_len: usize) -> String {
 
 #[derive(Component)]
 pub struct GameplayHud;
+
+#[derive(Component)]
+pub struct PhotoModeHud;
+
+#[derive(Component)]
+pub struct PhotoModeHudText;
 
 #[derive(Component)]
 pub struct SurvivalBarsRoot;
@@ -236,6 +468,25 @@ pub struct MainMenuNoticePage;
 #[derive(Component)]
 pub struct MainMenuModsPage;
 
+#[derive(Component, Clone, Copy)]
+pub struct WorldCardSlot(pub usize);
+
+#[derive(Component)]
+pub struct WorldCardRail;
+
+#[derive(Component, Clone, Copy)]
+pub struct WorldCardLabel(pub usize);
+
+#[derive(Component, Clone, Copy)]
+pub struct WorldCardPreview(pub usize);
+
+#[derive(EntityEvent, Debug)]
+#[entity_event(propagate, auto_propagate)]
+pub struct WorldCardScroll {
+    pub entity: Entity,
+    pub delta: Vec2,
+}
+
 #[derive(Component)]
 pub struct TitleLayoutGroup;
 
@@ -281,8 +532,6 @@ pub enum DynamicText {
     QuickCraftLabel(usize),
     LoadingPhase,
     UpscalingFooter,
-    SingleplayerWorldsList,
-    SingleplayerSelectedInfo,
     SingleplayerStatus,
     CreateWorldName,
     CreateWorldSeed,
@@ -368,6 +617,7 @@ pub enum MainMenuBtn {
 #[derive(Component, Clone, Copy)]
 pub enum PauseBtn {
     BackToGame,
+    PhotoMode,
     OpenOptions,
     SaveWorld,
     SaveAndQuitToTitle,
@@ -436,17 +686,34 @@ pub struct CreativeHoverState {
 
 pub fn setup_ui(
     mut commands: Commands,
+    asset_server: Res<AssetServer>,
     icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
     inv: Res<InventoryState>,
 ) {
     commands.init_resource::<CreativeHoverState>();
+    let splash_lines = [
+        "Also try Minecraft",
+        "Forgive me, Microsoft",
+        "Built for science",
+        "Blocks were involved",
+        "Probably not a bug",
+    ];
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let splash_random = std::collections::hash_map::RandomState::new();
+    let mut splash_hasher = splash_random.build_hasher();
+    std::time::SystemTime::now().hash(&mut splash_hasher);
+    std::process::id().hash(&mut splash_hasher);
+    let splash_index = (splash_hasher.finish() as usize) % splash_lines.len();
+    let splash_text = splash_lines[splash_index];
 
     // 1. Top-left HUD info bar
     commands.spawn((
         GameplayHud,
         DynamicText::HudInfo,
-        Text::new("WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug"),
+        Text::new(
+            "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug",
+        ),
         TextFont {
             font_size: FontSize::Px(15.0),
             ..default()
@@ -461,6 +728,31 @@ pub fn setup_ui(
         },
         BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
     ));
+
+    commands
+        .spawn((
+            PhotoModeHud,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(14.0),
+                top: Val::Px(14.0),
+                max_width: Val::Px(340.0),
+                padding: UiRect::all(Val::Px(12.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.82)),
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                PhotoModeHudText,
+                Text::new("PhotoMode"),
+                TextFont {
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+        });
 
     // 2. Center Crosshair
     commands
@@ -917,18 +1209,20 @@ pub fn setup_ui(
                                         column_gap: Val::Px(4.0),
                                         ..default()
                                     })
-                                    .with_children(|row_node| {
-                                        for c in 0..9 {
-                                            let idx = 9 + r * 9 + c;
-                                            spawn_slot_visual(
-                                                row_node,
-                                                SlotKind::Inventory(idx),
-                                                None,
-                                                true,
-                                                false,
-                                            );
-                                        }
-                                    });
+                                    .with_children(
+                                        |row_node| {
+                                            for c in 0..9 {
+                                                let idx = 9 + r * 9 + c;
+                                                spawn_slot_visual(
+                                                    row_node,
+                                                    SlotKind::Inventory(idx),
+                                                    None,
+                                                    true,
+                                                    false,
+                                                );
+                                            }
+                                        },
+                                    );
                                 }
                             });
 
@@ -1128,7 +1422,11 @@ pub fn setup_ui(
             })
             .with_children(|tabs| {
                 for (tab, key, label) in [
-                    (SettingsTab::General, StoneTextKey::GeneralOptions, "General"),
+                    (
+                        SettingsTab::General,
+                        StoneTextKey::GeneralOptions,
+                        "General",
+                    ),
                     (
                         SettingsTab::Shaders,
                         StoneTextKey::ShaderOptions,
@@ -1451,83 +1749,98 @@ pub fn setup_ui(
                     UiTransform::IDENTITY,
                 ))
                 .with_children(|stack| {
-                    // Title with 8-layer 3D shadow + tilted yellow splash
+                    // Logo artwork with a randomly selected splash line.
                     stack
                         .spawn(Node {
-                            position_type: PositionType::Relative,
-                            justify_content: JustifyContent::Center,
+                            flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
                             margin: UiRect::bottom(Val::Px(54.0)),
                             ..default()
                         })
                         .with_children(|title_box| {
-                            for i in (1..=8).rev() {
-                                let c = 36u8 + (8 - i as u8) * 4;
-                                title_box.spawn((
-                                    Text::new("PalmBeachCraft"),
-                                    TextFont {
-                                        font_size: FontSize::Px(68.0),
-                                        ..default()
-                                    },
-                                    TextLayout::no_wrap(),
-                                    TextColor(rgb_u8(c, c, c)),
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        ..default()
-                                    },
-                                    UiTransform::from_translation(Val2::px(i as f32, i as f32)),
-                                ));
-                            }
-                            title_box.spawn((
-                                Text::new("PalmBeachCraft"),
-                                TextFont {
-                                    font_size: FontSize::Px(68.0),
+                            title_box
+                                .spawn(Node {
+                                    position_type: PositionType::Relative,
+                                    width: Val::Px(900.0),
+                                    height: Val::Px(94.0),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
                                     ..default()
-                                },
-                                TextLayout::no_wrap(),
-                                TextColor(rgb_u8(216, 218, 224)),
-                            ));
+                                })
+                                .with_children(|logo| {
+                                    logo.spawn((
+                                        ImageNode::new(
+                                            asset_server.load("textures/Logo/mainscreen.png"),
+                                        ),
+                                        Node {
+                                            width: Val::Px(900.0),
+                                            height: Val::Px(94.0),
+                                            ..default()
+                                        },
+                                    ));
+                                });
 
                             title_box
-                                .spawn((
-                                    TitleSplashNode,
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        right: Val::Px(-64.0),
-                                        bottom: Val::Px(-12.0),
-                                        ..default()
-                                    },
-                                    UiTransform::from_rotation(Rot2::radians(-20.0_f32.to_radians())),
-                                ))
-                                .with_children(|splash| {
-                                    splash.spawn((
-                                        Text::new("Made in Rust!"),
-                                        TextFont {
-                                            font_size: FontSize::Px(26.0),
-                                            ..default()
-                                        },
-                                        TextLayout::no_wrap(),
-                                        TextColor(rgb_u8(60, 60, 0)),
+                                .spawn(Node {
+                                    position_type: PositionType::Relative,
+                                    width: Val::Px(640.0),
+                                    height: Val::Px(78.0),
+                                    margin: UiRect::top(Val::Px(3.0)),
+                                    ..default()
+                                })
+                                .with_children(|edition| {
+                                    edition.spawn((
+                                        ImageNode::new(
+                                            asset_server.load("textures/Logo/edition.png"),
+                                        ),
                                         Node {
-                                            position_type: PositionType::Absolute,
+                                            width: Val::Px(640.0),
+                                            height: Val::Px(78.0),
                                             ..default()
                                         },
-                                        UiTransform::from_translation(Val2::px(2.0, 2.0)),
                                     ));
-                                    splash.spawn((
-                                        Text::new("Made in Rust!"),
-                                        TextFont {
-                                            font_size: FontSize::Px(26.0),
-                                            ..default()
-                                        },
-                                        TextLayout::no_wrap(),
-                                        TextColor(rgb_u8(255, 255, 0)),
-                                    ));
+                                    edition
+                                        .spawn((
+                                            TitleSplashNode,
+                                            Node {
+                                                position_type: PositionType::Absolute,
+                                                right: Val::Px(0.0),
+                                                bottom: Val::Px(-24.0),
+                                                ..default()
+                                            },
+                                            UiTransform::from_rotation(Rot2::radians(
+                                                -20.0_f32.to_radians(),
+                                            )),
+                                        ))
+                                        .with_children(|splash_text_node| {
+                                            splash_text_node.spawn((
+                                                Text::new(splash_text),
+                                                TextFont {
+                                                    font_size: FontSize::Px(26.0),
+                                                    ..default()
+                                                },
+                                                TextLayout::no_wrap(),
+                                                TextColor(rgb_u8(60, 60, 0)),
+                                                Node {
+                                                    position_type: PositionType::Absolute,
+                                                    ..default()
+                                                },
+                                                UiTransform::from_translation(Val2::px(2.0, 2.0)),
+                                            ));
+                                            splash_text_node.spawn((
+                                                Text::new(splash_text),
+                                                TextFont {
+                                                    font_size: FontSize::Px(26.0),
+                                                    ..default()
+                                                },
+                                                TextLayout::no_wrap(),
+                                                TextColor(rgb_u8(255, 255, 0)),
+                                            ));
+                                        });
                                 });
                         });
 
-                    // Minecraft-faithful main menu buttons (see TODO/aaa.txt):
-                    // Jeden gracz / Wielu graczy / Realms / (Opcje… | Wyjdź z gry)
+                    // Keep the game modes, Mods and the exit action visually separated.
                     crate::ui_mc::spawn_title_buttons(stack);
                 });
 
@@ -1593,72 +1906,108 @@ pub fn setup_ui(
                 overlay
                     .spawn((
                         Node {
-                            width: Val::Percent(100.0),
-                            padding: UiRect::vertical(Val::Px(22.0)),
+                            width: Val::Percent(92.0),
+                            max_width: Val::Px(2800.0),
+                            padding: UiRect::all(Val::Px(18.0)),
                             flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
-                            row_gap: Val::Px(12.0),
-                            border: UiRect::vertical(Val::Px(1.5)),
+                            row_gap: Val::Px(14.0),
+                            border: UiRect::all(Val::Px(1.5)),
                             ..default()
                         },
                         BackgroundColor(Color::srgba(0.03, 0.03, 0.05, 0.70)),
                         BorderColor::all(Color::srgba(0.75, 0.78, 0.85, 0.45)),
                     ))
-                    .with_children(|band| {
-                        band.spawn((
-                            Node {
-                                width: Val::Px(640.0),
-                                min_height: Val::Px(180.0),
-                                flex_direction: FlexDirection::Column,
-                                padding: UiRect::all(Val::Px(14.0)),
-                                row_gap: Val::Px(8.0),
-                                border: UiRect::all(Val::Px(1.5)),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgba(0.06, 0.07, 0.1, 0.85)),
-                            BorderColor::all(rgb_u8(90, 96, 110)),
-                        ))
-                        .with_children(|card| {
-                            card.spawn((
-                                DynamicText::SingleplayerWorldsList,
-                                Text::new("No saved worlds yet."),
-                                TextFont {
-                                    font_size: FontSize::Px(15.0),
+                    .with_children(|panel| {
+                        panel
+                            .spawn((
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    flex_direction: FlexDirection::Row,
+                                    column_gap: Val::Px(12.0),
+                                    overflow: Overflow::scroll_x(),
                                     ..default()
                                 },
-                                TextColor(Color::WHITE),
-                            ));
-                            card.spawn((
-                                DynamicText::SingleplayerSelectedInfo,
-                                Text::new(""),
-                                TextFont {
-                                    font_size: FontSize::Px(13.0),
-                                    ..default()
-                                },
-                                TextColor(rgb_u8(155, 225, 165)),
-                            ));
-                            card.spawn(Node {
+                                WorldCardRail,
+                                ScrollPosition::default(),
+                            ))
+                            .with_children(|rail| {
+                                for slot in 0..4 {
+                                    rail.spawn((
+                                        interactive_button(),
+                                        WorldCardSlot(slot),
+                                        Node {
+                                            width: Val::Px(236.0),
+                                            min_width: Val::Px(236.0),
+                                            height: Val::Px(262.0),
+                                            flex_direction: FlexDirection::Column,
+                                            padding: UiRect::all(Val::Px(8.0)),
+                                            row_gap: Val::Px(8.0),
+                                            border: UiRect::all(Val::Px(2.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(rgb_u8(22, 29, 39)),
+                                        BorderColor::all(rgb_u8(72, 83, 101)),
+                                    ))
+                                    .with_children(|tile| {
+                                        tile.spawn((
+                                            Node {
+                                                width: Val::Percent(100.0),
+                                                height: Val::Px(112.0),
+                                                position_type: PositionType::Relative,
+                                                overflow: Overflow::clip(),
+                                                ..default()
+                                            },
+                                            BackgroundColor(rgb_u8(35, 57, 69)),
+                                        ))
+                                        .with_children(
+                                            |preview| {
+                                                preview.spawn((
+                                                    WorldCardPreview(slot),
+                                                    ImageNode::default(),
+                                                    Node {
+                                                        width: Val::Percent(100.0),
+                                                        height: Val::Percent(100.0),
+                                                        ..default()
+                                                    },
+                                                ));
+                                            },
+                                        );
+                                        tile.spawn((
+                                            WorldCardLabel(slot),
+                                            Text::new(""),
+                                            TextFont {
+                                                font_size: FontSize::Px(16.0),
+                                                ..default()
+                                            },
+                                            TextColor(Color::WHITE),
+                                        ));
+                                    });
+                                }
+                            });
+
+                        panel
+                            .spawn(Node {
                                 flex_direction: FlexDirection::Row,
-                                column_gap: Val::Px(8.0),
-                                margin: UiRect::top(Val::Px(4.0)),
+                                justify_content: JustifyContent::SpaceBetween,
+                                width: Val::Percent(100.0),
                                 ..default()
                             })
                             .with_children(|nav| {
-                                spawn_menu_small_btn(nav, "< Prev", MainMenuBtn::PrevWorld);
-                                spawn_menu_small_btn(nav, "Next >", MainMenuBtn::NextWorld);
+                                spawn_menu_small_btn(nav, "<  Prev", MainMenuBtn::PrevWorld);
+                                spawn_menu_small_btn(nav, "Next  >", MainMenuBtn::NextWorld);
                             });
-                        });
-
-                        band.spawn((
-                            DynamicText::SingleplayerStatus,
-                            Text::new(""),
-                            TextFont {
-                                font_size: FontSize::Px(13.0),
-                                ..default()
-                            },
-                            TextColor(rgb_u8(255, 224, 120)),
-                        ));
                     });
+
+                overlay.spawn((
+                    DynamicText::SingleplayerStatus,
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..default()
+                    },
+                    TextColor(rgb_u8(255, 224, 120)),
+                ));
 
                 // Bottom row: Generate World | Load World | Delete World | Back
                 overlay
@@ -2317,6 +2666,48 @@ fn spawn_stone_bevel(btn: &mut ChildSpawnerCommands, owner: Entity) {
     ));
 }
 
+fn spawn_world_card(parent: &mut ChildSpawnerCommands, slot: usize) {
+    parent
+        .spawn((
+            interactive_button(),
+            WorldCardSlot(slot),
+            Node {
+                width: Val::Px(236.0),
+                min_width: Val::Px(236.0),
+                height: Val::Px(262.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(8.0)),
+                row_gap: Val::Px(8.0),
+                border: UiRect::all(Val::Px(2.0)),
+                ..default()
+            },
+            BackgroundColor(rgb_u8(22, 29, 39)),
+            BorderColor::all(rgb_u8(72, 83, 101)),
+        ))
+        .with_children(|tile| {
+            tile.spawn((
+                WorldCardPreview(slot),
+                ImageNode::default(),
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(112.0),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BackgroundColor(rgb_u8(35, 57, 69)),
+            ));
+            tile.spawn((
+                WorldCardLabel(slot),
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(16.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+        });
+}
+
 fn spawn_menu_small_btn(parent: &mut ChildSpawnerCommands, label: &str, action: MainMenuBtn) {
     parent
         .spawn((
@@ -2510,6 +2901,9 @@ pub fn toggle_pause(
         }
         return;
     }
+    if session.photo_mode_active {
+        return;
+    }
     if session.screen == AppScreen::MainMenu {
         if menu.options_open && keys.just_pressed(KeyCode::Escape) {
             menu.options_open = false;
@@ -2544,7 +2938,10 @@ pub fn toggle_pause(
         } else {
             menu.open = !menu.open;
         }
-        sync_cursor(&mut windows, menu.open || menu.options_open || inventory.open);
+        sync_cursor(
+            &mut windows,
+            menu.open || menu.options_open || inventory.open,
+        );
     }
     if keys.just_pressed(KeyCode::KeyE) && !menu.open && !menu.options_open {
         if inventory.open {
@@ -2552,7 +2949,10 @@ pub fn toggle_pause(
         } else {
             inventory.open = true;
         }
-        sync_cursor(&mut windows, menu.open || menu.options_open || inventory.open);
+        sync_cursor(
+            &mut windows,
+            menu.open || menu.options_open || inventory.open,
+        );
     }
 }
 
@@ -2589,6 +2989,7 @@ pub fn handle_hotbar(
     mut player_query: Query<&mut Player>,
 ) {
     if session.screen != AppScreen::Playing
+        || session.photo_mode_active
         || menu.open
         || menu.options_open
         || inventory.open
@@ -2635,10 +3036,7 @@ pub fn scroll_creative_catalog(
     menu: Res<MenuState>,
     inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
-    mut scroll_nodes: Query<
-        (&mut ScrollPosition, &ComputedNode),
-        With<CreativeCatalogScroll>,
-    >,
+    mut scroll_nodes: Query<(&mut ScrollPosition, &ComputedNode), With<CreativeCatalogScroll>>,
 ) {
     let scroll_delta: f32 = wheel
         .read()
@@ -2666,6 +3064,51 @@ pub fn scroll_creative_catalog(
     position.0.y = next_scroll_position(position.0.y, scroll_delta, max_scroll);
 }
 
+pub fn send_world_card_scroll(
+    mut wheel: MessageReader<MouseWheel>,
+    hover_map: Res<HoverMap>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut commands: Commands,
+) {
+    for event in wheel.read() {
+        let mut delta = -Vec2::new(event.x, event.y);
+        if event.unit == MouseScrollUnit::Line {
+            delta *= 40.0;
+        }
+        if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+            std::mem::swap(&mut delta.x, &mut delta.y);
+        }
+        if delta == Vec2::ZERO {
+            continue;
+        }
+        for pointer_map in hover_map.values() {
+            for entity in pointer_map.keys().copied() {
+                commands.trigger(WorldCardScroll { entity, delta });
+            }
+        }
+    }
+}
+
+pub fn handle_world_card_scroll(
+    mut scroll: On<WorldCardScroll>,
+    mut rail: Query<(&mut ScrollPosition, &Node, &ComputedNode), With<WorldCardRail>>,
+) {
+    let Ok((mut position, node, computed)) = rail.get_mut(scroll.entity) else {
+        return;
+    };
+    let max_offset = (computed.content_size() - computed.size()) * computed.inverse_scale_factor();
+    let delta = &mut scroll.delta;
+    if node.overflow.x == OverflowAxis::Scroll && delta.x != 0.0 {
+        if (delta.x > 0.0 && position.0.x < max_offset.x) || (delta.x < 0.0 && position.0.x > 0.0) {
+            position.0.x = (position.0.x + delta.x).clamp(0.0, max_offset.x);
+            delta.x = 0.0;
+        }
+    }
+    if *delta == Vec2::ZERO {
+        scroll.propagate(false);
+    }
+}
+
 #[allow(deprecated)]
 pub fn inventory_interactions(
     mouse: Res<ButtonInput<MouseButton>>,
@@ -2687,7 +3130,8 @@ pub fn inventory_interactions(
 
     // 1. Inventory slots
     for (interaction, btn) in &inv_btns {
-        let left_click = *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
+        let left_click =
+            *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
         let r_click = *interaction == Interaction::Hovered && right_click;
         if left_click || r_click {
             let mut held = inv_state.held.take();
@@ -2709,7 +3153,8 @@ pub fn inventory_interactions(
 
     // 2. Crafting grid slots
     for (interaction, btn) in &craft_btns {
-        let left_click = *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
+        let left_click =
+            *interaction == Interaction::Pressed && mouse.just_pressed(MouseButton::Left);
         let r_click = *interaction == Interaction::Hovered && right_click;
         if left_click || r_click {
             let mut held = inv_state.held.take();
@@ -2777,7 +3222,9 @@ pub fn inventory_interactions(
                 audio.play(Cue::UiClick);
             } else if r_click {
                 match &mut inv_state.held {
-                    Some(h) if h.id == item_id && !is_single_stack_item(item_id) && h.count < 64 => {
+                    Some(h)
+                        if h.id == item_id && !is_single_stack_item(item_id) && h.count < 64 =>
+                    {
                         h.count += 1;
                     }
                     _ => {
@@ -2934,8 +3381,22 @@ pub struct HudPanels<'w, 's> {
 
 #[derive(SystemParam)]
 pub struct HudSlots<'w, 's> {
-    hotbar_boxes: Query<'w, 's, (&'static HotbarSlotUi, &'static mut BorderColor, &'static mut BackgroundColor), Without<QuickCraftBtn>>,
-    quick_btns: Query<'w, 's, (&'static QuickCraftBtn, &'static mut BackgroundColor), Without<HotbarSlotUi>>,
+    hotbar_boxes: Query<
+        'w,
+        's,
+        (
+            &'static HotbarSlotUi,
+            &'static mut BorderColor,
+            &'static mut BackgroundColor,
+        ),
+        Without<QuickCraftBtn>,
+    >,
+    quick_btns: Query<
+        'w,
+        's,
+        (&'static QuickCraftBtn, &'static mut BackgroundColor),
+        Without<HotbarSlotUi>,
+    >,
     slot_icons: Query<
         'w,
         's,
@@ -3212,17 +3673,16 @@ pub fn refresh_hud(
                         }
                     }
                     let gpu_ms = has_gpu_ms.then_some(gpu_ms_sum);
-                    let gpu_usage_str =
-                        match (fps_tracker.cached_sys_gpu_busy, gpu_ms, frame_ms) {
-                            (Some(pct), Some(ms), _) => format!("{pct}% ({ms:.2} ms)"),
-                            (Some(pct), None, _) => format!("{pct}%"),
-                            (None, Some(ms), Some(fms)) if fms > 0.05 => {
-                                let est = ((ms / fms) * 100.0).clamp(0.0, 100.0);
-                                format!("~{est:.0}% ({ms:.2} ms)")
-                            }
-                            (None, Some(ms), _) => format!("{ms:.2} ms"),
-                            (None, None, _) => "N/A".to_string(),
-                        };
+                    let gpu_usage_str = match (fps_tracker.cached_sys_gpu_busy, gpu_ms, frame_ms) {
+                        (Some(pct), Some(ms), _) => format!("{pct}% ({ms:.2} ms)"),
+                        (Some(pct), None, _) => format!("{pct}%"),
+                        (None, Some(ms), Some(fms)) if fms > 0.05 => {
+                            let est = ((ms / fms) * 100.0).clamp(0.0, 100.0);
+                            format!("~{est:.0}% ({ms:.2} ms)")
+                        }
+                        (None, Some(ms), _) => format!("{ms:.2} ms"),
+                        (None, None, _) => "N/A".to_string(),
+                    };
 
                     let mesh_slabs_bytes = diag
                         .and_then(|d| {
@@ -3426,7 +3886,12 @@ pub fn refresh_hud(
                         display_name(&s.id),
                         s.count
                     ),
-                    None => tr(lang, "Click slot to move items", "Kliknij slot aby przeniesc").into(),
+                    None => tr(
+                        lang,
+                        "Click slot to move items",
+                        "Kliknij slot aby przeniesc",
+                    )
+                    .into(),
                 };
                 set_text_if_changed(&mut text, &next);
             }
@@ -3470,66 +3935,6 @@ pub fn refresh_hud(
                         "Engine: {eng} | Upscaling: {backend} ({})",
                         mode.short_label()
                     )
-                };
-                set_text_if_changed(&mut text, &next);
-            }
-            DynamicText::SingleplayerWorldsList => {
-                if session.screen != AppScreen::MainMenu
-                    || session.menu_page != MainMenuPage::Singleplayer
-                {
-                    continue;
-                }
-                let next = if session.worlds_cache.is_empty() {
-                    tr(
-                        lang,
-                        "No saved worlds yet.\nClick 'Generate World' below to create your first world!",
-                        "Brak zapisanych swiatow.\nKliknij 'Wygeneruj swiat' ponizej aby utworzyc pierwszy swiat!",
-                    )
-                    .to_string()
-                } else {
-                    let total = session.worlds_cache.len();
-                    let sel_idx = session
-                        .selected_world_id
-                        .as_ref()
-                        .and_then(|id| session.worlds_cache.iter().position(|w| &w.id == id))
-                        .unwrap_or(0);
-                    let start = sel_idx.saturating_sub(2);
-                    let end = (start + 6).min(total);
-                    let mut list = String::new();
-                    for idx in start..end {
-                        let w = &session.worlds_cache[idx];
-                        let selected = session.selected_world_id.as_deref() == Some(w.id.as_str());
-                        let marker = if selected { ">" } else { " " };
-                        let mode = if w.creative { "Creative" } else { "Survival" };
-                        let num = idx + 1;
-                        list.push_str(&format!("{marker} {num}. {}  ({mode}, seed {})\n", w.name, w.seed));
-                    }
-                    if end < total {
-                        list.push_str(&format!("  ... (+{})", total - end));
-                    }
-                    list
-                };
-                set_text_if_changed(&mut text, &next);
-            }
-            DynamicText::SingleplayerSelectedInfo => {
-                if session.screen != AppScreen::MainMenu
-                    || session.menu_page != MainMenuPage::Singleplayer
-                {
-                    continue;
-                }
-                let next = if let Some(sel_id) = &session.selected_world_id {
-                    if let Some(w) = session.worlds_cache.iter().find(|w| &w.id == sel_id) {
-                        format!(
-                            "{}: {}  [saves/{}]",
-                            tr(lang, "Selected", "Wybrano"),
-                            w.name,
-                            w.id
-                        )
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
                 };
                 set_text_if_changed(&mut text, &next);
             }
@@ -3587,7 +3992,8 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, next);
             }
             DynamicText::ModsPageList => {
-                if session.screen != AppScreen::MainMenu || session.menu_page != MainMenuPage::Mods {
+                if session.screen != AppScreen::MainMenu || session.menu_page != MainMenuPage::Mods
+                {
                     continue;
                 }
                 let next = if mods.mods.is_empty() {
@@ -3600,8 +4006,18 @@ pub fn refresh_hud(
                 } else {
                     let mut out = String::new();
                     for (idx, m) in mods.mods.iter().enumerate() {
-                        let st = if m.manifest.enabled { "ENABLED" } else { "DISABLED" };
-                        out.push_str(&format!("{}. {} v{} [{}]\n", idx + 1, m.manifest.name, m.manifest.version, st));
+                        let st = if m.manifest.enabled {
+                            "ENABLED"
+                        } else {
+                            "DISABLED"
+                        };
+                        out.push_str(&format!(
+                            "{}. {} v{} [{}]\n",
+                            idx + 1,
+                            m.manifest.name,
+                            m.manifest.version,
+                            st
+                        ));
                     }
                     out
                 };
@@ -3652,7 +4068,8 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, next);
             }
             DynamicText::OptionValue(id) => {
-                let next = format_option_label(id, opt_view, &pack, &shader_state, &day_time, &audio);
+                let next =
+                    format_option_label(id, opt_view, &pack, &shader_state, &day_time, &audio);
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::TranslatedLabel(key) => {
@@ -3810,7 +4227,20 @@ fn format_option_label(
             )
         }
         OptionId::Fsr => {
-            format!("Preset FSR: {}", s.fsr_mode_enum().short_label())
+            let fsr = s.fsr_mode_enum();
+            if s.any_rt_requested() {
+                if fsr == crate::settings::FsrMode::Off {
+                    format!("PalmBeachFSR: Off [{}]", tr(lang, "Rec: ON", "Zalecane"))
+                } else {
+                    format!(
+                        "PalmBeachFSR: {} [{}]",
+                        fsr.short_label(),
+                        tr(lang, "RT Rec", "RT")
+                    )
+                }
+            } else {
+                format!("PalmBeachFSR: {}", fsr.short_label())
+            }
         }
         OptionId::FsrVersion => {
             format!(
@@ -3833,7 +4263,11 @@ fn format_option_label(
             )
         }
         OptionId::Resolution => {
-            format!("{}: {}", tr(lang, "Resolution", "Rozdzielczosc"), s.resolution_label())
+            format!(
+                "{}: {}",
+                tr(lang, "Resolution", "Rozdzielczosc"),
+                s.resolution_label()
+            )
         }
         OptionId::DisplayMode => {
             let m = if s.fullscreen {
@@ -3844,7 +4278,11 @@ fn format_option_label(
             format!("{}: {m}", tr(lang, "Display", "Ekran"))
         }
         OptionId::FrameLimit => {
-            format!("{}: {}", tr(lang, "Max FPS", "Limit FPS"), s.frame_limit_label())
+            format!(
+                "{}: {}",
+                tr(lang, "Max FPS", "Limit FPS"),
+                s.frame_limit_label()
+            )
         }
         OptionId::PbrFormat => format!("PBR: {}", s.pbr_format),
         OptionId::ShaderProfile => {
@@ -3857,7 +4295,8 @@ fn format_option_label(
         OptionId::Shadows => {
             let st = if !s.shadows_enabled {
                 "OFF"
-            } else if s.render_engine_mode() == crate::settings::RenderEngineMode::UltraPerformance {
+            } else if s.render_engine_mode() == crate::settings::RenderEngineMode::UltraPerformance
+            {
                 "OFF (Ultra)"
             } else {
                 "ON"
@@ -3973,7 +4412,10 @@ fn format_option_label(
                 "Night"
             };
             if s.day_speed < 0.01 {
-                format!("{}: Frozen ({time_tag})", tr(lang, "Day Cycle", "Cykl dnia"))
+                format!(
+                    "{}: Frozen ({time_tag})",
+                    tr(lang, "Day Cycle", "Cykl dnia")
+                )
             } else {
                 format!(
                     "{}: {:.1}x ({time_tag})",
@@ -4079,21 +4521,29 @@ fn translate_label(key: LabelKey, lang: UiLanguage) -> &'static str {
         LabelKey::SingleplayerTitle => tr(lang, "Select World", "Wybierz Swiat"),
         LabelKey::CreateWorldTitle => tr(lang, "Generate New World", "Wygeneruj Nowy Swiat"),
         LabelKey::OptionsTitle => tr(lang, "Options", "Opcje"),
-        LabelKey::OptionsGraphicsHeader => {
-            tr(lang, "Graphics & Engine Settings", "Ustawienia Grafiki i Silnika")
-        }
+        LabelKey::OptionsGraphicsHeader => tr(
+            lang,
+            "Graphics & Engine Settings",
+            "Ustawienia Grafiki i Silnika",
+        ),
         LabelKey::OptionsPacksHeader => {
             tr(lang, "Packs & World Settings", "Paczki i Ustawienia Swiata")
         }
-        LabelKey::OptionsAudioHeader => {
-            tr(lang, "Audio & Sound Settings", "Ustawienia Dzwieku i Muzyki")
-        }
+        LabelKey::OptionsAudioHeader => tr(
+            lang,
+            "Audio & Sound Settings",
+            "Ustawienia Dzwieku i Muzyki",
+        ),
         LabelKey::PauseTitle => tr(lang, "Game Menu", "Menu Gry"),
         LabelKey::ModsTitle => tr(lang, "Mods", "Mody"),
         LabelKey::InventoryCraftingHeader => {
             tr(lang, "Crafting & Inventory", "Ekwipunek i Crafting")
         }
-        LabelKey::CreativeHeader => tr(lang, "All Items (Creative)", "Wszystkie Przedmioty (Creative)"),
+        LabelKey::CreativeHeader => tr(
+            lang,
+            "All Items (Creative)",
+            "Wszystkie Przedmioty (Creative)",
+        ),
         LabelKey::CreativeHint => tr(
             lang,
             "LMB: x64 | RMB: +1 | Scroll",
@@ -4140,13 +4590,26 @@ pub fn apply_fov(
     session: Res<GameSession>,
     mut cameras: Query<&mut Projection, With<Camera3d>>,
 ) {
-    if session.screen != AppScreen::Playing {
+    if session.screen != AppScreen::Playing || session.photo_mode_active {
         return;
     }
     for mut projection in &mut cameras {
         if let Projection::Perspective(ref mut persp) = *projection {
             persp.fov = settings.0.fov.clamp(50.0, 110.0).to_radians();
         }
+    }
+}
+
+pub fn update_photo_mode_hud(
+    photo_mode: Res<PhotoModeState>,
+    mut labels: Query<&mut Text, With<PhotoModeHudText>>,
+) {
+    let text = format!(
+        "PhotoMode\nWASD: move | Mouse: look\nSpace / Shift: up / down\nWheel: zoom ({:.0} deg FOV)\nCtrl: faster | F2: screenshot\nEsc: exit",
+        photo_mode.fov_degrees
+    );
+    for mut label in &mut labels {
+        set_text_if_changed(&mut label, &text);
     }
 }
 
@@ -4189,10 +4652,34 @@ pub fn pause_menu_actions(
     settings: Res<RuntimeSettings>,
     mut session: ResMut<GameSession>,
     mut audio: ResMut<AudioState>,
+    mut photo_mode: ResMut<PhotoModeState>,
     mut exit: MessageWriter<AppExit>,
     mut p: WorldMenuParams,
     btns: Query<(&Interaction, &PauseBtn)>,
 ) {
+    if session.returning_to_title {
+        if !session.return_thumbnail_ready {
+            return;
+        }
+        crate::enter_main_menu_microscene(
+            &mut p.commands,
+            &mut p.meshes,
+            &mut p.world,
+            &mut p.streamer,
+            &mut p.entity_map,
+            &p.render_assets,
+            &mut p.microscene,
+            &mut p.day_time,
+            &mut session,
+            &mut menu,
+            &mut p.inventory,
+            &p.chunk_entities,
+            &p.water_entities,
+            &mut p.windows,
+        );
+        return;
+    }
+
     if session.screen != AppScreen::Playing || !menu.open || menu.options_open {
         return;
     }
@@ -4210,6 +4697,22 @@ pub fn pause_menu_actions(
                 menu.open = false;
                 sync_cursor(&mut p.windows, false);
             }
+            PauseBtn::PhotoMode => {
+                if let Ok((transform, player)) = p.player_query.single() {
+                    photo_mode.original_transform = Some((*transform).clone());
+                    photo_mode.original_fov = None;
+                    photo_mode.avatar_entity = None;
+                    photo_mode.screenshot_pending = false;
+                    photo_mode.yaw = player.yaw;
+                    photo_mode.pitch = player.pitch;
+                    session.photo_mode_active = true;
+                    menu.open = false;
+                    sync_cursor(&mut p.windows, false);
+                } else {
+                    eprintln!("Could not enter PhotoMode without an active player camera");
+                }
+                return;
+            }
             PauseBtn::OpenOptions => {
                 menu.draft_settings = Some(settings.0.clone());
                 menu.options_open = true;
@@ -4225,37 +4728,34 @@ pub fn pause_menu_actions(
                     &p.inventory,
                     player_state,
                 ) {
-                    Ok(()) => session.status_message = "World saved!".to_string(),
+                    Ok(()) => {
+                        session.status_message = "World saved!".to_string();
+                        session.thumbnail_capture_attempts = 0;
+                        session.thumbnail_capture_retry_delay = 0.0;
+                        session.thumbnail_capture_requested = true;
+                    }
                     Err(err) => session.status_message = format!("Save error: {err}"),
                 }
             }
             PauseBtn::SaveAndQuitToTitle => {
                 let player_ok = p.player_query.single().ok();
                 let player_state = player_ok.as_ref().map(|(t, pl)| (&**t, &**pl));
-                let _ = crate::save_current_world(
+                if let Err(err) = crate::save_current_world(
                     &mut p.world,
                     &mut session,
                     &settings,
                     &p.day_time,
                     &p.inventory,
                     player_state,
-                );
-                crate::enter_main_menu_microscene(
-                    &mut p.commands,
-                    &mut p.meshes,
-                    &mut p.world,
-                    &mut p.streamer,
-                    &mut p.entity_map,
-                    &p.render_assets,
-                    &mut p.microscene,
-                    &mut p.day_time,
-                    &mut session,
-                    &mut menu,
-                    &mut p.inventory,
-                    &p.chunk_entities,
-                    &p.water_entities,
-                    &mut p.windows,
-                );
+                ) {
+                    eprintln!("Could not save world before returning to title: {err}");
+                    session.status_message = format!("Save error: {err}");
+                }
+                session.returning_to_title = true;
+                session.thumbnail_capture_attempts = 0;
+                session.thumbnail_capture_retry_delay = 0.0;
+                session.thumbnail_capture_requested = true;
+                session.return_thumbnail_ready = false;
                 return;
             }
             PauseBtn::Quit => {
@@ -4344,9 +4844,11 @@ pub fn options_actions(
                     }
                     OptionId::ShaderProfile => {
                         let next_prof = if forward {
-                            crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile).next()
+                            crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile)
+                                .next()
                         } else {
-                            let p = crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile);
+                            let p =
+                                crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile);
                             p.next().next().next()
                         };
                         draft.shader_profile = next_prof.as_str().to_string();
@@ -4492,7 +4994,8 @@ pub fn options_actions(
                     OptionId::Gamma => draft.step_gamma(forward),
                     OptionId::Sound => draft.muted = !draft.muted,
                     OptionId::MasterVolume => {
-                        draft.master_volume = GameSettings::step_volume(draft.master_volume, forward);
+                        draft.master_volume =
+                            GameSettings::step_volume(draft.master_volume, forward);
                     }
                     OptionId::MusicEnabled => draft.music_enabled = !draft.music_enabled,
                     OptionId::MusicVolume => {
@@ -4502,7 +5005,8 @@ pub fn options_actions(
                         draft.sfx_volume = GameSettings::step_volume(draft.sfx_volume, forward);
                     }
                     OptionId::AmbientVolume => {
-                        draft.ambient_volume = GameSettings::step_volume(draft.ambient_volume, forward);
+                        draft.ambient_volume =
+                            GameSettings::step_volume(draft.ambient_volume, forward);
                     }
                     OptionId::MusicAlbum => {
                         let albums = assets.music_library.album_names();
@@ -4579,7 +5083,10 @@ pub fn options_actions(
                 }
                 audio.play(Cue::UiClick);
                 menu.options_open = false;
-                sync_cursor(&mut assets.windows, session.screen != AppScreen::Playing || menu.open);
+                sync_cursor(
+                    &mut assets.windows,
+                    session.screen != AppScreen::Playing || menu.open,
+                );
                 return;
             }
             OptionAction::Cancel => {
@@ -4587,7 +5094,10 @@ pub fn options_actions(
                 audio.play(Cue::UiClick);
                 menu.draft_settings = None;
                 menu.options_open = false;
-                sync_cursor(&mut assets.windows, session.screen != AppScreen::Playing || menu.open);
+                sync_cursor(
+                    &mut assets.windows,
+                    session.screen != AppScreen::Playing || menu.open,
+                );
                 return;
             }
         }
@@ -4606,6 +5116,7 @@ pub fn main_menu_actions(
     mut p: WorldMenuParams,
     mut exit: MessageWriter<AppExit>,
     btns: Query<(&Interaction, &MainMenuBtn)>,
+    world_cards: Query<(&Interaction, &WorldCardSlot)>,
 ) {
     if session.screen != AppScreen::MainMenu || menu.options_open {
         return;
@@ -4799,6 +5310,16 @@ pub fn main_menu_actions(
             }
         }
     }
+
+    for (interaction, slot) in &world_cards {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        if let Some(world) = session.worlds_cache.get(slot.0) {
+            session.selected_world_id = Some(world.id.clone());
+            audio.play(Cue::UiClick);
+        }
+    }
 }
 
 fn save_settings(settings: &GameSettings) {
@@ -4968,8 +5489,7 @@ pub fn update_loading_screen(
     }
 
     if session.loading_timer >= LOADING_DURATION {
-        session.screen = AppScreen::MainMenu;
-        session.menu_page = MainMenuPage::Title;
+        session.screen = AppScreen::Logo;
     }
 }
 
@@ -5014,7 +5534,11 @@ pub fn update_stone_buttons(
     menu: Res<MenuState>,
     buttons: Query<&Interaction, With<StoneButton>>,
     mut parts: Query<
-        (&StonePart, Option<&mut BackgroundColor>, Option<&mut TextColor>),
+        (
+            &StonePart,
+            Option<&mut BackgroundColor>,
+            Option<&mut TextColor>,
+        ),
         (
             Without<HotbarSlotUi>,
             Without<QuickCraftBtn>,
@@ -5366,7 +5890,7 @@ pub fn update_option_tooltip(
         return;
     };
     let hovered_id = btns.iter().find_map(|(interaction, action)| {
-        if !matches!(**interaction, Interaction::Hovered | Interaction::Pressed) {
+        if !matches!(*interaction, Interaction::Hovered | Interaction::Pressed) {
             return None;
         }
         match action {
@@ -5407,9 +5931,11 @@ pub fn update_option_tooltip(
 pub fn sync_menu_visibility(
     session: Res<GameSession>,
     menu: Res<MenuState>,
+    photo_mode: Res<PhotoModeState>,
     mc_ui: Res<crate::ui_mc::McUiState>,
     inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
+    mut photo_hud_nodes: Query<(&mut Node, &mut Visibility), With<PhotoModeHud>>,
     mut nodes: Query<
         (
             &mut Node,
@@ -5449,6 +5975,7 @@ pub fn sync_menu_visibility(
             Without<MiningBarFill>,
             Without<XpBarFill>,
             Without<SlotIcon>,
+            Without<PhotoModeHud>,
         ),
     >,
 ) {
@@ -5474,7 +6001,13 @@ pub fn sync_menu_visibility(
         opts_m,
     ) in &mut nodes
     {
-        let show = if load_m.is_some() {
+        let show = if session.returning_to_title
+            || session.thumbnail_capture_requested
+            || session.thumbnail_capture_in_flight
+            || session.photo_mode_active
+        {
+            false
+        } else if load_m.is_some() {
             loading
         } else if main_m.is_some() {
             main_menu && !menu.options_open
@@ -5518,6 +6051,25 @@ pub fn sync_menu_visibility(
         if *visibility != visible {
             *visibility = visible;
         }
+    }
+
+    let show_photo_mode_hud = playing
+        && session.photo_mode_active
+        && !photo_mode.screenshot_pending
+        && !session.returning_to_title
+        && !session.thumbnail_capture_requested
+        && !session.thumbnail_capture_in_flight;
+    for (mut node, mut visibility) in &mut photo_hud_nodes {
+        node.display = if show_photo_mode_hud {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        *visibility = if show_photo_mode_hud {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
 }
 

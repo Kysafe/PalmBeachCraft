@@ -1,13 +1,13 @@
 use crate::settings::ShaderEffect;
 use bevy::gizmos::AppGizmoBuilder;
 mod audio;
-mod render_engine;
 mod inventory_crafting;
 mod item_debug;
 mod lighting;
 mod modding;
 mod physics;
 mod player;
+mod render_engine;
 mod resource_pack;
 mod save_load;
 mod settings;
@@ -23,11 +23,12 @@ use bevy::camera::{
     visibility::VisibilitySystems,
 };
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::math::Vec3A;
 use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLightShadowMap, FogVolume, GlobalAmbientLight,
     NotShadowCaster, ShadowFilteringMethod, VolumetricFog, VolumetricLight,
 };
+use bevy::log::{info, warn};
+use bevy::math::Vec3A;
 use bevy::pbr::MaterialPlugin;
 use bevy::post_process::{
     bloom::{Bloom, BloomPrefilter},
@@ -43,7 +44,6 @@ use bevy::window::{
     CursorGrabMode, CursorOptions, MonitorSelection, PresentMode, PrimaryWindow, WindowMode,
     WindowResolution,
 };
-use bevy::log::{info, warn};
 use player::{Player, PlayerInput};
 use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode};
 use std::{
@@ -74,7 +74,14 @@ impl RayTracingConfig {
             && match std::env::var("VOXEL_RT") {
                 Ok(v) => matches!(
                     v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on" | "rt" | "pt" | "pathtracing" | "shadows" | "rtshadows"
+                    "1" | "true"
+                        | "yes"
+                        | "on"
+                        | "rt"
+                        | "pt"
+                        | "pathtracing"
+                        | "shadows"
+                        | "rtshadows"
                 ),
                 Err(_) => settings.any_rt_requested(),
             };
@@ -100,6 +107,17 @@ impl Default for MenuMicroscene {
     }
 }
 
+#[derive(Resource, Default)]
+pub struct PhotoModeState {
+    pub original_transform: Option<Transform>,
+    pub original_fov: Option<f32>,
+    pub fov_degrees: f32,
+    pub avatar_entity: Option<Entity>,
+    pub screenshot_pending: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
 #[derive(Resource)]
 pub struct RuntimeSettings(pub GameSettings);
 
@@ -108,7 +126,7 @@ pub struct WorldState(pub VoxelWorld);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AppScreen {
-    /// Logo video splash — plays before the first loading screen in builds.
+    /// Logo video splash — plays after loading and before the title screen.
     #[default]
     Logo,
     Loading,
@@ -131,6 +149,14 @@ pub struct GameSession {
     pub screen: AppScreen,
     pub menu_page: MainMenuPage,
     pub loading_timer: f32,
+    pub returning_to_title: bool,
+    pub thumbnail_capture_requested: bool,
+    pub thumbnail_capture_in_flight: bool,
+    pub thumbnail_capture_attempts: u8,
+    pub thumbnail_capture_elapsed: f32,
+    pub thumbnail_capture_retry_delay: f32,
+    pub return_thumbnail_ready: bool,
+    pub photo_mode_active: bool,
     pub active_world: Option<save_load::WorldMetadata>,
     pub new_world_name: String,
     pub new_world_seed: String,
@@ -160,6 +186,14 @@ impl Default for GameSession {
             screen: AppScreen::Loading,
             menu_page: MainMenuPage::Title,
             loading_timer: 0.0,
+            returning_to_title: false,
+            thumbnail_capture_requested: false,
+            thumbnail_capture_in_flight: false,
+            thumbnail_capture_attempts: 0,
+            thumbnail_capture_elapsed: 0.0,
+            thumbnail_capture_retry_delay: 0.0,
+            return_thumbnail_ready: false,
+            photo_mode_active: false,
             active_world: None,
             new_world_name: format!("World {next_num}"),
             new_world_seed: initial_seed,
@@ -508,6 +542,7 @@ fn main() {
         .insert_resource(GameSession::default())
         .insert_resource(MenuState::default())
         .insert_resource(MenuMicroscene::default())
+        .insert_resource(PhotoModeState::default())
         .insert_resource(InventoryState::default())
         .insert_resource(player::MiningState::default())
         .insert_resource(item_debug::ItemDebugState::default())
@@ -579,6 +614,7 @@ fn main() {
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
         ))
+        .add_observer(ui_hud::handle_world_card_scroll)
         .add_systems(
             Startup,
             (
@@ -617,6 +653,7 @@ fn main() {
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::handle_hotbar)
                     .after(ui_hud::inventory_interactions),
+                ui_hud::update_photo_mode_hud,
                 ui_mc::play_logo_splash.before(ui_hud::update_loading_screen),
                 ui_mc::mc_button_hover,
                 ui_hud::update_option_tooltip,
@@ -631,8 +668,26 @@ fn main() {
         )
         .add_systems(
             Update,
+            ui_mc::update_auto_gui_scale.after(ui_mc::mc_nav_actions),
+        )
+        .add_systems(
+            Update,
+            (
+                ui_hud::sync_world_cards.after(ui_hud::main_menu_actions),
+                ui_hud::send_world_card_scroll,
+                capture_world_thumbnail
+                    .after(ui_hud::main_menu_actions)
+                    .after(ui_hud::pause_menu_actions)
+                    .after(ui_hud::sync_menu_visibility),
+            ),
+        )
+        .add_systems(
+            Update,
             (
                 update_menu_microscene_camera,
+                player::photo_mode_controls
+                    .after(ui_hud::toggle_pause)
+                    .after(ui_hud::sync_menu_visibility),
                 player::mouse_look,
                 player::move_player,
                 player::block_interaction,
@@ -641,8 +696,7 @@ fn main() {
                     .after(player::mouse_look)
                     .after(player::move_player)
                     .after(ui_hud::handle_hotbar),
-                audio::update_ambient_sounds
-                    .after(player::move_player),
+                audio::update_ambient_sounds.after(player::move_player),
                 audio::update_audio_and_music
                     .after(player::move_player)
                     .after(player::block_interaction)
@@ -655,6 +709,11 @@ fn main() {
                     .after(player::block_interaction)
                     .before(stream_chunks),
                 update_day_night,
+            ),
+        )
+        .add_systems(
+            Update,
+            (
                 sky::update_sky_dome,
                 update_shader_uniforms,
                 sync_quality_profile,
@@ -1037,10 +1096,27 @@ fn setup(
 }
 
 fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
+    const MENU_SCENE_SEEDS: [u64; 8] = [
+        0xC0FFEE,
+        0xFACE_CAFE,
+        0xB10C_5EED,
+        0x51A7_2025,
+        0xA11C_E123,
+        0xF09E_57A1,
+        0x71A1_5C0E,
+        0xD15C_0FFE,
+    ];
+    let scene_entropy = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        ^ std::process::id() as u128;
+    let scene_index = (scene_entropy % MENU_SCENE_SEEDS.len() as u128) as usize;
+
     world.loaded.clear();
     world.dirty_chunks.clear();
     world.clear_fluid_updates();
-    world.seed = 0xC0FFEE;
+    world.seed = MENU_SCENE_SEEDS[scene_index];
 
     for cz in -1..=3 {
         for cx in -2..=2 {
@@ -1145,7 +1221,12 @@ fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
                         if dx.abs() + dz.abs() <= rad + 1
                             && world.block_at_world(tx + dx, ly, tz + dz) == world::Block::AIR
                         {
-                            world.set_block_world(tx + dx, ly, tz + dz, world::Block::SPRUCE_LEAVES);
+                            world.set_block_world(
+                                tx + dx,
+                                ly,
+                                tz + dz,
+                                world::Block::SPRUCE_LEAVES,
+                            );
                         }
                     }
                 }
@@ -1157,7 +1238,12 @@ fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
 
     MenuMicroscene {
         focus: Vec3::new(8.5, base_y as f32 + 1.0, 12.5),
-        base_offset: Vec3::new(-7.8, 7.6, -11.5),
+        base_offset: match scene_index % 4 {
+            0 => Vec3::new(-7.8, 7.6, -11.5),
+            1 => Vec3::new(-11.5, 8.2, -7.8),
+            2 => Vec3::new(7.8, 7.0, -11.5),
+            _ => Vec3::new(11.5, 8.0, -7.8),
+        },
     }
 }
 
@@ -1224,6 +1310,14 @@ pub fn enter_main_menu_microscene(
 
     day_time.0 = 1080.0;
     session.active_world = None;
+    session.returning_to_title = false;
+    session.thumbnail_capture_requested = false;
+    session.thumbnail_capture_in_flight = false;
+    session.thumbnail_capture_attempts = 0;
+    session.thumbnail_capture_elapsed = 0.0;
+    session.thumbnail_capture_retry_delay = 0.0;
+    session.return_thumbnail_ready = false;
+    session.photo_mode_active = false;
     session.screen = AppScreen::MainMenu;
     session.menu_page = MainMenuPage::Title;
     session.status_message.clear();
@@ -1254,7 +1348,8 @@ pub fn reload_resource_pack_assets(
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("resourcepacks"));
-    *pack = resource_pack::ResourcePack::load_selected(&pack_dir, settings.selected_pack.as_deref());
+    *pack =
+        resource_pack::ResourcePack::load_selected(&pack_dir, settings.selected_pack.as_deref());
 
     let atlas = pack.build_block_atlas(&settings.pbr_format);
     render_assets.tile_size = atlas.tile_size;
@@ -1482,6 +1577,7 @@ pub fn enter_world(
     session.active_world = Some(saved_meta);
     session.worlds_cache = save_load::list_worlds();
     session.screen = AppScreen::Playing;
+    session.photo_mode_active = false;
     session.status_message.clear();
     menu.open = false;
     menu.options_open = false;
@@ -1525,6 +1621,178 @@ pub fn save_current_world(
     Ok(())
 }
 
+fn capture_world_thumbnail(
+    time: Res<Time>,
+    mut session: ResMut<GameSession>,
+    menu: Res<MenuState>,
+    mut commands: Commands,
+    mut capture: Local<Option<(String, f32, bool)>>,
+) {
+    const INITIAL_CAPTURE_DELAY: f32 = 3.0;
+
+    if session.thumbnail_capture_in_flight {
+        session.thumbnail_capture_elapsed += time.delta_secs();
+        if session.thumbnail_capture_elapsed >= 8.0 {
+            eprintln!("World thumbnail screenshot timed out");
+            session.thumbnail_capture_in_flight = false;
+            session.thumbnail_capture_elapsed = 0.0;
+            session.thumbnail_capture_attempts =
+                session.thumbnail_capture_attempts.saturating_add(1);
+            if session.thumbnail_capture_attempts < 3 {
+                session.thumbnail_capture_requested = true;
+                session.thumbnail_capture_retry_delay = 1.0;
+            } else {
+                session.thumbnail_capture_requested = false;
+                session.thumbnail_capture_attempts = 0;
+                session.status_message = "Thumbnail capture timed out.".to_string();
+                if session.returning_to_title {
+                    session.return_thumbnail_ready = true;
+                }
+            }
+        }
+    }
+
+    if session.thumbnail_capture_requested {
+        if session.thumbnail_capture_retry_delay > 0.0 {
+            session.thumbnail_capture_retry_delay -= time.delta_secs();
+            if session.thumbnail_capture_retry_delay > 0.0 {
+                return;
+            }
+            session.thumbnail_capture_retry_delay = 0.0;
+        }
+        if session.thumbnail_capture_in_flight {
+            return;
+        }
+
+        let Some(world_id) = session.active_world.as_ref().map(|meta| meta.id.clone()) else {
+            session.thumbnail_capture_requested = false;
+            if session.returning_to_title {
+                session.return_thumbnail_ready = true;
+            }
+            return;
+        };
+        match capture.as_mut() {
+            Some((captured_world_id, elapsed, captured)) if captured_world_id == &world_id => {
+                *elapsed = 0.0;
+                *captured = true;
+            }
+            _ => *capture = Some((world_id.clone(), 0.0, true)),
+        }
+        let directory = save_load::world_dir(&world_id);
+        if let Err(err) = std::fs::create_dir_all(&directory) {
+            eprintln!("Could not create world thumbnail directory: {err}");
+            session.thumbnail_capture_requested = false;
+            if session.returning_to_title {
+                session.return_thumbnail_ready = true;
+            }
+            return;
+        }
+
+        let path = directory.join("thumbnail.png");
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(
+                move |event: On<bevy::render::view::screenshot::ScreenshotCaptured>,
+                      mut session: ResMut<GameSession>| {
+                    let result = match event.image.clone().try_into_dynamic() {
+                        Ok(image) if save_load::thumbnail_has_scene(&image) => {
+                            let thumbnail = image.resize_to_fill(
+                                480,
+                                270,
+                                image::imageops::FilterType::Triangle,
+                            );
+                            thumbnail.save(&path).map_err(|err| err.to_string())
+                        }
+                        Ok(_) => {
+                            Err("captured frame was blank; keeping the previous thumbnail".into())
+                        }
+                        Err(err) => Err(err.to_string()),
+                    };
+                    session.thumbnail_capture_in_flight = false;
+                    session.thumbnail_capture_requested = false;
+                    session.thumbnail_capture_elapsed = 0.0;
+                    match result {
+                        Ok(()) => {
+                            session.thumbnail_capture_attempts = 0;
+                            session.thumbnail_capture_retry_delay = 0.0;
+                            println!("Saved world thumbnail to {}", path.display());
+                            if session.returning_to_title {
+                                session.return_thumbnail_ready = true;
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "Could not save world thumbnail to {}: {err}",
+                                path.display()
+                            );
+                            session.status_message = format!("Thumbnail capture failed: {err}");
+                            session.thumbnail_capture_attempts =
+                                session.thumbnail_capture_attempts.saturating_add(1);
+                            if session.thumbnail_capture_attempts < 3 {
+                                session.thumbnail_capture_requested = true;
+                                session.thumbnail_capture_retry_delay = 1.0;
+                            } else {
+                                session.thumbnail_capture_attempts = 0;
+                                if session.returning_to_title {
+                                    session.return_thumbnail_ready = true;
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        session.thumbnail_capture_in_flight = true;
+        session.thumbnail_capture_elapsed = 0.0;
+        session.thumbnail_capture_requested = false;
+        return;
+    }
+
+    if session.thumbnail_capture_in_flight {
+        return;
+    }
+
+    if session.returning_to_title {
+        if !session.return_thumbnail_ready && !session.thumbnail_capture_in_flight {
+            session.thumbnail_capture_requested = true;
+        }
+        return;
+    }
+
+    if session.screen != AppScreen::Playing {
+        *capture = None;
+        return;
+    }
+
+    let Some(meta) = session.active_world.as_ref() else {
+        *capture = None;
+        return;
+    };
+    if capture.as_ref().map(|(id, _, _)| id.as_str()) != Some(meta.id.as_str()) {
+        *capture = Some((meta.id.clone(), 0.0, false));
+        return;
+    }
+
+    let Some((_, elapsed, captured)) = capture.as_mut() else {
+        return;
+    };
+    if menu.open {
+        return;
+    }
+
+    if *captured {
+        return;
+    }
+
+    *elapsed += time.delta_secs();
+    if *elapsed < INITIAL_CAPTURE_DELAY {
+        return;
+    }
+
+    *captured = true;
+    *elapsed = 0.0;
+    session.thumbnail_capture_requested = true;
+}
+
 fn quick_save_shortcut(
     keys: Res<ButtonInput<KeyCode>>,
     mut world: ResMut<WorldState>,
@@ -1534,7 +1802,7 @@ fn quick_save_shortcut(
     inventory: Res<InventoryState>,
     player_query: Query<(&Transform, &Player)>,
 ) {
-    if session.screen != AppScreen::Playing {
+    if session.screen != AppScreen::Playing || session.photo_mode_active {
         return;
     }
     if keys.just_pressed(KeyCode::F6) {
@@ -1550,7 +1818,11 @@ fn quick_save_shortcut(
         day_time.0 = 1080.0;
         session.status_message = "Time set to Night (F9)".to_string();
     } else if keys.just_pressed(KeyCode::F10) {
-        settings.0.day_speed = if settings.0.day_speed > 0.01 { 0.0 } else { 1.0 };
+        settings.0.day_speed = if settings.0.day_speed > 0.01 {
+            0.0
+        } else {
+            1.0
+        };
         let label = if settings.0.day_speed == 0.0 {
             "Frozen"
         } else {
@@ -1690,17 +1962,17 @@ fn update_day_night(
     mut day_time: ResMut<DayTime>,
     mut clear_color: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
-    mut suns: Query<
-        (&mut DirectionalLight, &mut Transform),
-        (Without<Player>, Without<FogVolume>),
-    >,
+    mut suns: Query<(&mut DirectionalLight, &mut Transform), (Without<Player>, Without<FogVolume>)>,
     world: Res<WorldState>,
-    mut fogs: Query<(&mut DistanceFog, &mut render_engine::bsl_post::BslPostSettings)>,
+    mut fogs: Query<(
+        &mut DistanceFog,
+        &mut render_engine::bsl_post::BslPostSettings,
+    )>,
     player_query: Query<&Transform, (With<Player>, Without<FogVolume>)>,
     mut fog_volumes: Query<(&mut FogVolume, &mut Transform), Without<Player>>,
 ) {
     let in_menu_scene = session.screen != AppScreen::Playing;
-    if !in_menu_scene && !menu.open && !menu.options_open {
+    if !in_menu_scene && !session.photo_mode_active && !menu.open && !menu.options_open {
         day_time.0 += time.delta_secs() * settings.0.day_speed;
     } else if in_menu_scene {
         // Keep the main menu backdrop atmospheric at midnight.
@@ -1956,10 +2228,7 @@ fn sync_window_settings(
     *last_applied = Some(want);
 }
 
-fn pace_frame_rate(
-    settings: Res<RuntimeSettings>,
-    mut next_deadline: Local<Option<Instant>>,
-) {
+fn pace_frame_rate(settings: Res<RuntimeSettings>, mut next_deadline: Local<Option<Instant>>) {
     let FrameLimit::Fps(target_fps) = settings.0.frame_limit_mode() else {
         *next_deadline = None;
         return;
@@ -2278,9 +2547,7 @@ fn stream_chunks(
                 let neighbour_key = (cx + dx, cz + dz);
                 let ndx = neighbour_key.0 - player_cx;
                 let ndz = neighbour_key.1 - player_cz;
-                if ndx * ndx + ndz * ndz <= 12 * 12
-                    && world.0.loaded.contains_key(&neighbour_key)
-                {
+                if ndx * ndx + ndz * ndz <= 12 * 12 && world.0.loaded.contains_key(&neighbour_key) {
                     entity_map.queue_rebuild(neighbour_key);
                 }
             }
@@ -2309,7 +2576,9 @@ fn stream_chunks(
                         && dx * dx + dz * dz <= retain_sq
                         && streamer_mut.ready_set.insert(key)
                     {
-                        streamer_mut.ready.push(GeneratedChunk { cx, cz, data, mesh });
+                        streamer_mut
+                            .ready
+                            .push(GeneratedChunk { cx, cz, data, mesh });
                     }
                 }
                 ChunkResult::Rebuilt {
@@ -2326,9 +2595,12 @@ fn stream_chunks(
                     streamer_mut.rebuilding.remove(&key);
                     let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
                     if revision == cur_rev && world.0.loaded.contains_key(&key) {
-                        streamer_mut
-                            .ready_rebuilds
-                            .push(RebuiltChunk { cx, cz, revision, mesh });
+                        streamer_mut.ready_rebuilds.push(RebuiltChunk {
+                            cx,
+                            cz,
+                            revision,
+                            mesh,
+                        });
                     }
                 }
             }
@@ -2341,7 +2613,8 @@ fn stream_chunks(
         ready.retain(|r| {
             let dx = r.cx - player_cx;
             let dz = r.cz - player_cz;
-            let keep = !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq;
+            let keep =
+                !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq;
             if !keep {
                 ready_set.remove(&(r.cx, r.cz));
             }
@@ -2462,9 +2735,7 @@ fn stream_chunks(
     // Border-ring entries run before on-screen ones so geometry settles
     // "just off-screen" instead of visibly recalculating in the middle of
     // the view. Player edits are meshed synchronously and bypass this queue.
-    let in_zone = |key: (i32, i32)| {
-        chunk_in_view_zone(frustum, key.0, key.1, VIEW_ZONE_MARGIN)
-    };
+    let in_zone = |key: (i32, i32)| chunk_in_view_zone(frustum, key.0, key.1, VIEW_ZONE_MARGIN);
     let in_interior = |key: (i32, i32)| chunk_in_view_zone(frustum, key.0, key.1, 0.75);
     if !entity_map.deferred_rebuilds.is_empty() {
         let deferred = std::mem::take(&mut entity_map.deferred_rebuilds);
@@ -2838,8 +3109,8 @@ fn draw_chunk_wireframe(
         };
         let mut indices = indices.iter();
         while let (Some(a), Some(b), Some(c)) = (indices.next(), indices.next(), indices.next()) {
-            let [a, b, c] =
-                [a, b, c].map(|index| transform.transform_point(Vec3::from_array(positions[index])));
+            let [a, b, c] = [a, b, c]
+                .map(|index| transform.transform_point(Vec3::from_array(positions[index])));
             gizmos.line(a, b, color);
             gizmos.line(b, c, color);
             gizmos.line(c, a, color);

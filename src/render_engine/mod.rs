@@ -13,7 +13,11 @@ pub mod fsr;
 #[cfg(feature = "solari")]
 mod solari;
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use crate::{
+    settings::{FsrMode, FsrVersion, GameSettings, RenderEngineMode, ShaderEffect},
+    shader_pack::ShaderPackState,
+    RayTracingConfig,
+};
 use bevy::{
     anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa},
     camera::CameraMainTextureUsages,
@@ -25,11 +29,7 @@ use bevy::{
         render_resource::TextureUsages,
     },
 };
-use crate::{
-    settings::{FsrMode, FsrVersion, GameSettings, RenderEngineMode, ShaderEffect},
-    shader_pack::ShaderPackState,
-    RayTracingConfig,
-};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 static RT_HW_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ENGINE_MODE: AtomicU8 = AtomicU8::new(0);
@@ -101,12 +101,12 @@ impl Plugin for RenderEnginePlugin {
             fsr::FsrUpscalePlugin,
         ))
         .add_systems(
-                Update,
-                (
-                    sync_post_settings.after(crate::ui_hud::options_actions),
-                    reset_fsr_temporal_history,
-                ),
-            );
+            Update,
+            (
+                sync_post_settings.after(crate::ui_hud::options_actions),
+                reset_fsr_temporal_history,
+            ),
+        );
         #[cfg(feature = "solari")]
         if app.world().resource::<RayTracingConfig>().allow_hardware_rt {
             app.add_plugins(bevy::solari::SolariPlugins);
