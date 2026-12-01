@@ -333,6 +333,7 @@ pub struct BlockCtx<'w> {
     pub mining_state: ResMut<'w, MiningState>,
     pub entity_map: ResMut<'w, crate::ChunkEntityMap>,
     pub item_debug: ResMut<'w, crate::item_debug::ItemDebugState>,
+    pub wand: ResMut<'w, crate::wand::WandState>,
 }
 
 pub fn block_interaction(
@@ -431,6 +432,28 @@ pub fn block_interaction(
         (transform.translation.z / 16.0).floor() as i32,
     );
     let target_block = world.0.block_at_world(hit.block.x, hit.block.y, hit.block.z);
+
+    // Diamentowa motyka = WorldEdit //wand: LPM = pozycja 1, PPM = pozycja 2.
+    // Ręka z motyką zjada oba kliknięcia, więc nigdy nie kopie i nie stawia bloków.
+    if settings.0.creative
+        && selected_item_id.as_deref().and_then(|id| id.rsplit(':').next()) == Some("diamond_hoe")
+    {
+        if mouse.just_pressed(MouseButton::Left) {
+            ctx.wand.pos1 = Some(hit.block);
+            ctx.wand.flash(format!(
+                "Pozycja 1: {}, {}, {}",
+                hit.block.x, hit.block.y, hit.block.z
+            ));
+        }
+        if mouse.just_pressed(MouseButton::Right) {
+            ctx.wand.pos2 = Some(hit.block);
+            ctx.wand.flash(format!(
+                "Pozycja 2: {}, {}, {}",
+                hit.block.x, hit.block.y, hit.block.z
+            ));
+        }
+        return;
+    }
 
     // Mining (Left Click)
     if mouse.pressed(MouseButton::Left) && target_block.targetable() {
