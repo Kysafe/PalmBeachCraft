@@ -329,6 +329,7 @@ fn fragment(
     var sky_light = 1.0;
     var block_light = 0.0;
     var is_vegetation = false;
+    var is_ice = false;
     var touches_water = false;
     var water_depth = 1.0;
     @if(VERTEX_UVS_B) {
@@ -336,7 +337,10 @@ fn fragment(
         sky_light = clamp(in.uv_b.x - band, 0.0, 1.0);
         touches_water = band >= 1.5 && band < 3.0;
         if band >= 3.5 { water_depth = max(band * 0.5 - 1.0, 1.0); }
-        if in.uv_b.y > 3.5 {
+        if in.uv_b.y > 7.5 {
+            is_ice = true;
+            block_light = clamp(in.uv_b.y - 8.0, 0.0, 1.0);
+        } else if in.uv_b.y > 3.5 {
             is_vegetation = true;
             block_light = clamp(in.uv_b.y - 4.0, 0.0, 1.0);
         } else if in.uv_b.y > 1.5 {
@@ -448,7 +452,8 @@ fn fragment(
                 pbr_input.material.reflectance = vec3<f32>(0.02);
             }
 
-            if effect_enabled(5u) && shader_cfg.profile_level >= 1u && !is_vegetation && cam_dist < 72.0 {
+            let normals_enabled = select(effect_enabled(5u), effect_enabled(24u), is_ice);
+            if normals_enabled && shader_cfg.profile_level >= 1u && !is_vegetation && cam_dist < 72.0 {
                 let n_tex = textureSampleGrad(
                     normal_height_atlas,
                     normal_height_sampler,

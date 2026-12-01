@@ -47,6 +47,49 @@ impl ShaderProfile {
         }
     }
 
+    /// Presets own shader switches; manually changing a switch or related
+    /// tuning keeps this quality tier but marks the selection as Custom.
+    pub fn apply_to(self, settings: &mut crate::settings::GameSettings) {
+        use crate::settings::{GameSettings, PostProcessPreset, ShaderEffect as E, ShadowBudget};
+        let base = GameSettings::default();
+        settings.shader_profile = self.as_str().into();
+        settings.shader_profile_custom = false;
+        let disabled: &[E] = match self {
+            Self::Low => &[E::Clouds, E::CloudHaze, E::Pbr, E::NormalMaps, E::IceNormals,
+                E::AmbientOcclusion, E::WaterSsr, E::Caustics, E::WaterDisplacement,
+                E::VolumetricFog, E::SunShafts, E::DepthOfField, E::LensFlare],
+            Self::Medium => &[E::Clouds, E::CloudHaze, E::WaterSsr, E::VolumetricFog,
+                E::SunShafts, E::DepthOfField],
+            Self::High => &[E::DepthOfField],
+            Self::Ultra => &[],
+        };
+        settings.shader_effects = E::ALL.iter().copied()
+            .filter(|e| !disabled.contains(e)).fold(0, |mask, e| mask | e.bit());
+        settings.post_process_preset = match self {
+            Self::Low => PostProcessPreset::Minimal,
+            Self::Medium => PostProcessPreset::NoAa,
+            _ => PostProcessPreset::Current,
+        };
+        settings.shadow_budget = match self {
+            Self::Low => ShadowBudget::Near,
+            Self::Medium => ShadowBudget::Compact,
+            _ => ShadowBudget::Profile,
+        };
+        settings.shadows_enabled = self != Self::Low;
+        settings.bloom_enabled = self != Self::Low;
+        settings.ambient_light = base.ambient_light;
+        settings.cloud_voronoi = base.cloud_voronoi;
+        settings.cloud_perlin = base.cloud_perlin;
+        settings.cloud_density = base.cloud_density;
+        settings.cloud_density_threshold = base.cloud_density_threshold;
+        settings.caustics_threshold = base.caustics_threshold;
+        settings.caustics_brightness = base.caustics_brightness;
+        settings.caustics_speed = base.caustics_speed;
+        settings.sunshafts_power = base.sunshafts_power;
+        settings.sunshafts_samples = base.sunshafts_samples;
+        settings.sunshafts_blur = base.sunshafts_blur;
+    }
+
     /// Returns:
     /// (water_wave_strength, warmth, saturation, shadow_boost, bloom_intensity)
     pub fn params(&self) -> (f32, f32, f32, f32, f32) {
@@ -89,6 +132,21 @@ impl ShaderProfile {
             Self::Ultra => 4096,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn selecting_a_shader_preset_restores_managed_tuning_and_clears_custom() {
+    use crate::settings::{GameSettings, ShaderEffect, ShadowBudget};
+    let mut settings = GameSettings { shader_profile_custom: true, cloud_density: 200, ..Default::default() };
+    ShaderProfile::Low.apply_to(&mut settings);
+    assert!(!settings.shader_profile_custom);
+    assert_eq!(settings.shader_profile, "Low");
+    assert_eq!(settings.cloud_density, 100);
+    assert_eq!(settings.shadow_budget, ShadowBudget::Near);
+    assert_eq!(settings.shader_effects & ShaderEffect::Clouds.bit(), 0);
+    ShaderProfile::High.apply_to(&mut settings);
+    assert_ne!(settings.shader_effects & ShaderEffect::Clouds.bit(), 0);
 }
 
 #[derive(Resource, Debug, Clone)]

@@ -299,6 +299,7 @@ struct MaskCell {
     slot: u16,
     is_translucent: bool,
     is_leaves: bool,
+    is_ice: bool,
     rt_hidden: bool,
     touches_water: bool,
     water_depth: u8,
@@ -322,6 +323,7 @@ impl MaskCell {
         if self.slot != other.slot
             || self.is_translucent != other.is_translucent
             || self.is_leaves != other.is_leaves
+            || self.is_ice != other.is_ice
             || self.rt_hidden != other.rt_hidden
             || self.touches_water != other.touches_water
             || self.water_depth != other.water_depth
@@ -1322,22 +1324,21 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         continue;
                     }
 
-                    let ao = if is_trans || simplified {
+                    let ao = if is_trans {
                         [3u8; 4]
                     } else {
                         compute_face_ao(chunk, source, x, y, z, face)
                     };
-                    let (sky_corners, block_corners) = if simplified {
-                        let (sky, block) = source.light_at(chunk, x + dx, y + dy, z + dz);
-                        ([sky; 4], [block; 4])
-                    } else {
-                        compute_face_smooth_light(chunk, source, x, y, z, face)
-                    };
+                    // Geometry LOD must not change the baked appearance of shared faces.
+                    // Smooth sky/block light and AO stay consistent across the LOD seam.
+                    let (sky_corners, block_corners) =
+                        compute_face_smooth_light(chunk, source, x, y, z, face);
 
                     mask[v * u_len + u] = Some(MaskCell {
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
                         is_leaves,
+                        is_ice: matches!(block, Block::ICE | Block::PACKED_ICE | Block::BLUE_ICE),
                         rt_hidden: !block.casts_ray_shadow(),
                         touches_water: neighbour.is_some_and(Block::is_water),
                         water_depth: 0,
@@ -1441,7 +1442,8 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     target.normals.extend([face_normals[face]; 4]);
                     target.colors.extend(face_colors_ao(face, cell.ao));
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
-                    let veg_offset = if cell.is_leaves { 4.0 } else { 0.0 };
+                    // UV1.y bands: block light [0, 1], foliage +4, ice +8.
+                    let material_offset = if cell.is_ice { 8.0 } else if cell.is_leaves { 4.0 } else { 0.0 };
                     let water_offset = if cell.water_depth > 0 {
                         2.0 + 2.0 * f32::from(cell.water_depth)
                     } else if cell.touches_water {
@@ -1452,19 +1454,19 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     let luvs = [
                         [
                             water_offset + cell.sky_corners[0] as f32 / 60.0,
-                            veg_offset + cell.block_corners[0] as f32 / 60.0,
+                            material_offset + cell.block_corners[0] as f32 / 60.0,
                         ],
                         [
                             water_offset + cell.sky_corners[1] as f32 / 60.0,
-                            veg_offset + cell.block_corners[1] as f32 / 60.0,
+                            material_offset + cell.block_corners[1] as f32 / 60.0,
                         ],
                         [
                             water_offset + cell.sky_corners[2] as f32 / 60.0,
-                            veg_offset + cell.block_corners[2] as f32 / 60.0,
+                            material_offset + cell.block_corners[2] as f32 / 60.0,
                         ],
                         [
                             water_offset + cell.sky_corners[3] as f32 / 60.0,
-                            veg_offset + cell.block_corners[3] as f32 / 60.0,
+                            material_offset + cell.block_corners[3] as f32 / 60.0,
                         ],
                     ];
                     target.light_uvs.extend(luvs);
@@ -3047,6 +3049,10 @@ mod rt_tests {
         let mut chunk = ChunkData::new(0, 0);
         chunk.set(3, 1, 3, Block::STONE);
         chunk.set(4, 1, 4, Block::FLOWER_RED);
+        // A light sample beside the stone affects some corners, but is not the
+        // direct neighbour sample of any stone face.
+        chunk.sky[ChunkData::idx(4, 2, 3)] = 15;
+        chunk.block_light[ChunkData::idx(4, 2, 3)] = 10;
         let world = super::super::chunk::VoxelWorld::new(0, Default::default());
         let layout = BlockTextureLayout::default();
         let full = build_chunk_mesh(&chunk, &world, 64, &layout);
@@ -3055,6 +3061,8 @@ mod rt_tests {
         let rock_only = build_chunk_mesh(&chunk, &world, 64, &layout);
         assert!(full.opaque.indices.len() > simplified.opaque.indices.len());
         assert_eq!(simplified.opaque.positions, rock_only.opaque.positions);
+        assert_eq!(simplified.opaque.light_uvs, rock_only.opaque.light_uvs);
+        assert_eq!(simplified.opaque.colors, rock_only.opaque.colors);
     }
 
     #[test]
@@ -3189,6 +3197,7 @@ mod rt_tests {
             slot: 1,
             is_translucent: false,
             is_leaves: false,
+            is_ice: false,
             rt_hidden: false,
             touches_water: false,
             water_depth: 0,

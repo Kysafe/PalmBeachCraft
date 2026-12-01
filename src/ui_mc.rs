@@ -82,8 +82,8 @@ pub enum McPanel {
     Shaders,
     /// "Chmury" — legacy "Clouds" tab.
     Clouds,
+    RayTracing,
     /// "Smugi słońca i księżyca" — legacy "Sun / Moon Shafts" tab.
-    Shafts,
     /// "Woda" — legacy "Water" tab.
     Water,
 }
@@ -97,7 +97,7 @@ pub struct McUiState {
 
 #[derive(Resource, Default)]
 pub struct GuiScaleMode {
-    manual_scale: Option<f32>,
+    pub(crate) manual_scale: Option<f32>,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -114,8 +114,7 @@ pub enum McNav {
     OpenShaders,
     /// "Chmury…" → cloud settings panel.
     OpenClouds,
-    /// "Smugi słońca…" → sun / moon shafts panel.
-    OpenShafts,
+    OpenRayTracing,
     /// "Woda…" → water settings panel.
     OpenWater,
     /// "Gotowe": leave the hub, returning to pause or title.
@@ -124,8 +123,6 @@ pub enum McNav {
     Back,
     /// Shader-effect sub-panel "Gotowe" → back to "Ustawienia grafiki".
     BackToVideo,
-    /// Cycle Bevy's `UiScale`.
-    CycleGuiScale,
     /// Design-spec placeholder button (as in the reference layouts).
     Nop,
 }
@@ -145,22 +142,54 @@ pub fn apply_mc_font(font: Res<McFont>, mut added: Query<&mut TextFont, Added<Te
 
 // ── Button hover ─────────────────────────────────────────────────────────
 
+pub(crate) fn nav_disabled_reason(nav: McNav, s: &crate::settings::GameSettings) -> Option<&'static str> {
+    use crate::settings::{RenderEngineMode, UiLanguage};
+    let pl = s.ui_language() == UiLanguage::Pl;
+    if matches!(nav, McNav::OpenShaders | McNav::OpenClouds | McNav::OpenWater)
+        && s.render_engine_mode() == RenderEngineMode::UltraPerformance {
+        return Some(if pl { "Niedostępne w trybie kompatybilności." } else { "Unavailable in Compatibility Mode." });
+    }
+    if matches!(nav, McNav::OpenRayTracing)
+        && (!s.render_engine_mode().uses_solari_gi() || !crate::render_engine::rt_hardware_supported()) {
+        return Some(if pl { "Wymaga aktywnego Solari RT/PT i zgodnej karty graficznej." } else { "Requires active Solari RT/PT on a supported GPU." });
+    }
+    None
+}
+
 #[allow(deprecated)]
 pub fn mc_button_hover(
-    mut query: Query<
-        (&Interaction, &mut BackgroundColor, Has<McSliderLook>),
-        Or<(With<McButton>, With<McSliderLook>)>,
-    >,
+    settings: Res<RuntimeSettings>,
+    menu: Res<MenuState>,
+    mut query: Query<(
+        &Interaction, &mut BackgroundColor, Has<McSliderLook>,
+        Option<&OptionAction>, Option<&McNav>, &Children,
+    ), Or<(With<McButton>, With<McSliderLook>)>>,
+    mut labels: Query<&mut TextColor>,
 ) {
-    for (interaction, mut bg, slider) in &mut query {
-        let target = match (interaction, slider) {
-            (Interaction::Hovered | Interaction::Pressed, true) => SLIDER_HOVER,
-            (Interaction::Hovered | Interaction::Pressed, false) => BTN_HOVER,
-            (Interaction::None, true) => SLIDER_BG,
-            (Interaction::None, false) => BTN,
+    let view = menu.draft_settings.as_ref().unwrap_or(&settings.0);
+    for (interaction, mut bg, slider, action, nav, children) in &mut query {
+        let disabled = match action {
+            Some(OptionAction::Cycle(id)) => crate::ui_hud::option_disabled_reason(*id, view).is_some(),
+            _ => nav.is_some_and(|nav| nav_disabled_reason(*nav, view).is_some()),
         };
-        if bg.0 != target {
-            bg.0 = target;
+        let target = if disabled {
+            Color::srgb(0.22, 0.22, 0.22)
+        } else {
+            match (interaction, slider) {
+                (Interaction::Hovered | Interaction::Pressed, true) => SLIDER_HOVER,
+                (Interaction::Hovered | Interaction::Pressed, false) => BTN_HOVER,
+                (Interaction::None, true) => SLIDER_BG,
+                (Interaction::None, false) => BTN,
+            }
+        };
+        if bg.0 != target { bg.0 = target; }
+        let color = if disabled { Color::srgb(0.57, 0.57, 0.57) } else { Color::WHITE };
+        if action.is_some() || nav.is_some_and(|nav| matches!(nav, McNav::OpenShaders | McNav::OpenClouds | McNav::OpenWater | McNav::OpenRayTracing)) {
+            for child in children.iter() {
+                if let Ok(mut label) = labels.get_mut(child) {
+                    if label.0 != color { label.0 = color; }
+                }
+            }
         }
     }
 }
@@ -327,10 +356,6 @@ fn mc_btn(parent: &mut ChildSpawnerCommands, text: &str, action: impl Component)
     mc_action_btn(parent, text, HALF, action);
 }
 
-fn mc_gui_scale_btn(parent: &mut ChildSpawnerCommands) {
-    mc_btn(parent, "Skala GUI: Auto", McNav::CycleGuiScale);
-}
-
 fn mc_wide(parent: &mut ChildSpawnerCommands, text: &str, action: impl Component) {
     mc_action_btn(parent, text, FULL, action);
 }
@@ -431,25 +456,59 @@ fn mc_setting_btn(
             },
             Pickable::IGNORE,
         ));
+        s.spawn((
+            DynamicText::OptionImpact(id),
+            Text::new(""),
+            TextFont {
+                font_size: FontSize::Px(15.0),
+                ..default()
+            },
+            TextColor(Color::WHITE),
+            Node {
+                flex_shrink: 0.0,
+                margin: UiRect::left(Val::Px(6.0)),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
     });
 }
 
 #[derive(Component, Clone, Copy)]
-pub(crate) enum ChunkDistanceSlider {
+pub(crate) enum GraphicsSlider {
     Render,
     FullDetail,
+    Brightness,
+    GuiScale,
 }
 
 #[derive(Component)]
-pub(crate) struct ChunkSliderPart;
+pub(crate) struct GraphicsSliderPart;
 
-impl ChunkDistanceSlider {
+const GUI_SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+impl GraphicsSlider {
     // Step 1 is Off on the detail slider; 2..=32 are actual radii.
     fn min(self) -> u8 {
         match self {
             Self::Render => 2,
             Self::FullDetail => 1,
+            Self::Brightness => 6,
+            Self::GuiScale => 0,
         }
+    }
+
+    fn max(self) -> u8 {
+        match self {
+            Self::Render | Self::FullDetail => 32,
+            Self::Brightness => 16,
+            Self::GuiScale => GUI_SCALES.len() as u8,
+        }
+    }
+
+    pub(crate) fn disabled(self, settings: &crate::settings::GameSettings) -> bool {
+        matches!(self, Self::FullDetail) && settings.render_engine_mode().uses_solari_gi()
+            && crate::render_engine::rt_hardware_supported()
     }
 
     fn value_at(self, relative_x: f32) -> u8 {
@@ -457,18 +516,20 @@ impl ChunkDistanceSlider {
         let progress = ((relative_x + 0.5 - THUMB_WIDTH / 2.0) / (1.0 - THUMB_WIDTH))
             .clamp(0.0, 1.0);
         let min = f32::from(self.min());
-        (min + progress * (32.0 - min)).round() as u8
+        (min + progress * (f32::from(self.max()) - min)).round() as u8
     }
 
     fn value(self, settings: &crate::settings::GameSettings) -> u8 {
         match self {
             Self::Render => settings.render_distance.clamp(2, 32),
             Self::FullDetail => settings.terrain_detail_distance.clamp(1, 32),
+            Self::Brightness => ((settings.gamma * 10.0).round() as u8).clamp(6, 16),
+            Self::GuiScale => settings.gui_scale_step.min(self.max()),
         }
     }
 }
 
-fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceSlider) {
+fn graphics_slider(parent: &mut ChildSpawnerCommands, kind: GraphicsSlider) {
     parent
         .spawn((
             kind,
@@ -486,7 +547,7 @@ fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceS
         ))
         .with_children(|children| {
             children.spawn((
-                ChunkSliderPart,
+                GraphicsSliderPart,
                 Node {
                     position_type: PositionType::Absolute,
                     width: Val::Percent(4.0),
@@ -496,24 +557,25 @@ fn chunk_distance_slider(parent: &mut ChildSpawnerCommands, kind: ChunkDistanceS
                 BackgroundColor(BTN),
                 Pickable::IGNORE,
             ));
-            children.spawn((mc_label("…", 16.0), ChunkSliderPart));
+            children.spawn((mc_label("…", 16.0), GraphicsSliderPart));
         });
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ChunkSliderDrag {
+pub(crate) struct GraphicsSliderDrag {
     entity: Entity,
-    kind: ChunkDistanceSlider,
+    kind: GraphicsSlider,
     value: u8,
 }
 
-pub(crate) fn sync_chunk_distance_sliders(
+pub(crate) fn sync_graphics_sliders(
     ui: Res<McUiState>,
     mut settings: ResMut<RuntimeSettings>,
+    mut scale_mode: ResMut<GuiScaleMode>,
     mouse: Res<ButtonInput<MouseButton>>,
-    mut drag: Local<Option<ChunkSliderDrag>>,
-    sliders: Query<(Entity, &ChunkDistanceSlider, &RelativeCursorPosition, &Children)>,
-    mut parts: Query<(&mut Node, Option<&mut Text>), With<ChunkSliderPart>>,
+    mut drag: Local<Option<GraphicsSliderDrag>>,
+    sliders: Query<(Entity, &GraphicsSlider, &RelativeCursorPosition, &Children, &InheritedVisibility)>,
+    mut parts: Query<(&mut Node, Option<(&mut Text, &mut TextColor)>), With<GraphicsSliderPart>>,
 ) {
     if ui.panel != Some(McPanel::Video) {
         *drag = None;
@@ -523,9 +585,10 @@ pub(crate) fn sync_chunk_distance_sliders(
     // Use Bevy's UI-relative mouse position directly. These controls should not
     // depend on widget picking/ValueChange events to begin or finish a drag.
     if mouse.just_pressed(MouseButton::Left) {
-        *drag = sliders.iter().find_map(|(entity, &kind, cursor, _)| {
+        *drag = sliders.iter().find_map(|(entity, &kind, cursor, _, visible)| {
+            if !visible.get() || kind.disabled(&settings.0) { return None; }
             let position = cursor.normalized.filter(|position| position.x.is_finite())?;
-            cursor.cursor_over().then(|| ChunkSliderDrag {
+            cursor.cursor_over().then(|| GraphicsSliderDrag {
                 entity,
                 kind,
                 value: kind.value_at(position.x),
@@ -534,7 +597,7 @@ pub(crate) fn sync_chunk_distance_sliders(
     }
     if let Some(active) = drag.as_mut() {
         if mouse.pressed(MouseButton::Left) {
-            if let Ok((_, _, cursor, _)) = sliders.get(active.entity) {
+            if let Ok((_, _, cursor, _, _)) = sliders.get(active.entity) {
                 if let Some(position) = cursor.normalized.filter(|position| position.x.is_finite()) {
                     active.value = active.kind.value_at(position.x);
                 }
@@ -545,35 +608,46 @@ pub(crate) fn sync_chunk_distance_sliders(
     // the user drags through intermediate values.
     if !mouse.pressed(MouseButton::Left) {
         if let Some(finished) = drag.take() {
-            if finished.value != finished.kind.value(&settings.0) {
+            if !finished.kind.disabled(&settings.0) && finished.value != finished.kind.value(&settings.0) {
                 match finished.kind {
-                    ChunkDistanceSlider::Render => settings.0.render_distance = finished.value,
-                    ChunkDistanceSlider::FullDetail => {
+                    GraphicsSlider::Brightness => settings.0.gamma = f32::from(finished.value) / 10.0,
+                    GraphicsSlider::GuiScale => {
+                        settings.0.gui_scale_step = finished.value;
+                        scale_mode.manual_scale = gui_manual_scale(finished.value);
+                    }
+                    GraphicsSlider::Render => settings.0.render_distance = finished.value,
+                    GraphicsSlider::FullDetail => {
                         settings.0.terrain_detail_distance = if finished.value == 1 { 0 } else { finished.value };
                     }
                 }
                 if let Err(error) = settings.0.save("settings.json") {
-                    bevy::log::warn!("Could not save chunk distances: {error}");
+                    bevy::log::warn!("Could not save graphics settings: {error}");
                 }
             }
         }
     }
 
-    for (entity, &kind, _, parts_ids) in &sliders {
+    for (entity, &kind, _, parts_ids, _) in &sliders {
         let value = drag
             .as_ref()
             .filter(|active| active.entity == entity)
             .map_or_else(|| kind.value(&settings.0), |active| active.value);
         let detail = if value == 1 { 0 } else { value };
         let label = match kind {
-            ChunkDistanceSlider::Render => format!("Zasięg renderowania: {value}"),
-            ChunkDistanceSlider::FullDetail if detail == 0 => "Pełny detal: cały zasięg".into(),
-            ChunkDistanceSlider::FullDetail => format!("Pełny detal: {detail} chunków"),
+            GraphicsSlider::Brightness => format!("Jasność: {:.1}", f32::from(value) / 10.0),
+            GraphicsSlider::GuiScale => gui_manual_scale(value).map_or_else(
+                || "Skala GUI: Auto".into(), |scale| format!("Skala GUI: {scale:.2}×")),
+            GraphicsSlider::FullDetail if kind.disabled(&settings.0) => "Pełny detal: niedostępny w Solari".into(),
+            GraphicsSlider::Render => format!("Zasięg renderowania: {value}"),
+            GraphicsSlider::FullDetail if detail == 0 => "Pełny detal: cały zasięg".into(),
+            GraphicsSlider::FullDetail => format!("Pełny detal: {detail} chunków"),
         };
-        let progress = f32::from(value - kind.min()) / f32::from(32 - kind.min());
+        let progress = f32::from(value - kind.min()) / f32::from(kind.max() - kind.min());
         for child in parts_ids.iter() {
             if let Ok((mut node, text)) = parts.get_mut(child) {
-                if let Some(mut text) = text {
+                if let Some((mut text, mut color)) = text {
+                    let target = if kind.disabled(&settings.0) { Color::srgb(0.57, 0.57, 0.57) } else { Color::WHITE };
+                    if color.0 != target { color.0 = target; }
                     if text.0 != label {
                         text.0.clone_from(&label);
                     }
@@ -591,11 +665,11 @@ pub(crate) fn sync_chunk_distance_sliders(
 #[cfg(test)]
 #[test]
 fn chunk_sliders_map_center_and_clamp_drag_to_endpoints() {
-    let render = ChunkDistanceSlider::Render;
+    let render = GraphicsSlider::Render;
     assert_eq!(render.value_at(-1.0), 2);
     assert_eq!(render.value_at(0.0), 17);
     assert_eq!(render.value_at(1.0), 32);
-    let detail = ChunkDistanceSlider::FullDetail;
+    let detail = GraphicsSlider::FullDetail;
     assert_eq!(detail.value_at(-0.5), 1);
     assert_eq!(detail.value_at(0.5), 32);
 }
@@ -937,113 +1011,46 @@ pub fn spawn_credits_panel(commands: &mut Commands) {
 // ── "Ustawienia grafiki", layout 1:1 from TODO/aaa.txt ──────────────────
 
 pub fn spawn_video_panel(commands: &mut Commands) {
-    commands
-        .spawn((
-            McPanelTag(McPanel::Video),
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(8.0),
-                padding: UiRect::top(Val::Px(16.0)),
-                overflow: Overflow::scroll_y(),
-                display: Display::None,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
-        ))
-        .with_children(|root| {
-            root.spawn(mc_label("Ustawienia grafiki", 26.0));
-            header(root, "Wyświetlanie");
-            mc_setting_grid_row(
-                root,
-                &[
-                    OptionId::DisplayMode,
-                    OptionId::Resolution,
-                    OptionId::FrameLimit,
-                ],
-            );
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_setting_btn(r, OptionId::Gamma, HALF, true, 0.5);
-                mc_setting_btn(r, OptionId::GraphicsApi, HALF, false, 0.0);
-                mc_gui_scale_btn(r);
-            });
-            header(root, "Jakość i wydajność");
-            root.spawn(Node { column_gap: Val::Px(8.0), ..default() })
-                .with_children(|row| {
-                    chunk_distance_slider(row, ChunkDistanceSlider::Render);
-                    chunk_distance_slider(row, ChunkDistanceSlider::FullDetail);
-                });
-            mc_setting_grid_row(
-                root,
-                &[
-                    OptionId::RenderEngine,
-                    OptionId::FsrVersion,
-                    OptionId::Fsr,
-                    OptionId::ShaderProfile,
-                ],
-            );
-            mc_setting_grid_row(
-                root,
-                &[
-                    OptionId::Shadows,
-                    OptionId::Bloom,
-                    OptionId::MotionBlur,
-                ],
-            );
-            mc_setting_grid_row(
-                root,
-                &[
-                    OptionId::PbrFormat,
-                    OptionId::AmbientLight,
-                    OptionId::CloudVoronoi,
-                    OptionId::ChunkThreads,
-                ],
-            );
-            mc_setting_grid_row(
-                root,
-                &[
-                    OptionId::TerrainLighting,
-                    OptionId::PostProcessPreset,
-                    OptionId::ShadowBudget,
-                ],
-            );
-            mc_setting_grid_row(root, &[OptionId::DeferChunkUpdates]);
-            header(root, "Efekty zaawansowane");
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_btn(r, "Shadery…", McNav::OpenShaders);
-                mc_btn(r, "Chmury…", McNav::OpenClouds);
-                mc_btn(r, "Smugi…", McNav::OpenShafts);
-                mc_btn(r, "Woda…", McNav::OpenWater);
-            });
-            root.spawn((
-                DynamicText::OptionsRestartNotice,
-                Text::new(""),
-                TextFont {
-                    font_size: FontSize::Px(15.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(1.0, 0.878, 0.47)),
-                Pickable::IGNORE,
-            ));
-            root.spawn(Node {
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|r| {
-                mc_wide(r, "Gotowe", McNav::Back);
-            });
-        });
+    use OptionId::*;
+    spawn_mc_settings_panel(commands, McPanel::Video, "Ustawienia grafiki", |root| {
+        header(root, "Ustawienia wyświetlania");
+        mc_row(root, DisplayMode, Resolution);
+        mc_row(root, FrameLimit, GraphicsApi);
+        slider_row(root, GraphicsSlider::Brightness, GraphicsSlider::GuiScale);
+
+        header(root, "Jakość i wydajność");
+        mc_setting_btn(root, RenderEngine, FULL, false, 0.0);
+        mc_row(root, FsrVersion, Fsr);
+        slider_row(root, GraphicsSlider::Render, GraphicsSlider::FullDetail);
+        mc_row(root, Shadows, Bloom);
+        mc_row(root, MotionBlur, ChunkThreads);
+        mc_setting_btn(root, DeferChunkUpdates, FULL, false, 0.0);
+        settings_note(root, DynamicText::GraphicsChunkStatus);
+
+        header(root, "Efekty zaawansowane");
+        nav_row(root, ("Shadery i Post FX…", McNav::OpenShaders), ("Chmury…", McNav::OpenClouds));
+        nav_row(root, ("Śledzenie promieni…", McNav::OpenRayTracing), ("Woda…", McNav::OpenWater));
+        settings_note(root, DynamicText::OptionsRestartNotice);
+        mc_done(root, McNav::Back);
+    });
+}
+
+fn slider_row(root: &mut ChildSpawnerCommands, left: GraphicsSlider, right: GraphicsSlider) {
+    root.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
+        graphics_slider(row, left);
+        graphics_slider(row, right);
+    });
+}
+
+fn nav_row(root: &mut ChildSpawnerCommands, left: (&str, McNav), right: (&str, McNav)) {
+    root.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
+        mc_action_btn(row, left.0, HALF, left.1);
+        mc_action_btn(row, right.0, HALF, right.1);
+    });
+}
+
+fn settings_note(root: &mut ChildSpawnerCommands, kind: DynamicText) {
+    root.spawn((kind, mc_label("", 16.0)));
 }
 
 // ── New settings panels migrated from the legacy options modal ──────────
@@ -1060,6 +1067,7 @@ fn spawn_mc_settings_panel(
     commands
         .spawn((
             McPanelTag(panel),
+            ScrollPosition::default(),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -1069,13 +1077,24 @@ fn spawn_mc_settings_panel(
                 row_gap: Val::Px(8.0),
                 padding: UiRect::top(Val::Px(16.0)),
                 display: Display::None,
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
         ))
         .with_children(|root| {
-            root.spawn(mc_label(title, 26.0));
-            build(root);
+            root.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::bottom(Val::Px(16.0)),
+                ..default()
+            }).with_children(|form| {
+                form.spawn(mc_label(title, 26.0));
+                build(form);
+            });
         });
 }
 
@@ -1089,19 +1108,6 @@ fn mc_row(parent: &mut ChildSpawnerCommands, left: OptionId, right: OptionId) {
         .with_children(|r| {
             mc_setting_btn(r, left, HALF, false, 0.0);
             mc_setting_btn(r, right, HALF, false, 0.0);
-        });
-}
-
-fn mc_setting_grid_row(parent: &mut ChildSpawnerCommands, settings: &[OptionId]) {
-    parent
-        .spawn(Node {
-            column_gap: Val::Px(8.0),
-            ..default()
-        })
-        .with_children(|row| {
-            for setting in settings {
-                mc_setting_btn(row, *setting, HALF, false, 0.0);
-            }
         });
 }
 
@@ -1144,118 +1150,70 @@ pub fn spawn_packs_panel(commands: &mut Commands) {
 // ── "Ustawienia shaderów" — old "Shader Settings" tab ────────────────────
 
 pub fn spawn_shaders_panel(commands: &mut Commands) {
-    spawn_mc_settings_panel(commands, McPanel::Shaders, "Ustawienia shaderów", |root| {
-        mc_row(root, OptionId::ShaderPack, OptionId::ShaderProfile);
-        mc_row(root, OptionId::Shadows, OptionId::Bloom);
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::Stars),
-            OptionId::ShaderEffect(ShaderEffect::SkyLights),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::Pbr),
-            OptionId::ShaderEffect(ShaderEffect::NormalMaps),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::AmbientOcclusion),
-            OptionId::ShaderEffect(ShaderEffect::Environment),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::Wind),
-            OptionId::ShaderEffect(ShaderEffect::ColorGrade),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::TorchGlow),
-            OptionId::ShaderEffect(ShaderEffect::DistanceFog),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::DepthOfField),
-            OptionId::ShaderEffect(ShaderEffect::LensFlare),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::Vignette),
-            OptionId::ShaderEffect(ShaderEffect::TerrainVariation),
-        );
-        mc_done(root, McNav::BackToVideo);
+    use OptionId::*;
+    use crate::settings::ShaderEffect as E;
+    spawn_mc_settings_panel(commands, McPanel::Shaders, "Shadery i Post FX", |root| {
+        mc_setting_btn(root, ShaderProfile, FULL, false, 0.0);
+        header(root, "Materiały i oświetlenie");
+        mc_row(root, ShaderEffect(E::Pbr), PbrFormat);
+        mc_row(root, AmbientLight, TerrainLighting);
+        mc_row(root, ShaderEffect(E::NormalMaps), ShaderEffect(E::AmbientOcclusion));
+        mc_row(root, ShadowBudget, Shadows);
+        mc_row(root, ChunkUpdateLimit, ObjectShadowDistance);
+        mc_setting_btn(root, ObjectLodDistance, FULL, false, 0.0);
+        mc_row(root, ShaderEffect(E::Environment), ShaderEffect(E::TorchGlow));
+        header(root, "Niebo, teren i obraz");
+        mc_row(root, ShaderEffect(E::Stars), ShaderEffect(E::SkyLights));
+        mc_row(root, ShaderEffect(E::Wind), ShaderEffect(E::TerrainVariation));
+        mc_row(root, ShaderEffect(E::DistanceFog), ShaderEffect(E::VolumetricFog));
+        mc_row(root, PostProcessPreset, ShaderEffect(E::ColorGrade));
+        mc_row(root, ShaderEffect(E::DepthOfField), ShaderEffect(E::Vignette));
+        mc_row(root, ShaderEffect(E::LensFlare), ShaderEffect(E::SunShafts));
+        mc_row(root, SunshaftsSamples, SunshaftsBlur);
+        gap(root);
+        root.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
+            mc_setting_btn(row, ShaderPack, HALF, false, 0.0);
+            mc_action_btn(row, "Gotowe", HALF, McNav::BackToVideo);
+        });
     });
 }
-
-// ── "Chmury" — old "Clouds" tab ──────────────────────────────────────────
 
 pub fn spawn_clouds_panel(commands: &mut Commands) {
+    use OptionId::*;
+    use crate::settings::ShaderEffect as E;
     spawn_mc_settings_panel(commands, McPanel::Clouds, "Chmury", |root| {
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::Clouds),
-            OptionId::ShaderEffect(ShaderEffect::CloudHaze),
-        );
-        mc_row(root, OptionId::CloudVoronoi, OptionId::CloudPerlin);
-        mc_row(root, OptionId::CloudDensity, OptionId::CloudThreshold);
+        mc_row(root, ShaderEffect(E::Clouds), ShaderEffect(E::CloudHaze));
+        mc_row(root, CloudVoronoi, CloudDensity);
+        mc_row(root, CloudThreshold, CloudPerlin);
         mc_done(root, McNav::BackToVideo);
     });
 }
 
-// ── "Smugi słońca i księżyca" — old "Sun / Moon Shafts" tab ──────────────
-
-pub fn spawn_shafts_panel(commands: &mut Commands) {
-    spawn_mc_settings_panel(
-        commands,
-        McPanel::Shafts,
-        "Smugi słońca i księżyca",
-        |root| {
-            mc_row(
-                root,
-                OptionId::ShaderEffect(ShaderEffect::SunShafts),
-                OptionId::ShaderEffect(ShaderEffect::VolumetricFog),
-            );
-            mc_row(root, OptionId::SunshaftsSamples, OptionId::SunshaftsBlur);
-            mc_done(root, McNav::BackToVideo);
-        },
-    );
+fn spawn_raytracing_panel(commands: &mut Commands) {
+    use OptionId::*;
+    spawn_mc_settings_panel(commands, McPanel::RayTracing, "Śledzenie promieni — Solari RT / PT", |root| {
+        settings_note(root, DynamicText::GraphicsSolariMode);
+        root.spawn(mc_label("Auto używa ustawień danego trybu.", 16.0));
+        mc_row(root, SolariPreset, SolariDenoiser);
+        mc_row(root, SolariPrimary, SolariSecondary);
+        mc_row(root, SolariBounces, SolariRestir);
+        mc_row(root, SolariWorldCache, SolariGiDistance);
+        mc_row(root, SolariRtShadows, SolariRtReflections);
+        mc_setting_btn(root, SolariColoredGlass, FULL, false, 0.0);
+        mc_done(root, McNav::BackToVideo);
+    });
 }
 
-// ── "Woda" — old "Water" tab ─────────────────────────────────────────────
-
 pub fn spawn_water_panel(commands: &mut Commands) {
+    use OptionId::*;
+    use crate::settings::ShaderEffect as E;
     spawn_mc_settings_panel(commands, McPanel::Water, "Woda", |root| {
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::WaterWaves),
-            OptionId::ShaderEffect(ShaderEffect::WaterDisplacement),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::WaterSsr),
-            OptionId::ShaderEffect(ShaderEffect::Underwater),
-        );
-        mc_row(
-            root,
-            OptionId::ShaderEffect(ShaderEffect::WaterDepth),
-            OptionId::ShaderEffect(ShaderEffect::Caustics),
-        );
-        mc_row(
-            root,
-            OptionId::CausticsThreshold,
-            OptionId::CausticsBrightness,
-        );
-        root.spawn(Node {
-            column_gap: Val::Px(8.0),
-            ..default()
-        })
-        .with_children(|r| {
-            mc_setting_btn(r, OptionId::CausticsSpeed, HALF, false, 0.0);
-            r.spawn(Node {
-                width: Val::Px(HALF),
-                height: Val::Px(40.0),
-                ..default()
-            });
-        });
+        mc_row(root, ShaderEffect(E::WaterWaves), ShaderEffect(E::IceNormals));
+        mc_row(root, ShaderEffect(E::WaterSsr), ShaderEffect(E::WaterDepth));
+        mc_row(root, ShaderEffect(E::WaterDisplacement), ShaderEffect(E::Underwater));
+        header(root, "Kaustyka — ruchome wzory światła pod wodą");
+        mc_row(root, ShaderEffect(E::Caustics), CausticsThreshold);
+        mc_row(root, CausticsSpeed, CausticsBrightness);
         mc_done(root, McNav::BackToVideo);
     });
 }
@@ -1334,7 +1292,6 @@ pub fn spawn_controls_panel(commands: &mut Commands) {
 // ── Panel spawning & visibility ─────────────────────────────────────────
 
 pub fn setup_mc_panels(mut commands: Commands) {
-    commands.init_resource::<GuiScaleMode>();
     spawn_options_panel(&mut commands);
     spawn_credits_panel(&mut commands);
     spawn_video_panel(&mut commands);
@@ -1343,7 +1300,7 @@ pub fn setup_mc_panels(mut commands: Commands) {
     spawn_packs_panel(&mut commands);
     spawn_shaders_panel(&mut commands);
     spawn_clouds_panel(&mut commands);
-    spawn_shafts_panel(&mut commands);
+    spawn_raytracing_panel(&mut commands);
     spawn_water_panel(&mut commands);
 
     // Standalone, click-through overlay: settings scroll containers cannot clip it.
@@ -1379,6 +1336,27 @@ pub fn setup_mc_panels(mut commands: Commands) {
         });
 }
 
+pub(crate) fn gui_manual_scale(step: u8) -> Option<f32> {
+    usize::from(step).checked_sub(1).and_then(|i| GUI_SCALES.get(i)).copied()
+}
+
+pub(crate) fn scroll_settings_panel(
+    ui: Res<McUiState>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    mut panels: Query<(&McPanelTag, &ComputedNode, &mut ScrollPosition)>,
+) {
+    use bevy::input::mouse::MouseScrollUnit;
+    let delta: f32 = wheel.read().map(|event| match event.unit {
+        MouseScrollUnit::Line => event.y * 40.0,
+        MouseScrollUnit::Pixel => event.y,
+    }).sum();
+    if delta == 0.0 { return; }
+    if let Some((_, node, mut position)) = panels.iter_mut().find(|(tag, _, _)| ui.panel == Some(tag.0)) {
+        let max = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
+        position.0.y = (position.0.y - delta).clamp(0.0, max);
+    }
+}
+
 pub fn update_auto_gui_scale(
     mode: Res<GuiScaleMode>,
     session: Res<GameSession>,
@@ -1386,7 +1364,8 @@ pub fn update_auto_gui_scale(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut ui_scale: ResMut<UiScale>,
 ) {
-    if mode.manual_scale.is_some() {
+    if let Some(scale) = mode.manual_scale {
+        if (ui_scale.0 - scale).abs() > 0.01 { ui_scale.0 = scale; }
         return;
     }
 
@@ -1423,7 +1402,7 @@ pub fn esc_back(state: &mut McUiState) {
         | Some(McPanel::Credits) => Some(McPanel::Options),
         Some(McPanel::Shaders)
         | Some(McPanel::Clouds)
-        | Some(McPanel::Shafts)
+        | Some(McPanel::RayTracing)
         | Some(McPanel::Water) => Some(McPanel::Video),
         _ => None,
     };
@@ -1481,16 +1460,14 @@ pub fn mc_nav_actions(
     mouse: Res<ButtonInput<MouseButton>>,
     mut state: ResMut<McUiState>,
     menu: Res<MenuState>,
-    mut gui_scale_mode: ResMut<GuiScaleMode>,
-    mut ui_scale: ResMut<UiScale>,
-    mut texts: Query<&mut Text>,
-    btns: Query<(&Interaction, &McNav, &Children)>,
+    settings: Res<RuntimeSettings>,
+    btns: Query<(&Interaction, &McNav)>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
-    for (interaction, nav, children) in &btns {
-        if *interaction != Interaction::Pressed {
+    for (interaction, nav) in &btns {
+        if *interaction != Interaction::Pressed || nav_disabled_reason(*nav, &settings.0).is_some() {
             continue;
         }
         match *nav {
@@ -1505,34 +1482,11 @@ pub fn mc_nav_actions(
             McNav::OpenPacks => state.panel = Some(McPanel::Packs),
             McNav::OpenShaders => state.panel = Some(McPanel::Shaders),
             McNav::OpenClouds => state.panel = Some(McPanel::Clouds),
-            McNav::OpenShafts => state.panel = Some(McPanel::Shafts),
+            McNav::OpenRayTracing => state.panel = Some(McPanel::RayTracing),
             McNav::OpenWater => state.panel = Some(McPanel::Water),
             McNav::Back => state.panel = Some(McPanel::Options),
             McNav::BackToVideo => state.panel = Some(McPanel::Video),
             McNav::CloseAll => state.panel = None,
-            McNav::CycleGuiScale => {
-                const MANUAL_SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
-                let next = match gui_scale_mode.manual_scale {
-                    None => Some(MANUAL_SCALES[0]),
-                    Some(current) => MANUAL_SCALES
-                        .iter()
-                        .position(|scale| (*scale - current).abs() < 0.05)
-                        .and_then(|index| MANUAL_SCALES.get(index + 1).copied()),
-                };
-                gui_scale_mode.manual_scale = next;
-                if let Some(scale) = next {
-                    ui_scale.0 = scale;
-                }
-                let label = next.map_or_else(
-                    || "Skala GUI: Auto".to_string(),
-                    |scale| format!("Skala GUI: {scale:.2}x"),
-                );
-                for child in children.iter() {
-                    if let Ok(mut t) = texts.get_mut(child) {
-                        t.0 = label.clone();
-                    }
-                }
-            }
             McNav::Nop => {}
         }
     }
@@ -1541,6 +1495,18 @@ pub fn mc_nav_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_slider_endpoints_use_their_own_ranges() {
+        use GraphicsSlider::*;
+        assert_eq!(Brightness.value_at(-0.5), 6);
+        assert_eq!(Brightness.value_at(0.5), 16);
+        assert_eq!(GuiScale.value_at(-0.5), 0);
+        assert_eq!(gui_manual_scale(0), None);
+        assert_eq!(gui_manual_scale(GuiScale.value_at(0.5)), Some(2.0));
+        assert_eq!(FullDetail.value_at(-0.5), 1);
+        assert_eq!(Render.value_at(0.5), 32);
+    }
 
     #[test]
     fn auto_gui_scale_chooses_largest_fit_for_common_displays() {

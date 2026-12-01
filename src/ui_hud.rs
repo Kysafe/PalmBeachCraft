@@ -818,7 +818,10 @@ pub enum DynamicText {
     BenchmarkStatus,
     AdvancedStats,
     OptionsRestartNotice,
+    GraphicsChunkStatus,
+    GraphicsSolariMode,
     OptionValue(OptionId),
+    OptionImpact(OptionId),
     TranslatedLabel(LabelKey),
     StoneLabel { key: StoneTextKey, shadow: bool },
 }
@@ -966,6 +969,85 @@ pub enum OptionId {
     NextTrack,
     ChunkThreads,
     DeferChunkUpdates,
+    SolariPrimary,
+    SolariSecondary,
+    SolariBounces,
+    SolariRestir,
+    SolariWorldCache,
+    SolariGiDistance,
+    SolariRtShadows,
+    SolariRtReflections,
+    SolariColoredGlass,
+    SolariDenoiser,
+    SolariPreset,
+    ChunkUpdateLimit,
+    ObjectShadowDistance,
+    ObjectLodDistance,
+}
+
+/// Keep visual disabling, tooltip reasons and click handling in sync.
+pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&'static str> {
+    use crate::settings::RenderEngineMode;
+    use OptionId::*;
+    let lang = s.ui_language();
+    let mode = s.render_engine_mode();
+    let compatibility = mode == RenderEngineMode::UltraPerformance;
+    if compatibility && matches!(id, Fsr | FsrVersion | Shadows | Bloom | MotionBlur
+        | ShaderPack | ShaderProfile | PbrFormat | TerrainLighting | PostProcessPreset
+        | ShadowBudget | ShaderEffect(_) | CloudVoronoi | CloudPerlin | CloudDensity
+        | CloudThreshold | SunshaftsSamples | SunshaftsBlur | CausticsThreshold
+        | CausticsBrightness | CausticsSpeed) {
+        return Some(tr(lang, "Unavailable in Compatibility Mode.", "Niedostępne w trybie kompatybilności."));
+    }
+    if id == RenderEngine && crate::render_engine::compatibility_backend() {
+        return Some(tr(lang, "OpenGL uses Compatibility Mode. Change the graphics API and restart to switch modes.",
+            "OpenGL działa w trybie kompatybilności. Zmień API i uruchom grę ponownie, aby zmienić tryb."));
+    }
+    if id == AntiAliasing && crate::render_engine::fsr_active_for(s) {
+        return Some(tr(lang,
+            "Disabled while FSR is active (FSR handles upscaling/AA).",
+            "Wyłączone, gdy aktywny jest FSR (FSR przejmuje skalowanie/wygładzanie)."));
+    }
+    if matches!(id, SolariPrimary | SolariSecondary | SolariBounces | SolariRestir | SolariWorldCache | SolariGiDistance | SolariRtShadows | SolariRtReflections | SolariColoredGlass | SolariDenoiser | SolariPreset)
+        && (!mode.uses_solari_gi() || !crate::render_engine::rt_hardware_supported()) {
+        return Some(tr(lang, "Requires an active Solari RT/PT mode and a supported GPU.", "Wymaga aktywnego Solari RT/PT i zgodnej karty graficznej."));
+    }
+    if !s.shaders_enabled && matches!(id, ShaderEffect(_) | CloudVoronoi | CloudPerlin
+        | CloudDensity | CloudThreshold | SunshaftsSamples | SunshaftsBlur
+        | CausticsThreshold | CausticsBrightness | CausticsSpeed | PbrFormat) {
+        return Some(tr(lang, "Enable shaders in Shaders and Post FX.", "Włącz shadery w panelu Shadery i Post FX."));
+    }
+    if id == TerrainLighting && mode.uses_solari_gi() {
+        return Some(tr(lang, "Solari uses PBR terrain.", "Solari używa terenu PBR."));
+    }
+    if matches!(id, ShaderEffect(crate::settings::ShaderEffect::Pbr
+        | crate::settings::ShaderEffect::NormalMaps
+        | crate::settings::ShaderEffect::AmbientOcclusion
+        | crate::settings::ShaderEffect::IceNormals))
+        && crate::render_engine::lightweight_terrain_for(s) {
+        return Some(tr(lang, "Requires PBR terrain.", "Wymaga terenu PBR."));
+    }
+    if id == ShaderEffect(crate::settings::ShaderEffect::IceNormals)
+        && (mode.uses_solari_gi() || crate::shader_pack::ShaderProfile::from_str(&s.shader_profile) == crate::shader_pack::ShaderProfile::Low) {
+        return Some(tr(lang, "Requires Raster with shader quality Medium or higher.",
+            "Wymaga trybu Raster i jakości shaderów Medium lub wyższej."));
+    }
+    if id == PbrFormat && (!s.shader_effect(crate::settings::ShaderEffect::Pbr)
+        || crate::render_engine::lightweight_terrain_for(s)) {
+        return Some(tr(lang, "Enable PBR materials on PBR terrain first.", "Najpierw włącz materiały PBR na terenie PBR."));
+    }
+    if matches!(id, CausticsThreshold | CausticsBrightness | CausticsSpeed)
+        && !s.shader_effect(crate::settings::ShaderEffect::Caustics) {
+        return Some(tr(lang, "Enable caustics first.", "Najpierw włącz kaustykę."));
+    }
+    if matches!(id, CloudVoronoi | CloudPerlin | CloudDensity | CloudThreshold)
+        && !s.shader_effect(crate::settings::ShaderEffect::Clouds) {
+        return Some(tr(lang, "Enable volumetric clouds first.", "Najpierw włącz chmury wolumetryczne."));
+    }
+    if id == ShadowBudget && (!s.shadows_enabled || mode.uses_solari_gi()) {
+        return Some(tr(lang, "Requires enabled raster sun shadows.", "Wymaga włączonych rastrowych cieni słońca."));
+    }
+    None
 }
 
 #[derive(Resource, Default)]
@@ -4736,7 +4818,7 @@ pub fn refresh_hud(
     hover_state: Res<CreativeHoverState>,
     icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
-    mut texts: Query<(&DynamicText, &mut Text)>,
+    mut texts: Query<(&DynamicText, &mut Text, Option<&mut TextColor>)>,
     mut advanced_stats_panel: Query<
         (&mut Node, &mut Visibility),
         (
@@ -4905,7 +4987,7 @@ pub fn refresh_hud(
     let effective_lang = if menu.options_open { opt_lang } else { lang };
 
     // Update all DynamicText nodes in a single query pass
-    for (tag, mut text) in &mut texts {
+    for (tag, mut text, text_color) in &mut texts {
         match *tag {
             DynamicText::HudInfo => {
                 if session.screen != AppScreen::Playing {
@@ -5448,6 +5530,16 @@ pub fn refresh_hud(
                 );
                 set_text_if_changed(&mut text, &next);
             }
+            DynamicText::GraphicsChunkStatus => {
+                let mut chunks = format!("{}: {}", tr(opt_lang, "Current range", "Aktualny zasięg"), settings.0.render_distance);
+                if session.screen == AppScreen::Playing {
+                    chunks.push_str(&format!(" | {}: {}", tr(opt_lang, "Loaded chunks", "Wczytane chunki"), world.0.loaded.len()));
+                }
+                set_text_if_changed(&mut text, &chunks);
+            }
+            DynamicText::GraphicsSolariMode => {
+                set_text_if_changed(&mut text, opt_view.render_engine_mode().label_localized(opt_lang));
+            }
             DynamicText::OptionsRestartNotice => {
                 let api_changed = opt_view.graphics_api != settings.0.graphics_api;
                 let rt_wanted = opt_view.any_rt_requested();
@@ -5511,6 +5603,21 @@ pub fn refresh_hud(
                     primary_monitor,
                 );
                 set_text_if_changed(&mut text, &next);
+            }
+            DynamicText::OptionImpact(id) => {
+                let disabled = option_disabled_reason(id, opt_view, &shader_state).is_some();
+                if disabled {
+                    set_text_if_changed(&mut text, "");
+                } else if let Some((badge, color)) = option_impact_badge(id, opt_view, &shader_state) {
+                    set_text_if_changed(&mut text, badge);
+                    if let Some(mut tc) = text_color {
+                        if tc.0 != color {
+                            tc.0 = color;
+                        }
+                    }
+                } else {
+                    set_text_if_changed(&mut text, "");
+                }
             }
             DynamicText::TranslatedLabel(key) => {
                 let next = translate_label(key, effective_lang);
@@ -5646,6 +5753,171 @@ pub fn refresh_hud(
     }
 }
 
+fn option_impact_badge(
+    id: OptionId,
+    s: &GameSettings,
+    shader_state: &ShaderPackState,
+) -> Option<(&'static str, Color)> {
+    const RED: Color = Color::srgb(0.95, 0.34, 0.34);
+    const GREEN: Color = Color::srgb(0.36, 0.88, 0.42);
+    use crate::render_engine::{FsrMode, RenderEngineMode};
+    use crate::settings::{ShadowBudget, ShaderEffect as E};
+    let shaders_on = s.shaders_enabled && shader_state.enabled;
+
+    let score: i8 = match id {
+        OptionId::RenderEngine => match s.render_engine_mode() {
+            RenderEngineMode::UltraPerformance => 3,
+            RenderEngineMode::Raster => 0,
+            RenderEngineMode::Raytracing => -2,
+            RenderEngineMode::Pathtracing => -3,
+        },
+        OptionId::FsrMode => match s.fsr_mode_enum() {
+            FsrMode::Off => 0,
+            FsrMode::Native => -1,
+            FsrMode::Quality => 1,
+            FsrMode::Balanced => 2,
+            FsrMode::Performance | FsrMode::UltraPerformance => 3,
+        },
+        OptionId::AntiAliasing => match s.anti_aliasing.to_ascii_lowercase().as_str() {
+            "off" => 1,
+            "smaa" => -1,
+            "taa" => -1,
+            _ => 0,
+        },
+        OptionId::ShadowBudget => match s.shadow_budget {
+            ShadowBudget::Low => 2,
+            ShadowBudget::Medium => 1,
+            ShadowBudget::Profile => -2,
+        },
+        OptionId::Shadows => if s.shadows_enabled { -1 } else { 2 },
+        OptionId::ChunkUpdateLimit => match s.chunk_update_limit {
+            1 => 1,
+            2 => 0,
+            4 => -1,
+            6 => -2,
+            8 => -3,
+            _ => 0,
+        },
+        OptionId::ObjectShadowDistance => match s.object_shadow_distance {
+            0 => 1,
+            24 => 1,
+            48 => 0,
+            72 => -1,
+            96 => -2,
+            _ => 0,
+        },
+        OptionId::ObjectLodDistance => match s.object_lod_distance {
+            24 => 2,
+            48 => 1,
+            72 => 0,
+            96 => -1,
+            0 => -2,
+            _ => 0,
+        },
+        OptionId::FullDetailDistance => {
+            if s.terrain_detail_distance == 0 {
+                -2
+            } else if s.terrain_detail_distance <= 4 {
+                2
+            } else if s.terrain_detail_distance <= 8 {
+                1
+            } else {
+                -1
+            }
+        }
+        OptionId::RenderDistance => {
+            if s.render_distance <= 6 {
+                2
+            } else if s.render_distance <= 10 {
+                1
+            } else if s.render_distance >= 18 {
+                -3
+            } else if s.render_distance >= 14 {
+                -2
+            } else {
+                0
+            }
+        }
+        OptionId::SolariPrimary | OptionId::SolariSecondary => {
+            let v = if id == OptionId::SolariPrimary {
+                s.solari_quality_raw().primary
+            } else {
+                s.solari_quality_raw().secondary
+            };
+            match v {
+                0 => 0,
+                1 => 2,
+                2 => 1,
+                4 => -1,
+                8 => -3,
+                _ => 0,
+            }
+        }
+        OptionId::SolariBounces => match s.solari_quality_raw().bounces {
+            0 => 0,
+            1 => 2,
+            2 => 1,
+            3 => -1,
+            4 => -2,
+            5 => -3,
+            _ => 0,
+        },
+        OptionId::SolariRestir => match s.solari_quality_raw().restir {
+            1 => -1,
+            2 => 1,
+            _ => 0,
+        },
+        OptionId::SolariWorldCache => match s.solari_quality_raw().world_cache {
+            1 => 2,
+            2 => 0,
+            3 => -1,
+            4 => -2,
+            _ => 0,
+        },
+        OptionId::SolariGiDistance => match s.solari_quality_raw().gi_distance {
+            48 => 1,
+            96 => 0,
+            144 => -1,
+            192 => -2,
+            _ => 0,
+        },
+        OptionId::SolariRtShadows => if s.solari_quality_raw().rt_shadows { -2 } else { 2 },
+        OptionId::SolariRtReflections => if s.solari_quality_raw().rt_reflections { -2 } else { 2 },
+        OptionId::SolariColoredGlass => if s.solari_quality_raw().rt_colored_glass { -1 } else { 1 },
+        OptionId::SolariDenoiser => match s.solari_quality_raw().denoiser {
+            1 => -1,
+            2 => -2,
+            3 => 1,
+            _ => 0,
+        },
+        OptionId::SolariPreset => match s.solari_quality_raw().preset {
+            1 => 2,
+            2 => 0,
+            3 => -3,
+            _ => 0,
+        },
+        OptionId::ShaderEffect(e) if shaders_on && s.shader_effect(e) => match e {
+            E::VolumetricFog | E::WaterSsr | E::Caustics => -2,
+            E::Shadows | E::SunShafts | E::DepthOfField | E::Bloom | E::MotionBlur | E::Pbr | E::WaterWaves | E::WaterDisplacement => -1,
+            _ => 0,
+        },
+        OptionId::ShadersMaster => if s.shaders_enabled { -2 } else { 2 },
+        _ => 0,
+    };
+
+    let badge = match score {
+        n if n <= -3 => "[---]",
+        -2 => "[--]",
+        -1 => "[-]",
+        0 => return None,
+        1 => "[+]",
+        2 => "[++]",
+        _ => "[+++]",
+    };
+    let color = if score < 0 { RED } else { GREEN };
+    Some((badge, color))
+}
+
 fn format_option_label(
     id: OptionId,
     s: &GameSettings,
@@ -5658,7 +5930,7 @@ fn format_option_label(
     let lang = s.ui_language();
     match id {
         OptionId::GraphicsApi => {
-            format!("Graphics API: {}", s.graphics_api_enum().as_str())
+            format!("{}: {}", tr(lang, "Graphics API", "API grafiki"), s.graphics_api_enum().as_str())
         }
         OptionId::RenderEngine => {
             format!(
@@ -5667,6 +5939,110 @@ fn format_option_label(
                 s.render_engine_mode().label_localized(lang)
             )
         }
+        OptionId::SolariPrimary
+        | OptionId::SolariSecondary
+        | OptionId::SolariBounces
+        | OptionId::SolariRestir
+        | OptionId::SolariWorldCache
+        | OptionId::SolariGiDistance
+        | OptionId::SolariRtShadows
+        | OptionId::SolariRtReflections
+        | OptionId::SolariColoredGlass
+        | OptionId::SolariDenoiser
+        | OptionId::SolariPreset => {
+            let quality = s.solari_quality(s.render_engine_mode());
+            match id {
+                OptionId::SolariPrimary => {
+                    let v = if quality.primary == 0 { "Auto".to_string() } else { quality.primary.to_string() };
+                    format!("{}: {v}", tr(lang, "Primary samples", "Próbki bezpośrednie"))
+                }
+                OptionId::SolariSecondary => {
+                    let v = if quality.secondary == 0 { "Auto".to_string() } else { quality.secondary.to_string() };
+                    format!("{}: {v}", tr(lang, "Bounce samples", "Próbki na odbicie"))
+                }
+                OptionId::SolariBounces => {
+                    let v = if quality.bounces == 0 { "Auto".to_string() } else { quality.bounces.to_string() };
+                    format!("{}: {v}", tr(lang, "Max bounces", "Limit odbić"))
+                }
+                OptionId::SolariRestir => {
+                    let v = match quality.restir {
+                        1 => tr(lang, "On", "Wł."),
+                        2 => tr(lang, "Off", "Wył."),
+                        _ => "Auto",
+                    };
+                    format!("ReSTIR: {v}")
+                }
+                OptionId::SolariWorldCache => {
+                    let v = match quality.world_cache {
+                        1 => tr(lang, "Low", "Niski"),
+                        2 => tr(lang, "Medium", "Średni"),
+                        3 => tr(lang, "High", "Wysoki"),
+                        4 => tr(lang, "Ultra", "Ultra"),
+                        _ => "Auto",
+                    };
+                    format!("{}: {v}", tr(lang, "World Cache", "Cache świata"))
+                }
+                OptionId::SolariGiDistance => {
+                    let v = if quality.gi_distance == 0 {
+                        "Auto".to_string()
+                    } else {
+                        format!("{} m", quality.gi_distance)
+                    };
+                    format!("{}: {v}", tr(lang, "GI Range", "Zasięg GI"))
+                }
+                OptionId::SolariRtShadows => {
+                    let v = if quality.rt_shadows { tr(lang, "On", "Wł.") } else { tr(lang, "Off", "Wył.") };
+                    format!("{}: {v}", tr(lang, "RT Shadows", "Cienie RT"))
+                }
+                OptionId::SolariRtReflections => {
+                    let v = if quality.rt_reflections { tr(lang, "On", "Wł.") } else { tr(lang, "Off", "Wył.") };
+                    format!("{}: {v}", tr(lang, "RT Reflections", "Odbicia RT"))
+                }
+                OptionId::SolariColoredGlass => {
+                    let v = if quality.rt_colored_glass { tr(lang, "On", "Wł.") } else { tr(lang, "Off", "Wył.") };
+                    format!("{}: {v}", tr(lang, "RT Colored Glass", "Kolorowe szkło RT"))
+                }
+                OptionId::SolariDenoiser => {
+                    let v = match quality.denoiser {
+                        1 => tr(lang, "Temporal", "Czasowy"),
+                        2 => tr(lang, "Strong", "Silny"),
+                        3 => tr(lang, "Off", "Wył."),
+                        _ => "Auto",
+                    };
+                    format!("{}: {v}", tr(lang, "Denoiser", "Odszumianie"))
+                }
+                _ => {
+                    let pt = s.render_engine_mode() == crate::render_engine::RenderEngineMode::Pathtracing;
+                    let prefix = if pt { "PT" } else { "RT" };
+                    let v = match quality.preset {
+                        1 => format!("{prefix} Lite"),
+                        2 => format!("{prefix} Balance"),
+                        3 => format!("{prefix} Max"),
+                        _ => tr(lang, "Custom", "Własny").to_string(),
+                    };
+                    format!("{}: {v}", tr(lang, "Preset", "Preset"))
+                }
+            }
+        }
+        OptionId::ChunkUpdateLimit => {
+            let tag = match s.chunk_update_limit {
+                1 => tr(lang, "Low (1/2)", "Niski (1/2)"),
+                2 => tr(lang, "Balanced (2/3)", "Zbalansowany (2/3)"),
+                4 => tr(lang, "Fast (4/5)", "Szybki (4/5)"),
+                6 => tr(lang, "High (6/8)", "Wysoki (6/8)"),
+                8 => tr(lang, "Max (8/10)", "Maksymalny (8/10)"),
+                _ => tr(lang, "Balanced (2/3)", "Zbalansowany (2/3)"),
+            };
+            format!("{}: {}", tr(lang, "Chunk Limit/Frame", "Limit chunków/klatkę"), tag)
+        }
+        OptionId::ObjectShadowDistance => match s.object_shadow_distance {
+            0 => format!("{}: {}", tr(lang, "Object Shadows", "Cienie obiektów"), tr(lang, "Off", "Wył.")),
+            n => format!("{}: {} m", tr(lang, "Object Shadows", "Cienie obiektów"), n),
+        },
+        OptionId::ObjectLodDistance => match s.object_lod_distance {
+            0 => format!("{}: {}", tr(lang, "Object LOD", "LOD obiektów"), tr(lang, "Unlimited", "Bez limitu")),
+            n => format!("{}: {} m", tr(lang, "Object LOD", "LOD obiektów"), n),
+        },
         OptionId::TerrainLighting => {
             let value = if crate::render_engine::lightweight_terrain_for(s) {
                 tr(lang, "Lite", "Lekki")
@@ -5695,18 +6071,11 @@ fn format_option_label(
         }
         OptionId::Fsr => {
             let fsr = s.fsr_mode_enum();
-            if s.any_rt_requested() {
-                if fsr == crate::settings::FsrMode::Off {
-                    format!("PalmBeachFSR: Off [{}]", tr(lang, "Rec: ON", "Zalecane"))
-                } else {
-                    format!(
-                        "PalmBeachFSR: {} [{}]",
-                        fsr.short_label(),
-                        tr(lang, "RT Rec", "RT")
-                    )
-                }
+            let label = tr(lang, "FSR quality", "Jakość FSR");
+            if s.any_rt_requested() && fsr == crate::settings::FsrMode::Off {
+                format!("{label}: Off [{}]", tr(lang, "Recommended ON", "Zalecane wł."))
             } else {
-                format!("PalmBeachFSR: {}", fsr.short_label())
+                format!("{label}: {}", fsr.short_label())
             }
         }
         OptionId::FsrVersion => {
@@ -5763,12 +6132,12 @@ fn format_option_label(
                 s.frame_limit_label()
             )
         }
-        OptionId::PbrFormat => format!("PBR: {}", s.pbr_format),
+        OptionId::PbrFormat => format!("{}: {}", tr(lang, "PBR format", "Format PBR"), s.pbr_format),
         OptionId::ShaderProfile => {
             format!(
                 "{}: {}",
-                tr(lang, "Shader Quality", "Jakosc shadera"),
-                s.shader_profile
+                tr(lang, "Shader preset", "Preset shadera"),
+                if s.shader_profile_custom { tr(lang, "Custom", "Niestandardowe") } else { &s.shader_profile }
             )
         }
         OptionId::Shadows => {
@@ -5787,7 +6156,7 @@ fn format_option_label(
             format!("Bloom: {st}")
         }
         OptionId::AmbientLight => {
-            format!("Ambient Light: {:.0}%", s.ambient_light * 100.0)
+            format!("{}: {:.0}%", tr(lang, "Ambient Light", "Światło otoczenia"), s.ambient_light * 100.0)
         }
         OptionId::ResourcePack => {
             let cur = s
@@ -5862,7 +6231,7 @@ fn format_option_label(
             let st = if s.shaders_enabled { "ON" } else { "OFF" };
             format!(
                 "{}: {st}",
-                tr(lang, "Built-in shader effects", "Wbudowane efekty")
+                tr(lang, "Shaders", "Shadery")
             )
         }
         OptionId::RenderDistance => {
@@ -6299,6 +6668,9 @@ pub fn options_actions(
                     menu.draft_settings
                         .get_or_insert_with(|| settings.0.clone())
                 };
+                if option_disabled_reason(id, draft).is_some() {
+                    continue;
+                }
                 match id {
                     OptionId::GraphicsApi => {
                         draft.step_graphics_api(forward);
@@ -6308,11 +6680,7 @@ pub fn options_actions(
                         draft.step_render_engine(forward);
                     }
                     OptionId::TerrainLighting => {
-                        if draft.render_engine_mode()
-                            == crate::settings::RenderEngineMode::UltraPerformance
-                        {
-                            draft.lightweight_terrain = !draft.lightweight_terrain;
-                        }
+                        draft.lightweight_terrain = !draft.lightweight_terrain;
                     }
                     OptionId::PostProcessPreset => {
                         draft.post_process_preset = draft.post_process_preset.step(forward);
@@ -6339,15 +6707,104 @@ pub fn options_actions(
                             choices[(index + if forward { 1 } else { 2 }) % 3].into();
                     }
                     OptionId::ShaderProfile => {
-                        let next_prof = if forward {
-                            crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile)
-                                .next()
+                        let current = crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile);
+                        let next = if draft.shader_profile_custom { current } else if forward {
+                            current.next()
                         } else {
-                            let p =
-                                crate::shader_pack::ShaderProfile::from_str(&draft.shader_profile);
-                            p.next().next().next()
+                            current.next().next().next()
                         };
-                        draft.shader_profile = next_prof.as_str().to_string();
+                        next.apply_to(draft);
+                    }
+                    OptionId::SolariPrimary
+                    | OptionId::SolariSecondary
+                    | OptionId::SolariBounces
+                    | OptionId::SolariRestir
+                    | OptionId::SolariWorldCache
+                    | OptionId::SolariGiDistance
+                    | OptionId::SolariRtShadows
+                    | OptionId::SolariRtReflections
+                    | OptionId::SolariColoredGlass
+                    | OptionId::SolariDenoiser
+                    | OptionId::SolariPreset => {
+                        use crate::settings::SolariQuality;
+                        let pt = draft.render_engine_mode() == crate::render_engine::RenderEngineMode::Pathtracing;
+                        let quality = draft.solari_quality_mut();
+                        match id {
+                            OptionId::SolariPreset => {
+                                let next = match (quality.preset, forward) {
+                                    (0, true) => 1,
+                                    (0, false) => 3,
+                                    (1, true) => 2,
+                                    (1, false) => 3,
+                                    (2, true) => 3,
+                                    (2, false) => 1,
+                                    (3, true) => 1,
+                                    _ => 2,
+                                };
+                                quality.apply_preset(pt, next);
+                            }
+                            OptionId::SolariDenoiser => {
+                                SolariQuality::step(&mut quality.denoiser, &SolariQuality::DENOISER, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariPrimary => {
+                                SolariQuality::step(&mut quality.primary, &SolariQuality::SAMPLES, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariSecondary => {
+                                SolariQuality::step(&mut quality.secondary, &SolariQuality::SAMPLES, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariBounces => {
+                                SolariQuality::step(&mut quality.bounces, &SolariQuality::BOUNCES, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariRestir => {
+                                SolariQuality::step(&mut quality.restir, &SolariQuality::RESTIR, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariWorldCache => {
+                                SolariQuality::step(&mut quality.world_cache, &SolariQuality::WORLD_CACHE, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariGiDistance => {
+                                SolariQuality::step(&mut quality.gi_distance, &SolariQuality::GI_DISTANCE, forward);
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariRtShadows => {
+                                quality.rt_shadows = !quality.rt_shadows;
+                                quality.preset = 0;
+                            }
+                            OptionId::SolariRtReflections => {
+                                quality.rt_reflections = !quality.rt_reflections;
+                                quality.preset = 0;
+                            }
+                            _ => {
+                                quality.rt_colored_glass = !quality.rt_colored_glass;
+                                quality.preset = 0;
+                            }
+                        }
+                    }
+                    OptionId::ChunkUpdateLimit => {
+                        crate::settings::SolariQuality::step(
+                            &mut draft.chunk_update_limit,
+                            &crate::settings::GameSettings::CHUNK_UPDATE_LIMITS,
+                            forward,
+                        );
+                    }
+                    OptionId::ObjectShadowDistance => {
+                        crate::settings::SolariQuality::step(
+                            &mut draft.object_shadow_distance,
+                            &crate::settings::GameSettings::OBJECT_SHADOW_DISTANCES,
+                            forward,
+                        );
+                    }
+                    OptionId::ObjectLodDistance => {
+                        crate::settings::SolariQuality::step(
+                            &mut draft.object_lod_distance,
+                            &crate::settings::GameSettings::OBJECT_LOD_DISTANCES,
+                            forward,
+                        );
                     }
                     OptionId::ResourcePack => {
                         let mut choices: Vec<String> = assets.pack.available_packs.clone();
@@ -6515,6 +6972,15 @@ pub fn options_actions(
                     OptionId::DeferChunkUpdates => {
                         draft.defer_chunk_updates = !draft.defer_chunk_updates;
                     }
+                }
+                if matches!(id,
+                    OptionId::ShaderEffect(_) | OptionId::PostProcessPreset | OptionId::ShadowBudget
+                    | OptionId::Shadows | OptionId::Bloom | OptionId::AmbientLight
+                    | OptionId::CloudVoronoi | OptionId::CloudPerlin | OptionId::CloudDensity
+                    | OptionId::CloudThreshold | OptionId::CausticsThreshold | OptionId::CausticsBrightness
+                    | OptionId::CausticsSpeed | OptionId::SunshaftsSamples | OptionId::SunshaftsBlur
+                ) {
+                    draft.shader_profile_custom = true;
                 }
                 if let Some(before) = before {
                     // Minecraft-style panels: apply the change live, the same
@@ -7340,7 +7806,7 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
         }
         OptionId::RenderEngine => {
             let choices = [
-                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; ogranicza cienie i efekty."),
+                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR."),
                 (RenderEngineMode::Raster, "standard lighting; lighter than Solari.", "standardowe oświetlenie; lżejszy niż Solari."),
                 (RenderEngineMode::Raytracing, "real-time indirect lighting; heavy on the GPU.", "oświetlenie pośrednie w czasie rzeczywistym; duży koszt GPU."),
                 (RenderEngineMode::Pathtracing, "reference lighting; usually the heaviest.", "referencyjne oświetlenie; zwykle najcięższy."),
@@ -7349,9 +7815,65 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
                 format!("{} — {}", mode.label_localized(lang), tr(lang, en, pl))
             }).collect::<Vec<_>>().join("\n");
         }
+        OptionId::SolariPrimary => tr(lang,
+            "Auto / 1 / 2 / 4 / 8 — more direct-light samples reduce noise at a higher GPU cost.",
+            "Auto / 1 / 2 / 4 / 8 — więcej próbek światła bezpośredniego zmniejsza szum, ale zwiększa koszt GPU.",
+        ),
+        OptionId::SolariSecondary => tr(lang,
+            "Auto / 1 / 2 / 4 / 8 — more samples at each bounce reduce indirect-light noise at a higher GPU cost.",
+            "Auto / 1 / 2 / 4 / 8 — więcej próbek na odbicie zmniejsza szum światła pośredniego, ale zwiększa koszt GPU.",
+        ),
+        OptionId::SolariBounces => tr(lang,
+            "Auto / 1–5 — more bounces improve indirect light and reflections, but cost more GPU time.",
+            "Auto / 1–5 — więcej odbić poprawia światło pośrednie i odbicia, ale bardziej obciąża GPU.",
+        ),
+        OptionId::SolariRestir => tr(lang,
+            "ReSTIR spatiotemporal resampling (Auto / On / Off). On improves convergence at low sample counts; Off is raw reference.",
+            "ReSTIR (Auto / Wł. / Wył.). Włączony poprawia jakość przy małej liczbie próbek; Wył. daje czysty obraz referencyjny.",
+        ),
+        OptionId::SolariWorldCache => tr(lang,
+            "World GI cache quality (Auto / Low / Medium / High / Ultra). Higher tiers reduce noise and flicker at higher GPU cost.",
+            "Jakość cache świata GI (Auto / Niski / Średni / Wysoki / Ultra). Wyższe poziomy zmniejszają szum kosztem GPU.",
+        ),
+        OptionId::SolariGiDistance => tr(lang,
+            "Max GI ray distance (Auto, 48..192 m). Longer range lights distant caves/halls at higher GPU cost.",
+            "Zasięg promieni GI (Auto, 48..192 m). Większy zasięg doświetla dalsze jaskinie kosztem GPU.",
+        ),
+        OptionId::SolariRtShadows => tr(lang,
+            "Hardware ray-traced direct shadows (On / Off). Off disables primary DI shadow rays for higher FPS.",
+            "Sprzętowe cienie bezpośrednie RT (Wł. / Wył.). Wyłączenie oszczędza promienie cieni dla wyższego FPS.",
+        ),
+        OptionId::SolariRtReflections => tr(lang,
+            "Ray-traced reflections on water and glass BVH proxies (On / Off). Off skips water/glass RT reflection proxies.",
+            "Odbicia RT na wodzie i szkle (Wł. / Wył.). Wyłączenie pomija obiekty odbić RT dla wody i szkła.",
+        ),
+        OptionId::SolariColoredGlass => tr(lang,
+            "Colored light transmission & attenuation through glass/water in RT/PT (On / Off).",
+            "Prześwitywanie i barwienie światła przechodzącego przez kolorowe szkło/wodę w RT/PT (Wł. / Wył.).",
+        ),
+        OptionId::SolariDenoiser => tr(lang,
+            "RT/PT denoising & temporal accumulation (Auto / Temporal / Strong / Off). Strong smooths noise at low samples.",
+            "Odszumianie i akumulacja czasowa RT/PT (Auto / Czasowe / Silne / Wył.). Silne wygładza szum przy niskich próbkach.",
+        ),
+        OptionId::SolariPreset => tr(lang,
+            "Quick RT/PT quality preset (Lite / Balance / Max), tailored separately for Raytracing and Pathtracing.",
+            "Szybki preset jakości RT/PT (Lite / Balance / Max), osobno dostrojony dla Raytracingu i Pathtracingu.",
+        ),
+        OptionId::ChunkUpdateLimit => tr(lang,
+            "Per-frame chunk update / mesh build limit (Low 1/2 .. Max 8/10). Higher loads chunks faster but can cause frame spikes.",
+            "Limit aktualizacji chunków / budowania meshy na klatkę (Niski 1/2 .. Maksymalny 8/10). Wyższy ładuje świat szybciej, ale może powodować spadki FPS.",
+        ),
+        OptionId::ObjectShadowDistance => tr(lang,
+            "Shadow casting distance for non-terrain objects (Off, 24..96 m). Lower saves shadow pass cost; terrain uses Shadow Budget.",
+            "Odległość cieni dla obiektów poza terenem (Wył., 24..96 m). Niższa oszczędza GPU; teren używa budżetu cieni.",
+        ),
+        OptionId::ObjectLodDistance => tr(lang,
+            "LOD / visibility range for non-terrain objects (24..96 m, Unlimited). Shorter range hides distant objects for higher FPS.",
+            "Zasięg LOD / widoczności obiektów poza terenem (24..96 m, Bez limitu). Krótszy zasięg ukrywa odległe obiekty dla wyższego FPS.",
+        ),
         OptionId::TerrainLighting => tr(lang,
-            "Terrain lighting (Ultra Performance only)\nLite — faster; keeps sky light, torch light and AO.\nPBR — richer materials and lighting; typically a moderate GPU cost versus Lite.",
-            "Oświetlenie terenu (tylko Ultra wydajność)\nLekki — poprawia wydajność; zostawia światło nieba, pochodni i AO.\nPBR — bogatsze materiały i światło; zwykle umiarkowanie obciąża GPU względem trybu Lekkiego.",
+            "Terrain lighting (raster only)\nLite — faster; keeps sky light, torch light and AO.\nPBR — richer materials and lighting; typically a moderate GPU cost versus Lite.",
+            "Oświetlenie terenu (tryby rastrowe)\nLekki — poprawia wydajność; zostawia światło nieba, pochodni i AO.\nPBR — bogatsze materiały i światło; zwykle umiarkowanie obciąża GPU względem trybu Lekkiego.",
         ),
         OptionId::PostProcessPreset => tr(lang,
             "Current — keeps camera anti-aliasing and sharpening if enabled.\nNo AA — skips camera anti-aliasing; lighter.\nMinimal — also skips camera sharpening (CAS); lightest.\nThese presets do not turn off FSR or the BSL display transform.",
@@ -7412,7 +7934,7 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
                 "lower caps can save power.\nVSync — syncs to the display; less tearing, may add latency.\nUnlimited — no cap; can use more CPU/GPU.",
                 "niższy limit może ograniczyć zużycie energii.\nVSync — synchronizacja z ekranem; mniej rozrywania obrazu, możliwe większe opóźnienie.\nUnlimited — bez limitu; może bardziej obciążyć CPU/GPU."));
         }
-        OptionId::Shadows => tr(lang, "Off — lighter.\nOn — sun shadows; can cost GPU time. Ultra Performance disables them.", "Off — lżej.\nOn — cienie słońca; mogą obciążać GPU. Ultra wydajność je wyłącza."),
+        OptionId::Shadows => tr(lang, "Off — lighter.\nOn — sun shadows; can cost GPU time. Compatibility Mode disables them.", "Off — lżej.\nOn — cienie słońca; mogą obciążać GPU. Tryb kompatybilności je wyłącza."),
         OptionId::Bloom => tr(lang, "Off — no glow; lighter.\nOn — bright surfaces glow; an extra GPU effect when active.", "Off — bez poświaty; lżej.\nOn — poświata jasnych powierzchni; dodatkowy efekt GPU, jeśli jest aktywny."),
         OptionId::AmbientLight => tr(lang, "0–200%: ambient brightness, 100% is the default. Lowering brightness doesn't turn off lighting calculations.", "0–200%: jasność światła otoczenia, 100% to wartość domyślna. Zmniejszenie jasności nie wyłącza obliczeń oświetlenia."),
         OptionId::Gamma => tr(lang, "0.6–1.6: adjusts image brightness. No meaningful FPS difference is expected.", "0,6–1,6: zmienia jasność obrazu. Nie powinno istotnie wpływać na FPS."),
@@ -7467,6 +7989,10 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
         OptionId::ShaderEffect(ShaderEffect::WaterSsr) => tr(lang,
             "Off — skips screen-space reflections.\nOn — water reflects objects visible on screen; extra GPU work when active.",
             "Off — pomija odbicia SSR.\nOn — woda odbija obiekty widoczne na ekranie; dodatkowa praca GPU, gdy efekt jest aktywny.",
+        ),
+        OptionId::ShaderEffect(ShaderEffect::IceNormals) => tr(lang,
+            "Off — flat ice normals.\nOn — uses the resource pack's normal maps for ice, packed ice and blue ice in the raster shader (Medium or higher).",
+            "Off — płaskie normalne lodu.\nOn — używa normalmap paczki dla lodu, zbitego i niebieskiego lodu w shaderze rastrowym (Medium lub wyżej).",
         ),
         OptionId::ShaderEffect(ShaderEffect::Caustics) => tr(lang,
             "Off — no underwater light patterns; lighter.\nOn — simulates moving highlights cast by waves onto submerged blocks.",
@@ -7723,8 +8249,9 @@ fn build_advanced_stats_text(
     let chunk_jobs = if benchmark_active {
         "paused in benchmark".to_string()
     } else if let Some(streamer) = streamer {
+        let (cached, cache_hits) = streamer.cache_stats();
         format!(
-            "{} workers | {} in flight | {} ready",
+            "{} workers | {} in flight | {} ready | RAM {cached}, {cache_hits} hits",
             streamer.worker_count,
             streamer.pending.len() + streamer.rebuilding.len(),
             streamer.ready_count() + streamer.ready_rebuild_count(),
@@ -7783,14 +8310,14 @@ pub(crate) fn update_option_tooltip(
         Or<(With<OptionAction>, With<crate::ui_mc::McNav>)>,
     >,
     sliders: Query<(
-        &crate::ui_mc::ChunkDistanceSlider,
+        &crate::ui_mc::GraphicsSlider,
         &bevy::ui::RelativeCursorPosition,
         &InheritedVisibility,
     )>,
     mut tip: Query<(&mut Visibility, &mut Node, &ComputedNode), With<OptionTooltip>>,
     mut label: Query<&mut Text, With<OptionTooltipText>>,
 ) {
-    use crate::ui_mc::{ChunkDistanceSlider, McNav, McPanel};
+    use crate::ui_mc::{nav_disabled_reason, GraphicsSlider, McPanel};
     let (Ok((mut vis, mut node, computed)), Ok(mut text)) = (tip.single_mut(), label.single_mut()) else {
         return;
     };
@@ -7807,13 +8334,17 @@ pub(crate) fn update_option_tooltip(
             }
             match (action, nav) {
                 (Some(OptionAction::Cycle(id)), _) => Some(Some(*id)),
-                (_, Some(McNav::CycleGuiScale)) => Some(None),
+                (_, Some(nav)) if nav_disabled_reason(*nav, &settings.0).is_some() => Some(None),
                 _ => None,
             }
         }) {
             match id {
                 Some(id) => {
                     let mut desc = option_description(id, lang);
+                    let opt_view = menu.draft_settings.as_ref().unwrap_or(&settings.0);
+                    if let Some(reason) = option_disabled_reason(id, opt_view) {
+                        desc = format!("{reason}\n{desc}");
+                    }
                     match id {
                         OptionId::ResourcePack => {
                             let packs = pack.available_packs.iter().map(String::as_str)
@@ -7830,16 +8361,21 @@ pub(crate) fn update_option_tooltip(
                     }
                     desc
                 }
-                None => tr(lang,
-                    "Auto — fits the interface to the window.\n1.00× / 1.25× / 1.50× / 1.75× / 2.00× — fixed UI sizes. Does not change 3D resolution.",
-                    "Auto — dopasowuje interfejs do okna.\n1,00× / 1,25× / 1,50× / 1,75× / 2,00× — stałe rozmiary interfejsu. Nie zmienia rozdzielczości 3D.",
-                ).to_string(),
+                None => buttons.iter().find_map(|(interaction, visible, _, nav)| {
+                    if !visible.get() || *interaction != Interaction::Hovered { return None; }
+                    nav.and_then(|nav| nav_disabled_reason(*nav, &settings.0))
+                })?.to_string(),
             }
         } else if mc_ui.panel == Some(McPanel::Video) && !mouse.pressed(MouseButton::Left) {
             let (kind, _, _) = sliders.iter().find(|(_, cursor, visible)| visible.get() && cursor.cursor_over())?;
             match kind {
-                ChunkDistanceSlider::Render => option_description(OptionId::RenderDistance, lang),
-                ChunkDistanceSlider::FullDetail => tr(lang,
+                GraphicsSlider::Brightness => option_description(OptionId::Gamma, lang),
+                GraphicsSlider::GuiScale => tr(lang,
+                    "Auto fits the window. 1.00×–2.00× are fixed sizes, limited by menu width. Only changes the interface, not 3D resolution.",
+                    "Auto dopasowuje interfejs do okna. 1,00×–2,00× to stałe rozmiary, ograniczone szerokością menu. Nie zmienia rozdzielczości 3D.",
+                ).to_string(),
+                GraphicsSlider::Render => option_description(OptionId::RenderDistance, lang),
+                GraphicsSlider::FullDetail => tr(lang,
                     "Off — full detail across the entire render distance; highest terrain cost.\n2–32 chunks — simpler terrain beyond this radius. Smaller radii are lighter.\nIgnored in Solari and the fixed benchmark.",
                     "Wył. — pełne detale w całym zasięgu; największy koszt terenu.\n2–32 chunki — dalej teren jest uproszczony. Mniejszy promień jest lżejszy.\nNie działa w Solari ani w stałym benchmarku.",
                 ).to_string(),
@@ -8136,6 +8672,21 @@ mod tests {
         *world.get_mut::<Interaction>(button).unwrap() = Interaction::None;
         world.run_schedule(Update);
         assert_eq!(world.get::<Visibility>(tip), Some(&Visibility::Hidden));
+    }
+
+    #[test]
+    fn graphics_availability_keeps_basic_controls_and_gates_dependent_effects() {
+        use super::*;
+        use crate::settings::RenderEngineMode;
+        let mut settings = GameSettings { render_engine: RenderEngineMode::UltraPerformance.as_str().into(), ..default() };
+        assert!(option_disabled_reason(OptionId::Gamma, &settings).is_none());
+        assert!(option_disabled_reason(OptionId::Fsr, &settings).is_some());
+        assert!(option_disabled_reason(OptionId::ShaderPack, &settings).is_some());
+        settings.render_engine = RenderEngineMode::Raster.as_str().into();
+        settings.shader_effects &= !ShaderEffect::Caustics.bit();
+        assert!(option_disabled_reason(OptionId::CausticsThreshold, &settings).is_some());
+        settings.shader_effects |= ShaderEffect::Caustics.bit();
+        assert!(option_disabled_reason(OptionId::CausticsThreshold, &settings).is_none());
     }
 
     #[test]
