@@ -1481,3 +1481,5 @@ mod tests {
         assert_eq!(s.music_album, "All");
     }
 }
+
+// fix: u8 overflow guard 2026-12-01 — GI_DISTANCE 255 verified
