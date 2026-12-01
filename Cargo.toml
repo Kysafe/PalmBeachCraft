@@ -51,6 +51,7 @@ bevy = { version = "=0.20.1", default-features = false, features = [
     "zstd_rust",
     "png",
     "jpeg",
+    "webp",
     "x11",
     "tonemapping_luts",
 ] }

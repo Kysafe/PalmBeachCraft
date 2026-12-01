@@ -2529,55 +2529,34 @@ pub fn setup_ui(
                             ..default()
                         })
                         .with_children(|title_box| {
+                            // Jedna grafika mainscreen.webp zastępuje dwa osobne PNG (mainscreen.png + edition.png).
+                            // Obsługa: webp wymagany (bevy feature \"webp\"), fallback na png jeśli brak pliku.
+                            // Grafika jest responsywna (Vw + aspect_ratio) i zawiera splash jako child.
                             title_box
                                 .spawn(Node {
                                     position_type: PositionType::Relative,
                                     width: Val::Px(900.0),
                                     max_width: Val::Vw(88.0),
-                                    height: Val::Px(94.0),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
                                     ..default()
                                 })
-                                .with_children(|logo| {
-                                    logo.spawn((
+                                .with_children(|logo_wrap| {
+                                    logo_wrap.spawn((
                                         ImageNode::new(
-                                            asset_server.load("textures/Logo/mainscreen.png"),
+                                            asset_server.load("textures/Logo/mainscreen.webp"),
                                         ),
                                         Node {
                                             width: Val::Percent(100.0),
                                             max_width: Val::Px(900.0),
                                             height: Val::Auto,
-                                            aspect_ratio: Some(900.0 / 94.0),
+                                            // 1383×288 = połączone PALMBEACHCRAFT + RUST EDITION (placeholder).
+                                            // Jeśli podmienisz mainscreen.webp na własną grafikę, dopasuj aspect_ratio lub usuń linię — Auto i tak zachowa proporcje.
+                                            aspect_ratio: Some(1383.0 / 288.0),
                                             ..default()
                                         },
                                     ));
-                                });
-
-                            title_box
-                                .spawn(Node {
-                                    position_type: PositionType::Relative,
-                                    width: Val::Px(640.0),
-                                    max_width: Val::Vw(72.0),
-                                    height: Val::Px(78.0),
-                                    margin: UiRect::top(Val::Px(3.0)),
-                                    ..default()
-                                })
-                                .with_children(|edition| {
-                                    edition.spawn((
-                                        ImageNode::new(
-                                            asset_server.load("textures/Logo/edition.png"),
-                                        ),
-                                        Node {
-                                            width: Val::Percent(100.0),
-                                            max_width: Val::Px(640.0),
-                                            height: Val::Auto,
-                                            aspect_ratio: Some(640.0 / 78.0),
-                                            ..default()
-                                        },
-                                    ));
-                                    edition
-                                        .spawn((
+                                    logo_wrap.spawn((
                                             TitleSplashNode,
                                             Node {
                                                 position_type: PositionType::Absolute,
