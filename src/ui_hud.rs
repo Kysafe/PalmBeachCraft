@@ -6206,13 +6206,18 @@ fn format_option_label(
             format!("{}: {value}", tr(lang, "Terrain", "Teren"))
         }
         OptionId::PostProcessPreset => {
-            use crate::settings::PostProcessPreset::*;
-            let value = match s.post_process_preset {
-                Current => tr(lang, "Current", "Bieżący"),
-                NoAa => tr(lang, "No AA", "Bez AA"),
-                Minimal => tr(lang, "Minimal", "Minimalny"),
-            };
-            format!("Post FX: {value}")
+            if crate::render_engine::fsr_active_for(s) {
+                // FSR przejmuje skalowanie i wygładzanie — przycisk wyszarzony + napis FSR
+                format!("Post FX: FSR ({})", tr(lang, "FSR Active", "FSR aktywny"))
+            } else {
+                use crate::settings::PostProcessPreset::*;
+                let value = match s.post_process_preset {
+                    Current => tr(lang, "Current", "Bieżący"),
+                    NoAa => tr(lang, "No AA", "Bez AA"),
+                    Minimal => tr(lang, "Minimal", "Minimalny"),
+                };
+                format!("Post FX: {value}")
+            }
         }
         OptionId::ShadowBudget => {
             use crate::settings::ShadowBudget::*;
@@ -7851,7 +7856,9 @@ pub fn update_title_effects(
 pub fn update_stone_buttons(
     session: Res<GameSession>,
     menu: Res<MenuState>,
+    settings: Res<crate::RuntimeSettings>,
     buttons: Query<&Interaction, With<StoneButton>>,
+    actions: Query<&OptionAction>,
     mut parts: Query<
         (
             &StonePart,
@@ -7872,14 +7879,25 @@ pub fn update_stone_buttons(
     if session.screen == AppScreen::Playing && !menu.open && !menu.options_open {
         return;
     }
+    let view = menu.draft_settings.as_ref().unwrap_or(&settings.0);
     for (part, bg, text_col) in &mut parts {
         let hovered = buttons
             .get(part.owner)
             .is_ok_and(|interaction| *interaction != Interaction::None);
+        let disabled = actions
+            .get(part.owner)
+            .ok()
+            .and_then(|a| match a {
+                OptionAction::Cycle(id) => option_disabled_reason(*id, view),
+                _ => None,
+            })
+            .is_some();
         match part.role {
             StonePartRole::Body => {
                 if let Some(mut bg) = bg {
-                    let next = if hovered {
+                    let next = if disabled {
+                        rgb_u8(68, 68, 68)
+                    } else if hovered {
                         rgb_u8(112, 124, 160)
                     } else {
                         rgb_u8(111, 111, 111)
@@ -7889,7 +7907,9 @@ pub fn update_stone_buttons(
             }
             StonePartRole::Highlight => {
                 if let Some(mut bg) = bg {
-                    let next = if hovered {
+                    let next = if disabled {
+                        rgb_u8(90, 90, 90)
+                    } else if hovered {
                         rgb_u8(170, 180, 215)
                     } else {
                         rgb_u8(180, 180, 180)
@@ -7899,7 +7919,9 @@ pub fn update_stone_buttons(
             }
             StonePartRole::Shadow => {
                 if let Some(mut bg) = bg {
-                    let next = if hovered {
+                    let next = if disabled {
+                        rgb_u8(30, 30, 30)
+                    } else if hovered {
                         rgb_u8(52, 58, 86)
                     } else {
                         rgb_u8(50, 50, 50)
@@ -7909,7 +7931,9 @@ pub fn update_stone_buttons(
             }
             StonePartRole::TextShadow => {
                 if let Some(mut col) = text_col {
-                    let next = if hovered {
+                    let next = if disabled {
+                        rgb_u8(45, 45, 45)
+                    } else if hovered {
                         rgb_u8(63, 63, 40)
                     } else {
                         rgb_u8(63, 63, 63)
@@ -7921,7 +7945,9 @@ pub fn update_stone_buttons(
             }
             StonePartRole::TextMain => {
                 if let Some(mut col) = text_col {
-                    let next = if hovered {
+                    let next = if disabled {
+                        Color::srgb(0.57, 0.57, 0.57)
+                    } else if hovered {
                         rgb_u8(255, 255, 160)
                     } else {
                         Color::WHITE
