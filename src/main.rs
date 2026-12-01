@@ -10,6 +10,7 @@ mod player;
 mod render_engine;
 mod resource_pack;
 mod save_load;
+mod server;
 mod settings;
 mod shader_pack;
 mod sky;
@@ -124,6 +125,17 @@ pub struct RuntimeSettings(pub GameSettings);
 #[derive(Resource)]
 pub struct WorldState(pub VoxelWorld);
 
+#[derive(Resource, Default)]
+pub struct MultiplayerBlockMirror {
+    pub server_address: Option<String>,
+    pub snapshots: HashMap<(i32, i32), Vec<world::Block>>,
+    fetch_sender: Option<mpsc::Sender<(i32, i32)>>,
+    fetch_results: Option<Mutex<mpsc::Receiver<(i32, i32, Result<ChunkData, String>)>>>,
+    pending_fetches: HashSet<(i32, i32)>,
+    next_poll_at: f64,
+    poll_cursor: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AppScreen {
     /// Logo video splash — plays after loading and before the title screen.
@@ -166,6 +178,11 @@ pub struct GameSession {
     pub status_message: String,
     pub editing_name: bool,
     pub editing_seed: bool,
+    pub server_address: String,
+    pub server_world_name: String,
+    pub editing_server_address: bool,
+    pub editing_server_world: bool,
+    pub connected_server: Option<String>,
     pub seed_counter: u64,
 }
 
@@ -203,6 +220,11 @@ impl Default for GameSession {
             status_message: String::new(),
             editing_name: false,
             editing_seed: false,
+            server_address: format!("127.0.0.1:{}", server::DEFAULT_PORT),
+            server_world_name: "shared-world".to_string(),
+            editing_server_address: false,
+            editing_server_world: false,
+            connected_server: None,
             seed_counter,
         }
     }
@@ -302,6 +324,7 @@ enum ChunkJob {
         tile_size: u32,
         texture_layout: Arc<world::BlockTextureLayout>,
         world_id: Option<String>,
+        server_address: Option<String>,
         generation: u64,
     },
     Rebuild {
@@ -401,15 +424,21 @@ impl ChunkStreamer {
                         tile_size,
                         texture_layout,
                         world_id,
+                        server_address,
                         generation,
                     } => {
                         let generator = VoxelWorld::new(seed, Default::default());
-                        let data = save_load::generate_or_load_chunk(
-                            world_id.as_deref(),
-                            &generator,
-                            cx,
-                            cz,
-                        );
+                        let data = server_address
+                            .as_deref()
+                            .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
+                            .unwrap_or_else(|| {
+                                save_load::generate_or_load_chunk(
+                                    world_id.as_deref(),
+                                    &generator,
+                                    cx,
+                                    cz,
+                                )
+                            });
                         let mesh = world::build_chunk_mesh(
                             &data,
                             &generator,
@@ -468,6 +497,15 @@ impl ChunkStreamer {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if server::should_start(&args) {
+        if let Err(error) = server::run_from_args(&args) {
+            eprintln!("server error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let settings = GameSettings::load_or_default("settings.json");
     let rt_config = RayTracingConfig::from_settings(&settings);
     let mod_registry = modding::ModManager::discover("mods");
@@ -538,6 +576,7 @@ fn main() {
             0xC0FFEE,
             mod_registry.blocks.clone(),
         )))
+        .insert_resource(MultiplayerBlockMirror::default())
         .insert_resource(world::FluidSimulationClock::default())
         .insert_resource(GameSession::default())
         .insert_resource(MenuState::default())
@@ -726,6 +765,13 @@ fn main() {
                 wand::sync_wand_box.after(player::block_interaction),
                 wand::draw_wand_box.after(player::block_interaction),
             ),
+        )
+        .add_systems(
+            Update,
+            sync_multiplayer_block_edits
+                .after(player::block_interaction)
+                .after(simulate_fluids)
+                .before(stream_chunks),
         )
         .add_systems(Last, pace_frame_rate)
         .run();
@@ -1318,6 +1364,7 @@ pub fn enter_main_menu_microscene(
     session.thumbnail_capture_retry_delay = 0.0;
     session.return_thumbnail_ready = false;
     session.photo_mode_active = false;
+    session.connected_server = None;
     session.screen = AppScreen::MainMenu;
     session.menu_page = MainMenuPage::Title;
     session.status_message.clear();
@@ -1506,7 +1553,13 @@ pub fn enter_world(
 
     for cz in (init_cz - 1)..=(init_cz + 1) {
         for cx in (init_cx - 1)..=(init_cx + 1) {
-            let data = save_load::generate_or_load_chunk(Some(&meta.id), &world.0, cx, cz);
+            let data = session
+                .connected_server
+                .as_deref()
+                .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
+                .unwrap_or_else(|| {
+                    save_load::generate_or_load_chunk(Some(&meta.id), &world.0, cx, cz)
+                });
             world.0.loaded.insert((cx, cz), data);
             world.0.activate_fluid_updates_in_chunk(cx, cz);
         }
@@ -2973,6 +3026,7 @@ fn stream_chunks(
                 tile_size: render_assets.tile_size,
                 texture_layout: Arc::clone(&render_assets.texture_layout),
                 world_id: active_world_id.clone(),
+                server_address: session.connected_server.clone(),
                 generation: streamer.generation,
             };
             if streamer.jobs.send(job).is_ok() {
@@ -2982,6 +3036,149 @@ fn stream_chunks(
         if !any_missing && streamer.pending.is_empty() && streamer.ready.is_empty() {
             entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
+    }
+}
+
+
+fn sync_multiplayer_block_edits(
+    time: Res<Time>,
+    session: Res<GameSession>,
+    mut world: ResMut<WorldState>,
+    mut mirror: ResMut<MultiplayerBlockMirror>,
+    player: Query<&Transform, With<Player>>,
+) {
+    let Some(address) = session.connected_server.as_ref() else {
+        mirror.server_address = None;
+        mirror.snapshots.clear();
+        mirror.pending_fetches.clear();
+        mirror.fetch_sender = None;
+        mirror.fetch_results = None;
+        return;
+    };
+    if mirror.server_address.as_ref() != Some(address) {
+        mirror.server_address = Some(address.clone());
+        mirror.snapshots.clear();
+        mirror.pending_fetches.clear();
+        let (request_tx, request_rx) = mpsc::channel::<(i32, i32)>();
+        let (result_tx, result_rx) = mpsc::channel::<(i32, i32, Result<ChunkData, String>)>();
+        let worker_address = address.clone();
+        thread::spawn(move || {
+            while let Ok((cx, cz)) = request_rx.recv() {
+                let result = server::fetch_chunk(&worker_address, cx, cz);
+                if result_tx.send((cx, cz, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        mirror.fetch_sender = Some(request_tx);
+        mirror.fetch_results = Some(Mutex::new(result_rx));
+        mirror.next_poll_at = 0.0;
+        mirror.poll_cursor = 0;
+    }
+
+    // Newly streamed chunks become the baseline before a subsequent player edit.
+    for (&key, chunk) in &world.0.loaded {
+        mirror.snapshots.entry(key).or_insert_with(|| chunk.blocks.clone());
+    }
+
+    let dirty: Vec<_> = world.0.dirty_chunks.iter().copied().collect();
+    let mut updates = Vec::new();
+    for key in dirty {
+        let Some(chunk) = world.0.loaded.get(&key) else {
+            continue;
+        };
+        let Some(previous) = mirror.snapshots.get(&key) else {
+            continue;
+        };
+        if previous.len() != chunk.blocks.len() {
+            mirror.snapshots.insert(key, chunk.blocks.clone());
+            continue;
+        }
+        for (index, (before, after)) in previous.iter().zip(&chunk.blocks).enumerate() {
+            if before == after {
+                continue;
+            }
+            let layer = world::W * world::D;
+            let y = index / layer;
+            let rem = index % layer;
+            let z = rem / world::W;
+            let x = rem % world::W;
+            updates.push((
+                key.0 * world::W as i32 + x as i32,
+                y as i32,
+                key.1 * world::D as i32 + z as i32,
+                after.0,
+            ));
+        }
+        mirror.snapshots.insert(key, chunk.blocks.clone());
+    }
+    if !updates.is_empty() {
+        let address = address.clone();
+        thread::spawn(move || {
+            if let Err(error) = server::send_block_updates(&address, &updates) {
+                eprintln!("multiplayer block sync failed: {error}");
+            }
+        });
+    }
+
+    let mut fetched = Vec::new();
+    if let Some(results) = mirror.fetch_results.as_ref() {
+        if let Ok(results) = results.lock() {
+            fetched.extend(results.try_iter());
+        }
+    }
+    for (cx, cz, result) in fetched {
+        let key = (cx, cz);
+        mirror.pending_fetches.remove(&key);
+        let Ok(remote) = result else {
+            continue;
+        };
+        // Do not overwrite a local edit before its async upload has reached
+        // the server; it will be observed on the next poll.
+        if world.0.dirty_chunks.contains(&key) {
+            continue;
+        }
+        let changed = if let Some(local) = world.0.loaded.get_mut(&key) {
+            if local.blocks != remote.blocks {
+                local.blocks = remote.blocks.clone();
+                local.sky = remote.sky;
+                local.block_light = remote.block_light;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            world.0.dirty_chunks.insert(key);
+            mirror.snapshots.insert(key, remote.blocks);
+        }
+    }
+
+    let now = f64::from(time.elapsed_secs());
+    if now >= mirror.next_poll_at {
+        if let Ok(transform) = player.single() {
+            let cx = (transform.translation.x / world::W as f32).floor() as i32;
+            let cz = (transform.translation.z / world::D as f32).floor() as i32;
+            // Rotate over the local 3x3 area so edits from other players become
+            // visible without blocking the render thread on network I/O.
+            let offset = mirror.poll_cursor % 9;
+            mirror.poll_cursor = mirror.poll_cursor.wrapping_add(1);
+            let dx = offset as i32 % 3 - 1;
+            let dz = offset as i32 / 3 - 1;
+            let key = (cx + dx, cz + dz);
+            if world.0.loaded.contains_key(&key)
+                && !mirror.pending_fetches.contains(&key)
+                && mirror
+                    .fetch_sender
+                    .as_ref()
+                    .is_some_and(|sender| sender.send(key).is_ok())
+            {
+                mirror.pending_fetches.insert(key);
+            }
+        }
+        mirror.next_poll_at = now + 0.2;
     }
 }
 

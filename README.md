@@ -2,13 +2,39 @@
 
 An executable, modular voxel-sandbox game built on the **PalmBeach Engine** (**Bevy 0.20.1**). It includes 12 smoothly blended seeded biomes (`Plains`, `Oak Forest`, `Birch Forest`, `Desert`, `Snowy Taiga`, `Mountains`, `Savanna`, `Badlands`, `Jungle`, `Cherry Grove`, `Swamp`, `Ice Spikes`), greedy-meshed chunk geometry with cross-boundary culling and vertex AO, background multi-threaded chunk streaming around the player, axis-separated AABB collision with water swimming and shore-exit jumping, DDA block mining/placement with tool-tier progression, a 3x3 crafting grid and quick-craft recipes, two-channel sky + torch/flowing-lava blocklight with cross-chunk border propagation, chunk-delta world saving under `saves/`, custom PBR + BSL post-processing shaders, optional Solari hardware raytracing/pathtracing (`VOXEL_RT=1`), **PalmBeachFSR** temporal super-resolution upscaling, configurable resolution / fullscreen / FPS frame limiter (`60` FPS to `VSync` / `Unlimited`), mod manifest discovery, and synthesized PCM cue buffers.
 
-> Scope note: this is a playable sandbox and engine foundation, **not a 1:1 Minecraft clone**. Networking (Multiplayer / Realms screens are placeholders), entities/mobs, full vanilla block/item parity, native execution of OptiFine/Iris GLSL packs (`resourcepacks/Shader.zip`), and OS audio-device playback (currently `AudioState` holds synthesized PCM buffers without a playback backend dependency) are not implemented.
+> Scope note: this is a playable sandbox and engine foundation, **not a 1:1 Minecraft clone**. A dedicated authoritative server executable and TCP protocol support headless hosting, connecting from the Multiplayer menu, downloading server-generated chunks, and sharing block edits in nearby chunks. Player avatars, chat, authentication, and permissions are not implemented yet; the Multiplayer / Realms screens are still an early co-op prototype. Entities/mobs, full vanilla block/item parity, native execution of OptiFine/Iris GLSL packs (`resourcepacks/Shader.zip`), and OS audio-device playback (currently `AudioState` holds synthesized PCM buffers without a playback backend dependency) are not implemented.
 
 ## Build and run
 
 ```powershell
 cargo run
 ```
+
+### Dedicated server (headless)
+
+The server process is authoritative for chunk generation and block edits. From the game's Multiplayer menu, **Host Game** launches the sidecar server and opens that world locally; **Join Server** connects to an IP address and port. Clients download server-generated chunks, upload edits, and poll nearby chunks for changes. Player avatars, chat, authentication, and permissions are not implemented yet, so this is an early co-op prototype rather than a complete multiplayer release.
+
+Build the game and the dedicated server executable:
+
+```powershell
+cargo build --release --bin palmbeachcraft --bin pbc-server
+```
+
+This produces `target/release/palmbeachcraft.exe` and `target/release/pbc-server.exe` on Windows (without `.exe` on Linux/macOS). Keep both executables together: the game's **Host Game** button starts `pbc-server` beside the game. The default multiplayer port is **21370**. Start a server manually (listens on `127.0.0.1:21370` for local testing, creates or loads `saves/server-world`):
+
+```powershell
+./target/release/pbc-server.exe
+```
+
+Or use the game executable in server mode and choose a world ID, seed, and address:
+
+```powershell
+./target/release/palmbeachcraft.exe --server --world my-world --seed 12345 --bind 0.0.0.0:21370
+```
+
+Existing worlds keep their saved seed; passing a different `--seed` for an existing world is rejected. Ctrl+C stops the server. Block changes are persisted immediately.
+
+Protocol v1 uses one UTF-8 JSON request and response per line over TCP. Supported operations are `{"op":"ping"}`, `{"op":"get_chunk","cx":0,"cz":0}`, and `{"op":"set_block","x":0,"y":64,"z":0,"block":1}`. Chunk responses contain the server-generated flat block-ID array plus its dimensions. Bind to `127.0.0.1` for local testing; use `0.0.0.0` only when remote clients should be able to connect, and configure firewall access accordingly. Protocol v1 has no authentication or permissions yet: do not expose it to the public internet; any connected client can edit blocks.
 
 To run the unit tests:
 

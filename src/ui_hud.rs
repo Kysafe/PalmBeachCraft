@@ -21,7 +21,9 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 use crate::{
@@ -37,8 +39,8 @@ use crate::{
     shader_pack::ShaderPackState,
     world::{ChunkMesh, ChunkWaterMesh},
     AppScreen, ChunkEntityMap, ChunkRenderAssets, ChunkStreamer, DayTime, GameSession,
-    InventoryState, MainMenuPage, MenuMicroscene, MenuState, PhotoModeState, RuntimeSettings,
-    WorldState,
+    InventoryState, MainMenuPage, MenuMicroscene, MenuState, MultiplayerBlockMirror,
+    PhotoModeState, RuntimeSettings, WorldState,
 };
 
 #[inline]
@@ -538,6 +540,9 @@ pub enum DynamicText {
     CreateWorldMode,
     NoticeTitle,
     NoticeBody,
+    ServerAddress,
+    ServerWorldName,
+    MultiplayerStatus,
     ModsPageList,
     OptionsRestartNotice,
     OptionValue(OptionId),
@@ -574,6 +579,8 @@ pub enum StoneTextKey {
     DeleteWorld,
     Back,
     CreateAndPlay,
+    HostServer,
+    JoinServer,
     Cancel,
     ApplyChanges,
     GeneralOptions,
@@ -595,6 +602,10 @@ pub enum MainMenuBtn {
     OpenSingleplayer,
     OpenCreateWorld,
     OpenMultiplayer,
+    EditServerAddress,
+    EditServerWorld,
+    HostServer,
+    JoinServer,
     OpenMods,
     OpenOptions,
     ToggleLanguage,
@@ -2220,13 +2231,58 @@ pub fn setup_ui(
                         ));
                         card.spawn((
                             DynamicText::NoticeBody,
-                            Text::new(""),
+                            Text::new("Host a world or connect to a server (IP:port). Default port: 21370."),
                             TextFont {
-                                font_size: FontSize::Px(15.0),
+                                font_size: FontSize::Px(14.0),
                                 ..default()
                             },
                             TextColor(Color::srgb(0.82, 0.87, 0.94)),
                         ));
+                        spawn_menu_field_row(
+                            card,
+                            "Server address",
+                            DynamicText::ServerAddress,
+                            vec![("Edit", MainMenuBtn::EditServerAddress)],
+                        );
+                        spawn_menu_field_row(
+                            card,
+                            "World ID to host",
+                            DynamicText::ServerWorldName,
+                            vec![("Edit", MainMenuBtn::EditServerWorld)],
+                        );
+                        card.spawn((
+                            DynamicText::MultiplayerStatus,
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(13.0),
+                                ..default()
+                            },
+                            TextColor(rgb_u8(255, 224, 120)),
+                        ));
+                        card.spawn(Node {
+                            width: Val::Px(420.0),
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(12.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            spawn_stone_action_btn(
+                                row,
+                                StoneTextKey::HostServer,
+                                "Host Game",
+                                MainMenuBtn::HostServer,
+                                Val::Percent(50.0),
+                                42.0,
+                            );
+                            spawn_stone_action_btn(
+                                row,
+                                StoneTextKey::JoinServer,
+                                "Join Server",
+                                MainMenuBtn::JoinServer,
+                                Val::Percent(50.0),
+                                42.0,
+                            );
+                        });
                         spawn_stone_action_btn(
                             card,
                             StoneTextKey::Back,
@@ -3976,20 +4032,29 @@ pub fn refresh_hud(
             DynamicText::NoticeBody => {
                 let next = tr(
                     lang,
-                    "Multiplayer networking is not enabled yet in this build of PalmBeachCraft.\n\n\
-                     Built on the PalmBeach Engine:\n\
-                     - Raytracing & Pathtracing (Solari ReSTIR GI)\n\
-                     - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
-                     - 12-Biome Procedural Voxel World & Async Streaming\n\n\
-                     Enter Singleplayer to create, load, or manage your local worlds!",
-                    "Tryb wieloosobowy nie jest jeszcze aktywny w tej wersji PalmBeachCraft.\n\n\
-                     Oparte na silniku PalmBeach Engine:\n\
-                     - Raytracing i Pathtracing (Solari ReSTIR GI)\n\
-                     - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
-                     - 12 biomow proceduralnych i wielowatkowy streaming chunkow\n\n\
-                     Wejdz do trybu jednoosobowego, aby wygenerowac lub wczytac swiat!",
+                    "Host a world or join a server using an IP address and port. Default port: 21370.",
+                    "Hostuj swiat lub dolacz do serwera, podajac adres IP i port. Domyslny port: 21370.",
                 );
                 set_text_if_changed(&mut text, next);
+            }
+            DynamicText::ServerAddress => {
+                let next = if session.editing_server_address {
+                    format!("{}_  (type)", session.server_address)
+                } else {
+                    session.server_address.clone()
+                };
+                set_text_if_changed(&mut text, &next);
+            }
+            DynamicText::ServerWorldName => {
+                let next = if session.editing_server_world {
+                    format!("{}_  (type)", session.server_world_name)
+                } else {
+                    session.server_world_name.clone()
+                };
+                set_text_if_changed(&mut text, &next);
+            }
+            DynamicText::MultiplayerStatus => {
+                set_text_if_changed(&mut text, &session.status_message);
             }
             DynamicText::ModsPageList => {
                 if session.screen != AppScreen::MainMenu || session.menu_page != MainMenuPage::Mods
@@ -4570,6 +4635,8 @@ fn translate_stone_key(key: StoneTextKey, lang: UiLanguage) -> &'static str {
         StoneTextKey::DeleteWorld => tr(lang, "Delete World", "Usun Swiat"),
         StoneTextKey::Back => tr(lang, "Back", "Powrot"),
         StoneTextKey::CreateAndPlay => tr(lang, "Create & Play", "Utworz i Graj"),
+        StoneTextKey::HostServer => tr(lang, "Host Game", "Hostuj Gre"),
+        StoneTextKey::JoinServer => tr(lang, "Join Server", "Dolacz do Serwera"),
         StoneTextKey::Cancel => tr(lang, "Cancel", "Anuluj"),
         StoneTextKey::GeneralOptions => tr(lang, "General", "Ogolne"),
         StoneTextKey::CloudOptions => tr(lang, "Clouds", "Chmury"),
@@ -4630,6 +4697,7 @@ pub struct WorldMenuParams<'w, 's> {
     chunk_entities: Query<'w, 's, Entity, With<ChunkMesh>>,
     water_entities: Query<'w, 's, Entity, With<ChunkWaterMesh>>,
     windows: Query<'w, 's, &'static mut CursorOptions, With<PrimaryWindow>>,
+    multiplayer_mirror: ResMut<'w, MultiplayerBlockMirror>,
 }
 
 #[derive(SystemParam)]
@@ -5122,7 +5190,11 @@ pub fn main_menu_actions(
         return;
     }
 
-    if session.editing_name || session.editing_seed {
+    if session.editing_name
+        || session.editing_seed
+        || session.editing_server_address
+        || session.editing_server_world
+    {
         handle_text_input(&keys, &mut session);
     }
 
@@ -5149,7 +5221,47 @@ pub fn main_menu_actions(
                 session.menu_page = MainMenuPage::CreateWorld;
             }
             MainMenuBtn::OpenMultiplayer => {
+                session.status_message.clear();
                 session.menu_page = MainMenuPage::Multiplayer;
+            }
+            MainMenuBtn::HostServer => {
+                session.editing_server_address = false;
+                session.editing_server_world = false;
+                let address = session.server_address.clone();
+                let world_id = session.server_world_name.clone();
+                match connect_multiplayer(&address, Some(&world_id)) {
+                    Ok(server_info) => {
+                        enter_multiplayer_world(
+                            server_info,
+                            address,
+                            &mut session,
+                            &mut settings,
+                            &mut menu,
+                            &mut p,
+                        );
+                        return;
+                    }
+                    Err(error) => session.status_message = error,
+                }
+            }
+            MainMenuBtn::JoinServer => {
+                session.editing_server_address = false;
+                session.editing_server_world = false;
+                let address = session.server_address.clone();
+                match connect_multiplayer(&address, None) {
+                    Ok(server_info) => {
+                        enter_multiplayer_world(
+                            server_info,
+                            address,
+                            &mut session,
+                            &mut settings,
+                            &mut menu,
+                            &mut p,
+                        );
+                        return;
+                    }
+                    Err(error) => session.status_message = error,
+                }
             }
             MainMenuBtn::OpenMods => {
                 session.menu_page = MainMenuPage::Mods;
@@ -5165,20 +5277,40 @@ pub fn main_menu_actions(
             MainMenuBtn::BackToTitle => {
                 session.editing_name = false;
                 session.editing_seed = false;
+                session.editing_server_address = false;
+                session.editing_server_world = false;
                 session.menu_page = MainMenuPage::Title;
             }
             MainMenuBtn::BackToSingleplayer => {
                 session.editing_name = false;
                 session.editing_seed = false;
+                session.editing_server_address = false;
+                session.editing_server_world = false;
                 session.menu_page = MainMenuPage::Singleplayer;
             }
             MainMenuBtn::EditName => {
                 session.editing_name = !session.editing_name;
                 session.editing_seed = false;
+                session.editing_server_address = false;
+                session.editing_server_world = false;
             }
             MainMenuBtn::EditSeed => {
                 session.editing_seed = !session.editing_seed;
                 session.editing_name = false;
+                session.editing_server_address = false;
+                session.editing_server_world = false;
+            }
+            MainMenuBtn::EditServerAddress => {
+                session.editing_server_address = !session.editing_server_address;
+                session.editing_server_world = false;
+                session.editing_name = false;
+                session.editing_seed = false;
+            }
+            MainMenuBtn::EditServerWorld => {
+                session.editing_server_world = !session.editing_server_world;
+                session.editing_server_address = false;
+                session.editing_name = false;
+                session.editing_seed = false;
             }
             MainMenuBtn::RandomSeed => {
                 session.seed_counter = session
@@ -5322,6 +5454,125 @@ pub fn main_menu_actions(
     }
 }
 
+fn connect_multiplayer(
+    address: &str,
+    host_world: Option<&str>,
+) -> Result<crate::server::ServerInfo, String> {
+    let socket: std::net::SocketAddr = address
+        .trim()
+        .parse()
+        .map_err(|error| format!("Enter a valid IPv4:port address (example 127.0.0.1:21370): {error}"))?;
+
+    if let Some(world_name) = host_world {
+        let world_id = crate::server::validate_world_id(world_name.trim())?;
+        if let Ok(existing) = crate::server::query_server(address) {
+            if existing.world_id == world_id {
+                return Ok(existing);
+            }
+            return Err(format!(
+                "Another world ('{}') is already listening at {address}.",
+                existing.world_id
+            ));
+        }
+
+        let executable_name = if cfg!(target_os = "windows") {
+            "pbc-server.exe"
+        } else {
+            "pbc-server"
+        };
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("Could not locate the game executable: {error}"))?
+            .parent()
+            .map(|directory| directory.join(executable_name))
+            .filter(|path| path.is_file())
+            .ok_or_else(|| {
+                format!(
+                    "Dedicated server executable not found beside the game. Build it first with `cargo build --release --bin palmbeachcraft --bin pbc-server`."
+                )
+            })?;
+        let bind = format!("0.0.0.0:{}", socket.port());
+        Command::new(executable)
+            .arg("--world")
+            .arg(&world_id)
+            .arg("--bind")
+            .arg(bind)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Could not start the dedicated server: {error}"))?;
+
+        let client_address = if socket.ip().is_unspecified() {
+            format!("127.0.0.1:{}", socket.port())
+        } else {
+            address.trim().to_string()
+        };
+        for _ in 0..30 {
+            if let Ok(info) = crate::server::query_server(&client_address) {
+                if info.world_id != world_id {
+                    return Err(format!("Connected server hosts unexpected world '{}'.", info.world_id));
+                }
+                return Ok(info);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        return Err(format!("Server did not start listening at {client_address}."));
+    }
+
+    crate::server::query_server(address)
+}
+
+fn enter_multiplayer_world(
+    server_info: crate::server::ServerInfo,
+    mut address: String,
+    session: &mut GameSession,
+    settings: &mut RuntimeSettings,
+    menu: &mut MenuState,
+    p: &mut WorldMenuParams<'_, '_>,
+) {
+    if let Ok(socket) = address.parse::<std::net::SocketAddr>() {
+        if socket.ip().is_unspecified() {
+            address = format!("127.0.0.1:{}", socket.port());
+        }
+    }
+    let display_name = format!("Online - {}", server_info.world_id);
+    let meta = save_load::WorldMetadata::new(display_name, server_info.seed, server_info.creative);
+    if let Err(error) = save_load::save_world_meta(&meta) {
+        session.status_message = format!("Connected, but could not create local session metadata: {error}");
+        return;
+    }
+    session.connected_server = Some(address.clone());
+    crate::enter_world(
+        meta,
+        true,
+        &mut p.commands,
+        &mut p.meshes,
+        &mut p.world,
+        &mut p.streamer,
+        &mut p.entity_map,
+        &p.render_assets,
+        settings,
+        &mut p.day_time,
+        &mut p.inventory,
+        session,
+        menu,
+        &mut p.player_query,
+        &p.chunk_entities,
+        &p.water_entities,
+        &mut p.windows,
+    );
+    session.connected_server = Some(address.clone());
+    p.multiplayer_mirror.server_address = None;
+    p.multiplayer_mirror.snapshots = p
+        .world
+        .0
+        .loaded
+        .iter()
+        .map(|(&key, chunk)| (key, chunk.blocks.clone()))
+        .collect();
+    session.status_message = format!("Connected to {} ({})", server_info.world_id, address);
+}
+
 fn save_settings(settings: &GameSettings) {
     if let Err(error) = settings.save("settings.json") {
         eprintln!("Could not save settings.json: {error}");
@@ -5375,13 +5626,19 @@ fn handle_text_input(keys: &ButtonInput<KeyCode>, session: &mut GameSession) {
     if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Escape) {
         session.editing_name = false;
         session.editing_seed = false;
+        session.editing_server_address = false;
+        session.editing_server_world = false;
         return;
     }
 
-    let target = if session.editing_name {
-        &mut session.new_world_name
+    let (target, max_len) = if session.editing_server_address {
+        (&mut session.server_address, 48)
+    } else if session.editing_server_world {
+        (&mut session.server_world_name, 40)
+    } else if session.editing_name {
+        (&mut session.new_world_name, 22)
     } else {
-        &mut session.new_world_seed
+        (&mut session.new_world_seed, 22)
     };
 
     if keys.just_pressed(KeyCode::Backspace) {
@@ -5390,11 +5647,11 @@ fn handle_text_input(keys: &ButtonInput<KeyCode>, session: &mut GameSession) {
     }
 
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    if target.len() >= 22 {
+    if target.len() >= max_len {
         return;
     }
 
-    let mappings: [(KeyCode, char, char); 38] = [
+    let mappings: [(KeyCode, char, char); 40] = [
         (KeyCode::KeyA, 'a', 'A'),
         (KeyCode::KeyB, 'b', 'B'),
         (KeyCode::KeyC, 'c', 'C'),
@@ -5433,6 +5690,8 @@ fn handle_text_input(keys: &ButtonInput<KeyCode>, session: &mut GameSession) {
         (KeyCode::Digit9, '9', '9'),
         (KeyCode::Space, ' ', ' '),
         (KeyCode::Minus, '-', '_'),
+        (KeyCode::Period, '.', '.'),
+        (KeyCode::Semicolon, ';', ':'),
     ];
     for (code, lo, hi) in mappings {
         if keys.just_pressed(code) {
