@@ -1525,6 +1525,8 @@ pub fn enter_world(
     entity_map.last_world_id = Some(meta.id.clone());
 
     world.0.seed = meta.seed;
+    // Stan struktur (własność wiosek: wieśniacy / gracz-Pan) — z zapisu.
+    world.0.structure_meta = meta.structures.clone();
     settings.0.creative = meta.creative;
     day_time.0 = meta.day_time;
 
@@ -1644,6 +1646,8 @@ pub fn save_current_world(
     meta.inventory = save_load::serialize_inventory(&inventory.inventory.slots);
     meta.equipment = save_load::serialize_inventory(&inventory.equipment);
     meta.last_played_epoch = save_load::current_epoch();
+    // Własność struktur (wioski) z powrotem do zapisu.
+    meta.structures = world.0.structure_meta.clone();
 
     save_load::save_all_dirty_chunks(&meta.id, &mut world.0)?;
     save_load::save_world_meta(&meta)?;

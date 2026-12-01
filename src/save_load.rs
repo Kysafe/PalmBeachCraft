@@ -44,6 +44,10 @@ pub struct WorldMetadata {
     #[serde(default)]
     pub equipment: Vec<Option<SavedItemStack>>,
     pub last_played_epoch: u64,
+    /// Stan struktur świata (własność wiosek: wieśniacy / gracz-Pan).
+    /// Klucz to `StructureInstance::id`; brak wpisu = właściciel domyślny.
+    #[serde(default)]
+    pub structures: std::collections::HashMap<String, crate::world::StructureOwnership>,
 }
 
 impl WorldMetadata {
@@ -66,6 +70,7 @@ impl WorldMetadata {
             inventory: Vec::new(),
             equipment: Vec::new(),
             last_played_epoch: current_epoch(),
+            structures: Default::default(),
         }
     }
 }
@@ -274,6 +279,9 @@ pub fn load_delta(path: impl AsRef<Path>, chunk: &mut ChunkData) -> Result<bool,
             *slot = Block(b);
         }
     }
+    // Zapis pisał bloki z pominięciem set() — przelicz statystyki
+    // zasłaniania (skipy meshera) i max_nonair_y.
+    chunk.recount_opacity();
     Ok(true)
 }
 

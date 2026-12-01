@@ -713,6 +713,8 @@ pub enum SlotKind {
 #[derive(Component, Clone, Copy)]
 pub enum DynamicText {
     HudInfo,
+    /// Pasek własności wioski/struktury pod HUD-em (górny element ekranu).
+    VillageInfo,
     HotbarLabel,
     XpLevel,
     HeldItem,
@@ -957,6 +959,26 @@ pub fn setup_ui(
             left: Val::Px(12.0),
             top: Val::Px(12.0),
             padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
+    ));
+
+    // 1b. Własność wioski/struktury — pod paskiem HUD u góry ekranu.
+    commands.spawn((
+        GameplayHud,
+        DynamicText::VillageInfo,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(13.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.95, 0.9, 0.72)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(12.0),
+            top: Val::Px(44.0),
+            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
             ..default()
         },
         BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.72)),
@@ -3042,7 +3064,7 @@ pub fn setup_ui(
                              - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Auto-Recommended for RT/PT)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
-                             - 12-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
+                             - 29-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
                         ),
                         TextFont {
                             font_size: FontSize::Px(14.0),
@@ -4977,7 +4999,8 @@ pub fn refresh_hud(
                         updating_chunks,
                         dirty_chunks,
                         transform.translation.x,
-                        transform.translation.y,
+                        // Współrzędne Y pokazujemy jak w Minecraft (storage − 64).
+                        transform.translation.y - crate::world::MC_Y_OFFSET as f32,
                         transform.translation.z,
                         wx.div_euclid(16),
                         wz.div_euclid(16),
@@ -4999,6 +5022,27 @@ pub fn refresh_hud(
                     );
                     set_text_if_changed(&mut text, next);
                 }
+            }
+            DynamicText::VillageInfo => {
+                if session.screen != AppScreen::Playing {
+                    continue;
+                }
+                // Wioska/struktura pod graczem + jej właściciel (pasek u góry).
+                let wx = transform.translation.x.floor() as i32;
+                let wz = transform.translation.z.floor() as i32;
+                let label = match crate::world::structure_at(world.0.seed, wx, wz) {
+                    Some(inst) => {
+                        let owner = world.0.structure_owner(&inst);
+                        let name = crate::world::structure_name(world.0.seed, &inst);
+                        if owner == crate::world::StructureOwner::Player {
+                            format!("{name} • Pan wioski: {}", owner.name())
+                        } else {
+                            format!("{name} • Właściciel: {}", owner.name())
+                        }
+                    }
+                    None => String::new(),
+                };
+                set_text_if_changed(&mut text, &label);
             }
             DynamicText::HotbarLabel => {
                 if session.screen != AppScreen::Playing {
@@ -5145,7 +5189,7 @@ pub fn refresh_hud(
                      Built on the PalmBeach Engine:\n\
                      - Raytracing & Pathtracing (Solari ReSTIR GI)\n\
                      - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 Super Resolution\n\
-                     - 12-Biome Procedural Voxel World & Async Streaming\n\n\
+                     - 29-Biome Procedural Voxel World & Async Streaming\n\n\
                      Enter Singleplayer to create, load, or manage your local worlds!",
                     "Tryb wieloosobowy nie jest jeszcze aktywny w tej wersji PalmBeachCraft.\n\n\
                      Oparte na silniku PalmBeach Engine:\n\

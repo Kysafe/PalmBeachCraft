@@ -76,12 +76,16 @@ fn seed_chunk_columns(
     sky_q: &mut VecDeque<(GlobalPos, u8)>,
     blk_q: &mut VecDeque<(GlobalPos, u8)>,
 ) {
-    chunk.sky.fill(0);
+    // Powietrze powyżej najwyższego nie-powietrznego bloku ma sky=15 —
+    // ustawiamy to wypełnieniem i skanujemy kolumny tylko do max_nonair_y
+    // (oszczędność ~40% pętli przy H=384; wynik identyczny).
+    chunk.sky.fill(15);
     chunk.block_light.fill(0);
+    let scan_h = (chunk.max_nonair_y + 1).min(H);
     for z in 0..D {
         for x in 0..W {
             let mut light = 15u8;
-            for y in (0..H).rev() {
+            for y in (0..scan_h).rev() {
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
@@ -234,13 +238,16 @@ fn run_queues(
 pub fn compute_chunk_light(chunk: &mut ChunkData) {
     let mut sky_q: VecDeque<(usize, usize, usize, u8)> = VecDeque::with_capacity(512);
     let mut blk_q: VecDeque<(usize, usize, usize, u8)> = VecDeque::with_capacity(128);
-    chunk.sky.fill(0);
+    // Jak w seed_chunk_columns: sky=15 powyżej max_nonair_y z wypełnienia,
+    // skanujemy tylko rzeczywisty teren.
+    chunk.sky.fill(15);
     chunk.block_light.fill(0);
+    let scan_h = (chunk.max_nonair_y + 1).min(H);
 
     for z in 0..D {
         for x in 0..W {
             let mut light = 15u8;
-            for y in (0..H).rev() {
+            for y in (0..scan_h).rev() {
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
