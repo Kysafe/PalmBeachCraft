@@ -1,8 +1,23 @@
-# PalmBeachCraft — PalmBeach Engine (Rust / Bevy)
+# PalmBeachCraft
 
-An executable, modular voxel-sandbox game built on the **PalmBeach Engine** (**Bevy 0.20.1**). It includes 12 smoothly blended seeded biomes (`Plains`, `Oak Forest`, `Birch Forest`, `Desert`, `Snowy Taiga`, `Mountains`, `Savanna`, `Badlands`, `Jungle`, `Cherry Grove`, `Swamp`, `Ice Spikes`), greedy-meshed chunk geometry with cross-boundary culling and vertex AO, background multi-threaded chunk streaming around the player, axis-separated AABB collision with water swimming and shore-exit jumping, DDA block mining/placement with tool-tier progression, a 3x3 crafting grid and quick-craft recipes, two-channel sky + torch/flowing-lava blocklight with cross-chunk border propagation, chunk-delta world saving under `saves/`, custom PBR + BSL post-processing shaders, optional Solari hardware raytracing/pathtracing (`VOXEL_RT=1`), **PalmBeachFSR** temporal super-resolution upscaling, configurable resolution / fullscreen / FPS frame limiter (`60` FPS to `VSync` / `Unlimited`), mod manifest discovery, and synthesized PCM cue buffers.
+Explore **29 procedurally generated biomes**, build freely in Creative, or mine and craft your way through Survival. PalmBeachCraft is a voxel sandbox powered by the **PalmBeach Engine**, built with Rust and Bevy 0.20.1.
 
-> Scope note: this is a playable sandbox and engine foundation, **not a 1:1 Minecraft clone**. A dedicated authoritative server executable and TCP protocol support headless hosting, connecting from the Multiplayer menu, downloading server-generated chunks, and sharing block edits in nearby chunks. Player avatars, chat, authentication, and permissions are not implemented yet; the Multiplayer / Realms screens are still an early co-op prototype. Entities/mobs, full vanilla block/item parity, native execution of OptiFine/Iris GLSL packs (`resourcepacks/Shader.zip`), and OS audio-device playback (currently `AudioState` holds synthesized PCM buffers without a playback backend dependency) are not implemented.
+[Project website](https://kysafe.github.io/PalmBeachCraft/) · [Build and run](#build-and-run) · [Project license](LICENSE)
+
+## Game features
+
+| Feature | What you get |
+| --- | --- |
+| **29 biomes** | Explore seeded worlds with snowy taiga, alpine meadows, cherry groves, sand dunes, volcanic wastelands, deep oceans, and more. Discover caves, rivers, and structures such as cottages and ruined towers. |
+| **Hardware ray tracing and path tracing** | Optional Bevy Solari lighting modes on supported GPUs and graphics backends. Raster rendering is available without hardware ray tracing. |
+| **AMD FSR upscaling** | PalmBeachFSR offers quality and performance presets. Supported Windows + Vulkan setups can use AMD FidelityFX temporal upscaling (including FSR 3.1.6 and 4.1.2, depending on GPU support); other configurations can use spatial EASU/RCAS upscaling. |
+| **Creative and Survival** | Fly and build in Creative, or manage health and hunger while mining, gathering, and crafting in Survival. Use buckets to move flowing water and lava. |
+| **1,661 Creative items** | Browse the Creative inventory and build with **1,132 placeable block items**. Try the `debug` seed for a showcase of every placeable block type. |
+| **Custom visuals** | Adjust graphics presets, render distance, field of view, and frame-rate limits. Use resource packs to change textures and Photo Mode to capture builds. |
+| **World saves and early co-op** | Reopen locally saved worlds or host a world with the dedicated server. Connected players can share block edits. |
+| **Data-driven mods** | Discover local mod manifests and load custom block and recipe definitions. |
+
+> PalmBeachCraft is a playable sandbox, not a 1:1 Minecraft clone. Multiplayer is an early prototype: it has no synced player avatars, chat, authentication, or permissions. Full vanilla gameplay parity and native OptiFine/Iris GLSL shader pack support are outside the current scope.
 
 ## Build and run
 
@@ -10,7 +25,26 @@ An executable, modular voxel-sandbox game built on the **PalmBeach Engine** (**B
 cargo run
 ```
 
-### Dedicated server (headless)
+To run the unit tests:
+
+```powershell
+cargo test
+```
+
+The renderer uses Vulkan by default. To override the saved graphics backend for a launch, set `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session.
+
+Run from the repository root so the game can find `assets/`, `mods/`, and `resourcepacks/`. Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
+
+### Controls
+- **WASD**: Move | **Space**: Jump / Swim up / Creative ascend | **Shift**: Sprint / Creative descend
+- **LMB**: Mine / break block | **RMB**: Place blocks or use buckets (or open crafting UI when clicking a Crafting Table)
+- Right-click an empty bucket on a source block of water/lava to collect it; a filled bucket places a source, then flows and spreads. Water sources can replenish a 2×2 pool; flowing lava meeting water makes smooth stone, while flowing water makes cobblestone against flowing lava or obsidian against a lava source. Pouring lava hisses.
+- **1–9 / Mouse Wheel**: Select hotbar slot
+- **E**: Open/close inventory and 3x3 crafting grid
+- **Esc**: Pause & Settings menu (Save World, Creative/Survival toggle, Render Distance, FOV, Day Speed, Shaders & Quality Profile, Mods)
+- **Ctrl+S**: Quick-save world | **F3**: Debug overlay (FPS, coordinates, chunk, biome, mode, health/hunger)
+
+## Dedicated server (headless)
 
 The server process is authoritative for chunk generation and block edits. From the game's Multiplayer menu, **Host Game** launches the sidecar server and opens that world locally; **Join Server** connects to an IP address and port. Clients download server-generated chunks, upload edits, and poll nearby chunks for changes. Player avatars, chat, authentication, and permissions are not implemented yet, so this is an early co-op prototype rather than a complete multiplayer release.
 
@@ -36,26 +70,9 @@ Existing worlds keep their saved seed; passing a different `--seed` for an exist
 
 Protocol v1 uses one UTF-8 JSON request and response per line over TCP. Supported operations are `{"op":"ping"}`, `{"op":"get_chunk","cx":0,"cz":0}`, and `{"op":"set_block","x":0,"y":64,"z":0,"block":1}`. Chunk responses contain the server-generated flat block-ID array plus its dimensions. Bind to `127.0.0.1` for local testing; use `0.0.0.0` only when remote clients should be able to connect, and configure firewall access accordingly. Protocol v1 has no authentication or permissions yet: do not expose it to the public internet; any connected client can edit blocks.
 
-To run the unit tests:
-
-```powershell
-cargo test
-```
-
-The renderer defaults to the Vulkan backend (`VOXEL_WGPU_BACKEND`). Override the backend if Vulkan is unavailable: `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session.
-
-Directories `mods/`, `resourcepacks/`, and `saves/` are created/used relative to the working directory. Settings are persisted to `settings.json`. The bundled `resourcepacks/Faithful 64x - Release 15.zip` is selected by default as the resource-pack base; override it in settings with `selected_pack`. Faithful's unmodified license is included as `FAITHFUL-LICENSE.txt` and inside the pack. **Asset credit:** Faithful 64x — Faithful Resource Pack contributors, [faithfulpack.net](https://faithfulpack.net), Java release listed for 26.3. The Faithful license permits use and distribution with visible credit and the license/link included ([license](https://faithfulpack.net/license)).
-
-### Controls
-- **WASD**: Move | **Space**: Jump / Swim up / Creative ascend | **Shift**: Sprint / Creative descend
-- **LMB**: Mine / break block | **RMB**: Place blocks or use buckets (or open crafting UI when clicking a Crafting Table)
-- Right-click an empty bucket on a source block of water/lava to collect it; a filled bucket places a source, then flows and spreads. Water sources can replenish a 2×2 pool; flowing lava meeting water makes smooth stone, while flowing water makes cobblestone against flowing lava or obsidian against a lava source. Pouring lava hisses.
-- **1–9 / Mouse Wheel**: Select hotbar slot
-- **E**: Open/close inventory and 3x3 crafting grid
-- **Esc**: Pause & Settings menu (Save World, Creative/Survival toggle, Render Distance, FOV, Day Speed, Shaders & Quality Profile, Mods)
-- **Ctrl+S**: Quick-save world | **F3**: Debug overlay (FPS, coordinates, chunk, biome, mode, health/hunger)
-
 ## Resource packs
+
+Faithful 64x is the bundled default. To use a different pack, put it in `resourcepacks/` and change `selected_pack` in `settings.json`.
 
 The loader accepts an unpacked Java resource pack directory or `.zip`, selected via `selected_pack` in `settings.json`, under `resourcepacks/`. Startup decodes block and item textures and builds a **42x42** nearest-filtered block atlas (64px tiles) plus companion tangent-space normal/height and ORM (AO, roughness, metallic) atlases. The generated Java 26.3 block catalog uses a checked-in face-texture map produced from Mojang blockstates/models; it selects each block's registry default state, applies blockstate quarter-turns, assigns the most common model texture to each axis used by the simplified voxel mesh, and preserves the distinct upper/lower sprites of double-height plants. The map is not a full model renderer: element rotations, `uvlock`, random/runtime block states, and exact vanilla geometry are not represented. Missing pack-specific model textures fall back to that block's base texture/icon. Animated `.png.mcmeta` sequences are packed into spare atlas cells with per-frame durations, shared timing for the main and shadow/cutout passes, and optional interpolation in the main pass. The generator is reproducible with `python3 tools/generate_generated_block_texture_map.py --assets-zip <mcmeta-26.3-assets.zip> --registry <minecraft-26.3-blocks.json>`; the checked-in map records the Java 26.3 asset revision. The loader searches `assets/minecraft/textures/{block,item}/...png` and legacy plural `blocks/` / `items/` fallbacks, decodes PNG/JPEG, reports missing files, and uses synthesized fallback tiles when needed. Alpha inspection separates opaque, cutout, and translucent textures (`VoxelMaterial` handles opaque/cutout terrain, translucent animated water, and animated opaque lava).
 
@@ -88,3 +105,14 @@ Example metadata for the target version:
 ## Mods
 
 Each `mods/<id>/mod.toml` can declare `id`, `name`, `version`, `author`, `enabled`, and `priority`. Optional `blocks.json` is a JSON array of definitions with `id`, `hardness`, `solid`, `transparent`, `light`, `drop_item`, and `texture`; optional `recipes.json` is a JSON array of recipe records. Invalid files are recorded as diagnostics, not fatal errors.
+
+## License and third-party credits
+
+**PalmBeachCraft's original code and project assets** are covered by the [PalmBeachCraft Noncommercial License](LICENSE). You can play, study, modify, host, and share them for noncommercial purposes, with attribution and the license preserved. Commercial use requires separate written permission. This is a source-available license, not an open-source license or a public-domain dedication; the [project website](https://kysafe.github.io/PalmBeachCraft/) is its official home, not a transfer of rights.
+
+Third-party material is not covered by the PalmBeachCraft license:
+
+- **Faithful 64x — Release 15 (Java 26.3)** by the Faithful Resource Pack contributors ([faithfulpack.net](https://faithfulpack.net)) is the default texture pack. The bundled Creative icon archive also contains textures derived from it. See the [unmodified Faithful license](licenses/FAITHFUL-LICENSE.txt) or the [official terms](https://faithfulpack.net/license) for permissions, attribution requirements, and restrictions.
+- **AMD FidelityFX** components use the [bundled AMD license](vendor/amd_fidelityfx/LICENSE.txt).
+- **VT323** uses the [SIL Open Font License](assets/fonts/OFL-VT323.txt).
+- **Other third-party assets**, including C418’s *Minecraft – Volume Alpha* tracks and cover art, are not relicensed here. Check their applicable terms and obtain permission where required before reusing or redistributing them.
