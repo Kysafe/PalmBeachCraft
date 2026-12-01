@@ -142,7 +142,7 @@ fn connect_to(address: &str) -> Result<TcpStream, String> {
         .trim()
         .parse()
         .map_err(|e| format!("Use an IP address and port, for example 127.0.0.1:{DEFAULT_PORT}: {e}"))?;
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
         .map_err(|e| format!("could not connect to {address}: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(8)))
