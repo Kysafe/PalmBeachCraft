@@ -11,8 +11,8 @@ struct FsrParams {
     target_size: vec2<f32>,
     rcas_boost: f32,
     scale: f32,
-    _pad0: u32,
-    _pad1: u32,
+    mode: u32,
+    refine_taps: u32,
 }
 
 @group(0) @binding(0) var view_target: texture_2d<f32>;
@@ -55,6 +55,47 @@ fn fragment(in: FullscreenInput) -> @location(0) vec4<f32> {
     // Read base alpha directly from nearest texel.
     let center_texel = clamp(vec2<i32>(round(src_pos)), vec2<i32>(0), max_coord);
     let base_alpha = textureLoad(view_target, center_texel, 0).a;
+
+    // Refine pass (FSR 3/4 fallback): RCAS-style sharpening of the already-upscaled
+    // image (render_size == target_size here); 5-tap (+) or 9-tap (3x3) kernel.
+    if params.mode == 2u {
+        let c = sample_tm(center_texel, max_coord);
+        let wr = sample_tm(center_texel + vec2<i32>(-1, 0), max_coord);
+        let er = sample_tm(center_texel + vec2<i32>(1, 0), max_coord);
+        let nr = sample_tm(center_texel + vec2<i32>(0, -1), max_coord);
+        let sr = sample_tm(center_texel + vec2<i32>(0, 1), max_coord);
+        var ring = (wr + er + nr + sr) * 0.25;
+        var kmin = min(min(wr, er), min(nr, sr));
+        var kmax = max(max(wr, er), max(nr, sr));
+        if params.refine_taps >= 9u {
+            let nw = sample_tm(center_texel + vec2<i32>(-1, -1), max_coord);
+            let ne = sample_tm(center_texel + vec2<i32>(1, -1), max_coord);
+            let sw = sample_tm(center_texel + vec2<i32>(-1, 1), max_coord);
+            let se = sample_tm(center_texel + vec2<i32>(1, 1), max_coord);
+            ring = (wr + er + nr + sr) * 0.125 + (nw + ne + sw + se) * 0.125;
+            kmin = min(kmin, min(min(nw, ne), min(sw, se)));
+            kmax = max(kmax, max(max(nw, ne), max(sw, se)));
+        }
+        let detail = c - ring;
+        let gain = clamp(params.rcas_boost, 0.0, 0.9);
+        let shadow_gate = smoothstep(0.008, 0.06, luma_rec709(c));
+        let sharpened = c + detail * (gain * shadow_gate);
+        return vec4<f32>(inverse_tonemap_luma(clamp(sharpened, kmin, kmax)), base_alpha);
+    }
+
+    // FSR 1 light path: plain bilinear over the 2x2 corner box (4 taps, no EASU ring).
+    if params.mode == 0u {
+        let fl = sample_tm(p0, max_coord);
+        let gl = sample_tm(p0 + vec2<i32>(1, 0), max_coord);
+        let jl = sample_tm(p0 + vec2<i32>(0, 1), max_coord);
+        let kl = sample_tm(p0 + vec2<i32>(1, 1), max_coord);
+        let top_l = mix(fl, gl, frac.x);
+        let bot_l = mix(jl, kl, frac.x);
+        let light = mix(top_l, bot_l, frac.y);
+        let lmin = min(min(fl, gl), min(jl, kl));
+        let lmax = max(max(fl, gl), max(jl, kl));
+        return vec4<f32>(inverse_tonemap_luma(clamp(light, lmin, lmax)), base_alpha);
+    }
 
     // 4-tap bilinear corner samples + cross neighbors for EASU edge estimation & RCAS.
     let b = sample_tm(p0 + vec2<i32>(0, -1), max_coord);

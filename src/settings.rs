@@ -37,6 +37,7 @@ pub enum FsrMode {
     Quality,
     Balanced,
     Performance,
+    UltraPerformance,
 }
 
 impl FsrMode {
@@ -46,6 +47,7 @@ impl FsrMode {
         Self::Quality,
         Self::Balanced,
         Self::Performance,
+        Self::UltraPerformance,
     ];
 
     pub fn parse(raw: &str) -> Self {
@@ -54,6 +56,7 @@ impl FsrMode {
             "quality" => Self::Quality,
             "balanced" => Self::Balanced,
             "performance" => Self::Performance,
+            "ultraperformance" | "ultra_performance" | "ultra-perf" => Self::UltraPerformance,
             _ => Self::Off,
         }
     }
@@ -65,6 +68,7 @@ impl FsrMode {
             Self::Quality => "Quality",
             Self::Balanced => "Balanced",
             Self::Performance => "Performance",
+            Self::UltraPerformance => "UltraPerformance",
         }
     }
 
@@ -75,6 +79,7 @@ impl FsrMode {
             Self::Quality => "Quality (67%)",
             Self::Balanced => "Balanced (59%)",
             Self::Performance => "Performance (50%)",
+            Self::UltraPerformance => "Ultra Performance (33%)",
         }
     }
 
@@ -85,6 +90,7 @@ impl FsrMode {
             Self::Quality => "Quality",
             Self::Balanced => "Balanced",
             Self::Performance => "Performance",
+            Self::UltraPerformance => "Ultra Performance",
         }
     }
 
@@ -95,6 +101,93 @@ impl FsrMode {
             Self::Quality => 0.67,
             Self::Balanced => 0.59,
             Self::Performance => 0.50,
+            Self::UltraPerformance => 0.33,
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        let len = Self::ALL.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        Self::ALL[next]
+    }
+}
+
+/// Wersja algorytmu PalmBeachFSR (odpowiednik generacji AMD FSR 1→4).
+///
+/// Z AMD FidelityFX SDK (Windows Vulkan) wymusza konkretnego providera
+/// (`2.3.4` / `3.1.6` / `4.1.2`); bez SDK działa drabinka przestrzenna
+/// o rosnącym koszcie (patrz `spatial_mode` / `refine_taps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FsrVersion {
+    V1,
+    #[default]
+    V2,
+    V3,
+    V4,
+}
+
+impl FsrVersion {
+    pub const ALL: &'static [Self] = &[Self::V1, Self::V2, Self::V3, Self::V4];
+
+    pub fn parse(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        let core = lower.trim_start_matches("fsr").trim();
+        match core {
+            "1" | "1.0" | "v1" => Self::V1,
+            "3" | "3.1" | "3.1.6" | "v3" => Self::V3,
+            "4" | "4.1" | "4.1.2" | "v4" => Self::V4,
+            _ => Self::V2,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V1 => "1",
+            Self::V2 => "2",
+            Self::V3 => "3",
+            Self::V4 => "4",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::V1 => "FSR 1.0",
+            Self::V2 => "FSR 2.3.4",
+            Self::V3 => "FSR 3.1.6",
+            Self::V4 => "FSR 4.1.2",
+        }
+    }
+
+    /// Nazwa providera AMD FidelityFX dla tej wersji (`None` = bez SDK, czysto przestrzenna).
+    pub fn ffx_provider(self) -> Option<&'static str> {
+        match self {
+            Self::V1 => None,
+            Self::V2 => Some("2.3.4"),
+            Self::V3 => Some("3.1.6"),
+            Self::V4 => Some("4.1.2"),
+        }
+    }
+
+    /// Tryb shadera przestrzennego: 0 = lekki 4-tap, 1 = pełny EASU 12-tap.
+    pub fn spatial_mode(self) -> u32 {
+        if self == Self::V1 {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// Liczba tapów drugiego passu wyostrzającego (0 = brak drugiego passu).
+    pub fn refine_taps(self) -> u32 {
+        match self {
+            Self::V3 => 5,
+            Self::V4 => 9,
+            _ => 0,
         }
     }
 
@@ -478,6 +571,8 @@ pub struct GameSettings {
     pub fullscreen: bool,
     /// Spatial EASU+RCAS upscaling preset ("Off", "UltraQuality", "Quality", "Balanced", "Performance").
     pub fsr_mode: String,
+    /// Wersja algorytmu PalmBeachFSR ("1", "2", "3", "4"); patrz `FsrVersion`.
+    pub fsr_version: String,
     /// Per-pixel camera motion blur preset ("Off", "Low", "Medium", "High").
     pub motion_blur: String,
     /// Graphics backend preference ("Vulkan", "DX12", "OpenGL", "Auto"); applied on restart.
@@ -537,6 +632,7 @@ impl Default for GameSettings {
             window_height: 720,
             fullscreen: false,
             fsr_mode: "Off".into(),
+            fsr_version: "2".into(),
             motion_blur: "Off".into(),
             graphics_api: GraphicsApi::available()[0].as_str().into(),
             render_engine: "Raster".into(),
@@ -638,6 +734,7 @@ impl GameSettings {
             FrameLimit::Unlimited => "Unlimited".into(),
         };
         settings.fsr_mode = FsrMode::parse(&settings.fsr_mode).as_str().into();
+        settings.fsr_version = FsrVersion::parse(&settings.fsr_version).as_str().into();
         settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
         settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
         settings.render_engine = RenderEngineMode::parse(&settings.render_engine).as_str().into();
@@ -743,6 +840,14 @@ impl GameSettings {
 
     pub fn step_fsr_mode(&mut self, forward: bool) {
         self.fsr_mode = self.fsr_mode_enum().step(forward).as_str().into();
+    }
+
+    pub fn fsr_version_enum(&self) -> FsrVersion {
+        FsrVersion::parse(&self.fsr_version)
+    }
+
+    pub fn step_fsr_version(&mut self, forward: bool) {
+        self.fsr_version = self.fsr_version_enum().step(forward).as_str().into();
     }
 
     pub fn motion_blur_mode(&self) -> MotionBlurMode {
@@ -936,6 +1041,37 @@ mod tests {
         s.step_fsr_mode(true);
         assert_eq!(s.fsr_mode_enum(), FsrMode::UltraQuality);
         assert!((s.fsr_mode_enum().scale() - 0.77).abs() < 1e-6);
+        // Pełny cykl presetów dociera do Ultra Performance (33%) i wraca do Off.
+        for _ in 0..4 {
+            s.step_fsr_mode(true);
+        }
+        assert_eq!(s.fsr_mode_enum(), FsrMode::UltraPerformance);
+        assert!((s.fsr_mode_enum().scale() - 0.33).abs() < 1e-6);
+        s.step_fsr_mode(true);
+        assert_eq!(s.fsr_mode_enum(), FsrMode::Off);
+    }
+
+    #[test]
+    fn fsr_version_cycles_and_maps_providers() {
+        let mut s = GameSettings::default();
+        assert_eq!(s.fsr_version_enum(), FsrVersion::V2);
+        assert_eq!(s.fsr_version_enum().ffx_provider(), Some("2.3.4"));
+        s.step_fsr_version(true);
+        assert_eq!(s.fsr_version_enum(), FsrVersion::V3);
+        assert_eq!(s.fsr_version_enum().ffx_provider(), Some("3.1.6"));
+        assert_eq!(s.fsr_version_enum().refine_taps(), 5);
+        s.step_fsr_version(true);
+        assert_eq!(s.fsr_version_enum(), FsrVersion::V4);
+        assert_eq!(s.fsr_version_enum().ffx_provider(), Some("4.1.2"));
+        assert_eq!(s.fsr_version_enum().refine_taps(), 9);
+        s.step_fsr_version(true);
+        assert_eq!(s.fsr_version_enum(), FsrVersion::V1);
+        assert_eq!(s.fsr_version_enum().ffx_provider(), None);
+        assert_eq!(s.fsr_version_enum().spatial_mode(), 0);
+        // Zapis/odczyt: stare pliki bez pola i wpisy "fsr3" parsują się poprawnie.
+        assert_eq!(FsrVersion::parse("fsr3"), FsrVersion::V3);
+        assert_eq!(FsrVersion::parse("4"), FsrVersion::V4);
+        assert_eq!(FsrVersion::parse(""), FsrVersion::V2);
     }
 
     #[test]

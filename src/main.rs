@@ -619,6 +619,7 @@ fn main() {
                     .after(ui_hud::inventory_interactions),
                 ui_mc::play_logo_splash.before(ui_hud::update_loading_screen),
                 ui_mc::mc_button_hover,
+                ui_hud::update_option_tooltip,
                 ui_mc::apply_mc_font,
                 ui_mc::mc_nav_actions,
                 ui_mc::sync_mc_visibility
