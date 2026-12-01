@@ -14,6 +14,9 @@ pub const SEA_LEVEL: usize = 127;
 pub const MC_Y_OFFSET: i32 = 64;
 /// Podłoga ze skały macierzystej: y = 0 zawsze, y = 1..=4 poszarpane (jak w MC).
 pub const BEDROCK_MAX_Y: usize = 4;
+/// Pasmo wertykalne liczników zasłaniania: 16 bloków y (jak sekcje w MC).
+pub const Y_BAND_H: usize = 16;
+pub const Y_BANDS: usize = (H + Y_BAND_H - 1) / Y_BAND_H;
 
 /// Enter `debug` as a world seed to generate the flat block showcase.
 /// The hexadecimal bytes spell `PBCDEBUG`, making the seed easy to identify in F3.
@@ -259,6 +262,52 @@ impl Block {
             self.0,
             0 | 4 | 10 | 15 | 21 | 23 | 24 | 25 | 26 | 27 | 28 | 47 | 48 | 49 | 50
         )
+    }
+
+    /// Prawda gdy blok ma niestandardowy kształt generowany z katalogu
+    /// (slaby, schody, drzwi...). UWAGA: trzymać w synchronizacji z
+    /// `generated_geometry` w mesh.rs — lista nazw musi się pokrywać.
+    pub fn has_generated_shape(self) -> bool {
+        if self.is_open_variant() {
+            return self.generated_info().is_some();
+        }
+        let Some(info) = self.generated_info() else {
+            return false;
+        };
+        let id = info.item_id;
+        id == "enchanting_table"
+            || id == "beacon"
+            || id == "cauldron"
+            || id == "daylight_detector"
+            || id.ends_with("_banner")
+            || id.ends_with("_slab")
+            || id.ends_with("_stairs")
+            || id.ends_with("_pressure_plate")
+            || id.ends_with("_trapdoor")
+            || id.ends_with("_door")
+            || id.ends_with("_button")
+            || id == "rail"
+            || id.ends_with("_rail")
+            || id.ends_with("_fence_gate")
+            || id.ends_with("_fence")
+            || id.ends_with("_wall")
+            || id == "iron_bars"
+            || id.ends_with("_pane")
+            || id.ends_with("_hanging_sign")
+            || id.ends_with("_sign")
+            || id.ends_with("_carpet")
+            || id.ends_with("_bed")
+            || id == "cake"
+            || id == "farmland"
+            || id == "dirt_path"
+            || id == "anvil"
+            || id.ends_with("_anvil")
+    }
+
+    /// Prawda gdy blok w pełni zasłania ścianę pełnego sześcianu — dokładnie
+    /// kryterium cullingu meshera (`occludes_full_cube_face` w mesh.rs).
+    pub fn occludes_full_face(self) -> bool {
+        self.is_opaque_for_culling() && !self.has_generated_shape()
     }
 
     pub fn is_opaque_for_culling(self) -> bool {
@@ -522,6 +571,15 @@ pub struct ChunkData {
     pub blocks: Vec<Block>,
     pub sky: Vec<u8>,
     pub block_light: Vec<u8>,
+    /// Najwyższy nie-powietrzny blok (y). Nie rośnie przy usuwaniu —
+    /// bezpieczne zawyżenie, przycinające skanowanie mesh/świateł.
+    pub max_nonair_y: usize,
+    /// Liczba bloków zasłaniających ścianę (`occludes_full_face`) w warstwie y.
+    pub layer_opaque: Vec<u16>,
+    /// Liczba takich bloków w paśmie 16 y dla kolumny (x, z) — indeks
+    /// `(z * W + x) * Y_BANDS + y / 16`. Pozwala mesherowi pomijać
+    /// w całości zasłonięte pasma bez skanowania ich komórka po komórce.
+    pub col_band_opaque: Vec<u8>,
 }
 
 impl ChunkData {
@@ -533,6 +591,9 @@ impl ChunkData {
             blocks: vec![Block::AIR; volume],
             sky: vec![0; volume],
             block_light: vec![0; volume],
+            max_nonair_y: 0,
+            layer_opaque: vec![0; H],
+            col_band_opaque: vec![0; W * D * Y_BANDS],
         }
     }
 
@@ -555,7 +616,53 @@ impl ChunkData {
     }
 
     pub fn set(&mut self, x: usize, y: usize, z: usize, block: Block) {
-        self.blocks[Self::idx(x, y, z)] = block;
+        let idx = Self::idx(x, y, z);
+        let old = self.blocks[idx];
+        if old == block {
+            return;
+        }
+        self.blocks[idx] = block;
+        // Utrzymanie statystyk zasłaniania (skipy meshera) i max_nonair_y.
+        let old_op = old.occludes_full_face();
+        let new_op = block.occludes_full_face();
+        if old_op != new_op {
+            let band = (z * W + x) * Y_BANDS + y / Y_BAND_H;
+            if old_op {
+                self.layer_opaque[y] -= 1;
+                self.col_band_opaque[band] -= 1;
+            } else {
+                self.layer_opaque[y] += 1;
+                self.col_band_opaque[band] += 1;
+            }
+        }
+        if block != Block::AIR && y > self.max_nonair_y {
+            self.max_nonair_y = y;
+        }
+    }
+
+    /// Pełne przeliczenie statystyk zasłaniania — po zapisach omijających
+    /// `set()` (np. `load_delta` w save_load.rs).
+    pub fn recount_opacity(&mut self) {
+        self.layer_opaque.fill(0);
+        self.col_band_opaque.fill(0);
+        self.max_nonair_y = 0;
+        for y in 0..H {
+            for z in 0..D {
+                for x in 0..W {
+                    let b = self.blocks[Self::idx(x, y, z)];
+                    if b == Block::AIR {
+                        continue;
+                    }
+                    if y > self.max_nonair_y {
+                        self.max_nonair_y = y;
+                    }
+                    if b.occludes_full_face() {
+                        self.layer_opaque[y] += 1;
+                        self.col_band_opaque[(z * W + x) * Y_BANDS + y / Y_BAND_H] += 1;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1290,6 +1397,29 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn opacity_stats_track_set() {
+        let mut chunk = ChunkData::new(0, 0);
+        assert_eq!(chunk.max_nonair_y, 0);
+        chunk.set(3, 40, 5, Block::STONE);
+        assert_eq!(chunk.max_nonair_y, 40);
+        assert_eq!(chunk.layer_opaque[40], 1);
+        assert_eq!(
+            chunk.col_band_opaque[(5 * W + 3) * Y_BANDS + 40 / Y_BAND_H],
+            1
+        );
+        chunk.set(3, 40, 5, Block::AIR);
+        assert_eq!(chunk.layer_opaque[40], 0);
+        // max_nonair_y celowo nie maleje (zachowawcze zawyżenie).
+        assert_eq!(chunk.max_nonair_y, 40);
+        // Blok nie zasłaniający ścian nie trafia do liczników.
+        chunk.set(1, 10, 1, Block::TORCH);
+        assert_eq!(chunk.layer_opaque[10], 0);
+        chunk.recount_opacity();
+        assert_eq!(chunk.layer_opaque[10], 0);
+        assert_eq!(chunk.layer_opaque[40], 0);
+    }
 
     #[test]
     fn test_multiple_biomes_generated() {

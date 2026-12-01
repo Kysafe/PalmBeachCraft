@@ -264,6 +264,9 @@ pub fn load_delta(path: impl AsRef<Path>, chunk: &mut ChunkData) -> Result<bool,
             *slot = Block(b);
         }
     }
+    // Zapis pisał bloki z pominięciem set() — przelicz statystyki
+    // zasłaniania (skipy meshera) i max_nonair_y.
+    chunk.recount_opacity();
     Ok(true)
 }
 
