@@ -1,14 +1,14 @@
-use bevy::{
-    anti_alias::taa::TemporalAntiAliasing,
-    light::EnvironmentMapLight,
-    prelude::*,
-    solari::prelude::{RaytracingMesh3d, SolariLighting},
-};
 use crate::{
     settings::RenderEngineMode,
     shader_pack::VoxelMaterial,
     world::{ChunkMesh, ChunkRtSourceMesh, ChunkWaterMesh},
     ChunkRenderAssets,
+};
+use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    light::EnvironmentMapLight,
+    prelude::*,
+    solari::prelude::{RaytracingMesh3d, SolariLighting},
 };
 
 #[derive(Resource, Clone)]
@@ -102,21 +102,45 @@ struct GlowStyle {
 
 const GLOW_STYLES: &[GlowStyle] = &[
     // Warm: glowstone, jack o'lantern, lanterns, campfires, froglights, end rods.
-    GlowStyle { color: [1.00, 0.72, 0.34], level: 15 },
+    GlowStyle {
+        color: [1.00, 0.72, 0.34],
+        level: 15,
+    },
     // Hot: shroomlight.
-    GlowStyle { color: [1.00, 0.42, 0.12], level: 15 },
+    GlowStyle {
+        color: [1.00, 0.42, 0.12],
+        level: 15,
+    },
     // Magma: faint smolder.
-    GlowStyle { color: [1.00, 0.36, 0.08], level: 3 },
+    GlowStyle {
+        color: [1.00, 0.36, 0.08],
+        level: 3,
+    },
     // Aqua: sea lanterns, verdant froglights, beacons.
-    GlowStyle { color: [0.45, 0.92, 0.82], level: 15 },
+    GlowStyle {
+        color: [0.45, 0.92, 0.82],
+        level: 15,
+    },
     // Pearlescent froglight.
-    GlowStyle { color: [0.88, 0.55, 0.94], level: 15 },
+    GlowStyle {
+        color: [0.88, 0.55, 0.94],
+        level: 15,
+    },
     // Soul fire: blue.
-    GlowStyle { color: [0.22, 0.55, 1.00], level: 10 },
+    GlowStyle {
+        color: [0.22, 0.55, 1.00],
+        level: 10,
+    },
     // Crying obsidian: violet.
-    GlowStyle { color: [0.45, 0.20, 1.00], level: 10 },
+    GlowStyle {
+        color: [0.45, 0.20, 1.00],
+        level: 10,
+    },
     // Glow lichen: faint green.
-    GlowStyle { color: [0.55, 0.85, 0.28], level: 7 },
+    GlowStyle {
+        color: [0.55, 0.85, 0.28],
+        level: 7,
+    },
 ];
 
 fn glow_style(b: crate::world::Block) -> Option<usize> {
@@ -188,7 +212,10 @@ fn build_rt_materials(
             opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
             ..default()
         }),
-        glow_mats: GLOW_STYLES.iter().map(|s| materials.add(glow_material(s))).collect(),
+        glow_mats: GLOW_STYLES
+            .iter()
+            .map(|s| materials.add(glow_material(s)))
+            .collect(),
         torch_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.14, 0.16, 0.14))),
         lava_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.92, 0.06, 0.92))),
         // 1.002: just large enough to cover the block's own faces (the box
@@ -338,9 +365,8 @@ pub fn sync_chunks(
                                 // froglights, ...): a full-block emissive box just
                                 // outside the block faces replaces their raster
                                 // lightmap glow in the ray-traced modes.
-                                let small = block
-                                    .generated_info()
-                                    .is_some_and(|info| info.decoration);
+                                let small =
+                                    block.generated_info().is_some_and(|info| info.decoration);
                                 let mesh = if small {
                                     rt_mats.glow_mesh_small.clone()
                                 } else {
@@ -413,12 +439,17 @@ pub fn reset_camera_history(
     session: Res<crate::GameSession>,
     mut last_world: Local<Option<String>>,
     mut last_position: Local<Option<Vec3>>,
-    mut cameras: Query<(&Transform, &mut SolariLighting, Option<&mut TemporalAntiAliasing>)>,
+    mut cameras: Query<(
+        &Transform,
+        &mut SolariLighting,
+        Option<&mut TemporalAntiAliasing>,
+    )>,
 ) {
     let world = session.active_world.as_ref().map(|w| w.id.clone());
     let changed = *last_world != world;
     for (transform, mut solari, taa) in &mut cameras {
-        let jumped = last_position.is_some_and(|p| p.distance_squared(transform.translation) > 64.0);
+        let jumped =
+            last_position.is_some_and(|p| p.distance_squared(transform.translation) > 64.0);
         if changed || jumped {
             solari.reset = true;
             if let Some(mut taa) = taa {
@@ -476,10 +507,7 @@ pub fn update_sky_environment_light(
 
     let (horizon, zenith) = crate::sky::sky_colors(sun_factor);
     let (horizon, zenith) = if in_menu {
-        (
-            Color::srgb(0.20, 0.28, 0.46),
-            Color::srgb(0.10, 0.18, 0.42),
-        )
+        (Color::srgb(0.20, 0.28, 0.46), Color::srgb(0.10, 0.18, 0.42))
     } else {
         (horizon, zenith)
     };

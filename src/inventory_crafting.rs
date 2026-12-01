@@ -52,8 +52,8 @@ impl Inventory {
             .filter(|stack| stack.id == id)
             .map(|stack| max_stack_size.saturating_sub(stack.count) as u32)
             .sum();
-        let empty_capacity = self.slots.iter().filter(|slot| slot.is_none()).count() as u32
-            * max_stack_size as u32;
+        let empty_capacity =
+            self.slots.iter().filter(|slot| slot.is_none()).count() as u32 * max_stack_size as u32;
         stacked_capacity + empty_capacity >= count as u32
     }
 
@@ -76,11 +76,7 @@ impl Inventory {
             return false;
         }
         if self.selected_item().is_some_and(|stack| stack.count == 1) {
-            if let Some(stack) = self
-                .slots
-                .get_mut(self.hotbar)
-                .and_then(Option::as_mut)
-            {
+            if let Some(stack) = self.slots.get_mut(self.hotbar).and_then(Option::as_mut) {
                 stack.id = replacement_id.to_string();
                 return true;
             }
@@ -288,10 +284,7 @@ pub fn basic_recipes() -> Vec<Recipe> {
             },
         },
         Recipe {
-            pattern: vec![
-                vec![s("sand"), s("sand")],
-                vec![s("sand"), s("sand")],
-            ],
+            pattern: vec![vec![s("sand"), s("sand")], vec![s("sand"), s("sand")]],
             output: ItemStack {
                 id: "sandstone".into(),
                 count: 1,
@@ -331,11 +324,7 @@ pub fn basic_recipes() -> Vec<Recipe> {
             },
         },
         Recipe {
-            pattern: vec![
-                vec![s("oak_planks")],
-                vec![s("stick")],
-                vec![s("stick")],
-            ],
+            pattern: vec![vec![s("oak_planks")], vec![s("stick")], vec![s("stick")]],
             output: ItemStack {
                 id: "wooden_shovel".into(),
                 count: 1,
@@ -404,33 +393,21 @@ pub fn basic_recipes() -> Vec<Recipe> {
             },
         },
         Recipe {
-            pattern: vec![
-                vec![s("cobblestone")],
-                vec![s("stick")],
-                vec![s("stick")],
-            ],
+            pattern: vec![vec![s("cobblestone")], vec![s("stick")], vec![s("stick")]],
             output: ItemStack {
                 id: "stone_shovel".into(),
                 count: 1,
             },
         },
         Recipe {
-            pattern: vec![
-                vec![s("iron_ingot")],
-                vec![s("stick")],
-                vec![s("stick")],
-            ],
+            pattern: vec![vec![s("iron_ingot")], vec![s("stick")], vec![s("stick")]],
             output: ItemStack {
                 id: "iron_shovel".into(),
                 count: 1,
             },
         },
         Recipe {
-            pattern: vec![
-                vec![s("diamond")],
-                vec![s("stick")],
-                vec![s("stick")],
-            ],
+            pattern: vec![vec![s("diamond")], vec![s("stick")], vec![s("stick")]],
             output: ItemStack {
                 id: "diamond_shovel".into(),
                 count: 1,
@@ -470,11 +447,7 @@ pub fn basic_recipes() -> Vec<Recipe> {
             },
         },
         Recipe {
-            pattern: vec![
-                vec![s("diamond")],
-                vec![s("diamond")],
-                vec![s("stick")],
-            ],
+            pattern: vec![vec![s("diamond")], vec![s("diamond")], vec![s("stick")]],
             output: ItemStack {
                 id: "diamond_sword".into(),
                 count: 1,
@@ -2396,7 +2369,10 @@ mod tests {
 
     #[test]
     fn texture_item_names_are_readable_and_special_items_are_single_stack() {
-        assert_eq!(display_name("music_disc_creator_music_box"), "Music Disc Creator Music Box");
+        assert_eq!(
+            display_name("music_disc_creator_music_box"),
+            "Music Disc Creator Music Box"
+        );
         assert_eq!(display_name("copper_hoe"), "Copper Hoe");
         assert!(is_single_stack_item("copper_hoe"));
         assert!(is_single_stack_item("netherite_chestplate"));

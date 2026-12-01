@@ -737,7 +737,9 @@ impl GameSettings {
         settings.fsr_version = FsrVersion::parse(&settings.fsr_version).as_str().into();
         settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
         settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
-        settings.render_engine = RenderEngineMode::parse(&settings.render_engine).as_str().into();
+        settings.render_engine = RenderEngineMode::parse(&settings.render_engine)
+            .as_str()
+            .into();
         if let Ok(v) = std::env::var("VOXEL_RT") {
             match v.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" | "rt" => {
@@ -817,13 +819,7 @@ impl GameSettings {
         let idx = RESOLUTION_PRESETS
             .iter()
             .position(|&r| r == current)
-            .unwrap_or_else(|| {
-                if forward {
-                    len - 1
-                } else {
-                    0
-                }
-            });
+            .unwrap_or_else(|| if forward { len - 1 } else { 0 });
         let next = if forward {
             (idx + 1) % len
         } else {

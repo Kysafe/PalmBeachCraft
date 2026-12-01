@@ -140,12 +140,8 @@ pub fn resolve_aabb(
         let mut candidate = position;
         candidate[axis] += step;
 
-        let min = (candidate - half + Vec3::splat(epsilon))
-            .floor()
-            .as_ivec3();
-        let max = (candidate + half - Vec3::splat(epsilon))
-            .floor()
-            .as_ivec3();
+        let min = (candidate - half + Vec3::splat(epsilon)).floor().as_ivec3();
+        let max = (candidate + half - Vec3::splat(epsilon)).floor().as_ivec3();
 
         let feet = position.y - half.y + epsilon;
         let mut hit_coord: Option<i32> = None;
@@ -247,10 +243,9 @@ mod tests {
 
         let ordinary = voxel_raycast(origin, direction, 5.0, sample).unwrap();
         assert_eq!(ordinary.block, IVec3::new(3, 0, 0));
-        let bucket = voxel_raycast_with_filter(origin, direction, 5.0, sample, |block| {
-            block != Block::AIR
-        })
-        .unwrap();
+        let bucket =
+            voxel_raycast_with_filter(origin, direction, 5.0, sample, |block| block != Block::AIR)
+                .unwrap();
         assert_eq!(bucket.block, IVec3::new(1, 0, 0));
     }
 }

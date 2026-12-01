@@ -148,21 +148,27 @@ pub fn handle_report_input(
                     break;
                 }
                 if active.description.trim().is_empty() {
-                    active.note = Some(tr(
-                        lang,
-                        "Type a description first (it is the point of the report).",
-                        "Najpierw wpisz opis (to jest sedno raportu).",
-                    )
-                    .to_string());
+                    active.note = Some(
+                        tr(
+                            lang,
+                            "Type a description first (it is the point of the report).",
+                            "Najpierw wpisz opis (to jest sedno raportu).",
+                        )
+                        .to_string(),
+                    );
                 } else {
                     match save_report(active, &settings.0, &session) {
                         Ok(path) => {
                             active.saved = true;
                             active.note = Some(path);
-                            info!("Item debug report saved to {}", active.note.as_deref().unwrap_or(""));
+                            info!(
+                                "Item debug report saved to {}",
+                                active.note.as_deref().unwrap_or("")
+                            );
                         }
                         Err(err) => {
-                            active.note = Some(format!("{} {err}", tr(lang, "Save error:", "Błąd zapisu:")));
+                            active.note =
+                                Some(format!("{} {err}", tr(lang, "Save error:", "Błąd zapisu:")));
                         }
                     }
                 }
@@ -288,7 +294,11 @@ fn spawn_dialog(commands: &mut Commands, active: &ActiveReport, lang: UiLanguage
                 ))
                 .with_children(|col| {
                     col.spawn((
-                        Text::new(tr(lang, "Item debug report", "Raport debugowania przedmiotu")),
+                        Text::new(tr(
+                            lang,
+                            "Item debug report",
+                            "Raport debugowania przedmiotu",
+                        )),
                         TextFont {
                             font_size: FontSize::Px(18.0),
                             ..default()
@@ -406,6 +416,9 @@ fn format_utc(unix_secs: u64) -> (String, String, String) {
     (
         format!("{:04}{:02}{:02}", y, m, d),
         format!("{:02}{:02}{:02}", hh, mm, ss),
-        format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, m, d, hh, mm, ss),
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            y, m, d, hh, mm, ss
+        ),
     )
 }

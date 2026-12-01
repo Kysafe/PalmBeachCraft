@@ -148,10 +148,7 @@ impl Plugin for FsrUpscalePlugin {
                     prepare_fsr_pipeline.in_set(RenderSystems::Prepare),
                 ),
             )
-            .add_systems(
-                Core3d,
-                fsr_upscale.in_set(Core3dSystems::EarlyPostProcess),
-            );
+            .add_systems(Core3d, fsr_upscale.in_set(Core3dSystems::EarlyPostProcess));
 
         #[cfg(target_os = "windows")]
         render_app.add_systems(
@@ -357,16 +354,8 @@ fn prepare_fsr_view(
     #[cfg(target_os = "windows")]
     let ffx_enabled = ffx_runtime.is_some();
 
-    for (
-        entity,
-        camera,
-        view,
-        fsr,
-        mip_bias,
-        resolution_override,
-        temporal_jitter,
-        gpu_uniform,
-    ) in &mut views
+    for (entity, camera, view, fsr, mip_bias, resolution_override, temporal_jitter, gpu_uniform) in
+        &mut views
     {
         let Some((render_size, target_size)) = compute_render_and_target_size(camera, view, fsr)
         else {
@@ -404,7 +393,9 @@ fn prepare_fsr_view(
                     if let Some(mut tj) = temporal_jitter {
                         tj.offset = jitter;
                     } else {
-                        commands.entity(entity).insert(TemporalJitter { offset: jitter });
+                        commands
+                            .entity(entity)
+                            .insert(TemporalJitter { offset: jitter });
                     }
                 }
             }

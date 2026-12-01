@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::world::chunk::{Block, VoxelWorld};
+use crate::{world::Block, VoxelWorld};
 
 /// Bezpiecznik: zbyt duży zaznaczenia nie trafią do pliku (8 mln bloków ≈ 32 MB schem).
 const MAX_REGION_BLOCKS: i64 = 8_000_000;
@@ -122,7 +122,7 @@ pub fn handle_wand_hotkeys(
                 WandToast,
                 Text::new(msg),
                 TextFont {
-                    font_size: 15.0,
+                    font_size: FontSize::Px(15.0),
                     ..default()
                 },
                 TextColor(Color::srgba(1.0, 1.0, 0.6, 0.95)),

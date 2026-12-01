@@ -536,11 +536,7 @@ impl MusicPlayerState {
         }
     }
 
-    fn draw_next_track(
-        &mut self,
-        library: &MusicLibrary,
-        album: &str,
-    ) -> Option<MusicTrackEntry> {
+    fn draw_next_track(&mut self, library: &MusicLibrary, album: &str) -> Option<MusicTrackEntry> {
         if self.queue.is_empty() {
             let mut fresh = library.tracks_for_album(album);
             if fresh.is_empty() {
@@ -592,7 +588,10 @@ fn perceptual_gain(slider: f32) -> f32 {
     c * c
 }
 
-pub fn compute_channel_volume(settings: &crate::settings::GameSettings, channel: AudioChannel) -> f32 {
+pub fn compute_channel_volume(
+    settings: &crate::settings::GameSettings,
+    channel: AudioChannel,
+) -> f32 {
     if settings.muted {
         return 0.0;
     }
@@ -729,7 +728,10 @@ pub fn update_audio_and_music(
         audio.skip_requested = false;
         player_state.silence_remaining = player_state.silence_remaining.min(2.0);
     } else {
-        let did_despawn_music = audio.skip_requested || !player_state.active_album.eq_ignore_ascii_case(&chosen_album);
+        let did_despawn_music = audio.skip_requested
+            || !player_state
+                .active_album
+                .eq_ignore_ascii_case(&chosen_album);
         if did_despawn_music {
             for entity in &music_entities {
                 commands.entity(entity).despawn();

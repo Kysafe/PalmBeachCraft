@@ -1,5 +1,5 @@
 use bevy::{
-    input::mouse::MouseMotion,
+    input::mouse::{MouseMotion, MouseWheel},
     light::NotShadowCaster,
     prelude::*,
     window::{CursorOptions, PrimaryWindow},
@@ -60,6 +60,9 @@ pub struct PlayerInput {
     pub crouching: bool,
 }
 
+#[derive(Component)]
+struct PhotoModeAvatar;
+
 pub fn mouse_look(
     mut query: Query<(&mut Transform, &mut Player)>,
     mut mouse_motion: MessageReader<MouseMotion>,
@@ -72,6 +75,10 @@ pub fn mouse_look(
     let Ok((mut transform, mut player)) = query.single_mut() else {
         return;
     };
+    if session.photo_mode_active {
+        mouse_motion.clear();
+        return;
+    }
     if session.screen != crate::AppScreen::Playing
         || keys.just_pressed(KeyCode::Escape)
         || menu.open
@@ -85,6 +92,263 @@ pub fn mouse_look(
     player.yaw -= delta.x * 0.0025;
     player.pitch = (player.pitch - delta.y * 0.0025).clamp(-FRAC_PI_2 + 0.01, FRAC_PI_2 - 0.01);
     transform.rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.0);
+}
+
+pub fn photo_mode_controls(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mouse_motion: MessageReader<MouseMotion>,
+    mut session: ResMut<crate::GameSession>,
+    mut photo_mode: ResMut<crate::PhotoModeState>,
+    mut menu: ResMut<crate::MenuState>,
+    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    mut cameras: Query<(&mut Transform, &mut Projection), With<Player>>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+) {
+    if !session.photo_mode_active {
+        mouse_motion.clear();
+        wheel.clear();
+        return;
+    }
+
+    let Ok((mut transform, mut projection)) = cameras.single_mut() else {
+        eprintln!("PhotoMode lost its player camera");
+        session.photo_mode_active = false;
+        menu.open = true;
+        if let Some(avatar) = photo_mode.avatar_entity.take() {
+            commands.entity(avatar).despawn_related::<Children>();
+            commands.entity(avatar).despawn();
+        }
+        crate::ui_hud::sync_cursor(&mut windows, true);
+        return;
+    };
+
+    if photo_mode.original_fov.is_none() {
+        if let Projection::Perspective(perspective) = &*projection {
+            photo_mode.original_fov = Some(perspective.fov);
+            photo_mode.fov_degrees = perspective.fov.to_degrees();
+        }
+    }
+
+    if photo_mode.avatar_entity.is_none() {
+        if let Some(original) = photo_mode.original_transform.as_ref() {
+            photo_mode.avatar_entity = Some(spawn_photo_avatar(
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                original.translation,
+                photo_mode.yaw,
+            ));
+        }
+    }
+
+    if keys.just_pressed(KeyCode::Escape) {
+        if let Some(original) = photo_mode.original_transform.take() {
+            *transform = original;
+        } else {
+            eprintln!("PhotoMode has no saved player transform to restore");
+        }
+        if let (Some(original_fov), Projection::Perspective(perspective)) =
+            (photo_mode.original_fov.take(), &mut *projection)
+        {
+            perspective.fov = original_fov;
+        }
+        if let Some(avatar) = photo_mode.avatar_entity.take() {
+            commands.entity(avatar).despawn_related::<Children>();
+            commands.entity(avatar).despawn();
+        }
+        session.photo_mode_active = false;
+        menu.open = true;
+        crate::ui_hud::sync_cursor(&mut windows, true);
+        mouse_motion.clear();
+        wheel.clear();
+        return;
+    }
+
+    let zoom_delta: f32 = wheel.read().map(|event| event.y).sum();
+    if zoom_delta != 0.0 {
+        photo_mode.fov_degrees = (photo_mode.fov_degrees - zoom_delta * 5.0).clamp(20.0, 110.0);
+    }
+    if let Projection::Perspective(perspective) = &mut *projection {
+        perspective.fov = photo_mode.fov_degrees.to_radians();
+    }
+
+    let delta: Vec2 = mouse_motion.read().map(|event| event.delta).sum();
+    photo_mode.yaw -= delta.x * 0.0025;
+    photo_mode.pitch =
+        (photo_mode.pitch - delta.y * 0.0025).clamp(-FRAC_PI_2 + 0.01, FRAC_PI_2 - 0.01);
+    transform.rotation = Quat::from_euler(EulerRot::YXZ, photo_mode.yaw, photo_mode.pitch, 0.0);
+
+    let forward = transform.forward().as_vec3();
+    let right = transform.right().as_vec3();
+    let mut direction = Vec3::ZERO;
+    if keys.pressed(KeyCode::KeyW) {
+        direction += forward;
+    }
+    if keys.pressed(KeyCode::KeyS) {
+        direction -= forward;
+    }
+    if keys.pressed(KeyCode::KeyD) {
+        direction += right;
+    }
+    if keys.pressed(KeyCode::KeyA) {
+        direction -= right;
+    }
+    if keys.pressed(KeyCode::Space) {
+        direction += Vec3::Y;
+    }
+    if keys.pressed(KeyCode::ShiftLeft) {
+        direction -= Vec3::Y;
+    }
+    if direction.length_squared() > 0.0 {
+        direction = direction.normalize();
+        let speed = if keys.pressed(KeyCode::ControlLeft) {
+            30.0
+        } else {
+            7.0
+        };
+        transform.translation += direction * speed * time.delta_secs().min(0.05);
+    }
+
+    if keys.just_pressed(KeyCode::F2) {
+        let directory = std::path::PathBuf::from("screenshots");
+        if let Err(err) = std::fs::create_dir_all(&directory) {
+            eprintln!("Could not create screenshot directory: {err}");
+            return;
+        }
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let path = directory.join(format!("PalmBeachCraft-{timestamp}.png"));
+        let thumbnail_path = session
+            .active_world
+            .as_ref()
+            .map(|world| crate::save_load::world_dir(&world.id).join("thumbnail.png"));
+        photo_mode.screenshot_pending = true;
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(
+                move |event: On<bevy::render::view::screenshot::ScreenshotCaptured>,
+                      mut photo_mode: ResMut<crate::PhotoModeState>,
+                      mut session: ResMut<crate::GameSession>| {
+                    match event.image.clone().try_into_dynamic() {
+                        Ok(image) => {
+                            if !crate::save_load::thumbnail_has_scene(&image) {
+                                eprintln!("Screenshot was blank; no files were overwritten");
+                                session.status_message =
+                                    "Screenshot was blank; no files were overwritten.".to_string();
+                            } else {
+                                match image.save(&path) {
+                                    Ok(()) => println!("Screenshot saved to {}", path.display()),
+                                    Err(err) => {
+                                        eprintln!(
+                                            "Could not save screenshot to {}: {err}",
+                                            path.display()
+                                        )
+                                    }
+                                }
+                                if let Some(thumbnail_path) = thumbnail_path.as_ref() {
+                                    if let Some(parent) = thumbnail_path.parent() {
+                                        if let Err(err) = std::fs::create_dir_all(parent) {
+                                            eprintln!(
+                                                "Could not create world thumbnail directory: {err}"
+                                            );
+                                            session.status_message =
+                                                format!("Thumbnail capture failed: {err}");
+                                        } else {
+                                            let thumbnail = image.resize_to_fill(
+                                                480,
+                                                270,
+                                                image::imageops::FilterType::Triangle,
+                                            );
+                                            match thumbnail.save(&thumbnail_path) {
+                                                Ok(()) => {
+                                                    println!(
+                                                        "Updated world thumbnail at {}",
+                                                        thumbnail_path.display()
+                                                    );
+                                                    session.status_message =
+                                                        "World thumbnail updated.".to_string();
+                                                }
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "Could not save world thumbnail to {}: {err}",
+                                                        thumbnail_path.display()
+                                                    );
+                                                    session.status_message =
+                                                        format!("Thumbnail capture failed: {err}");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => eprintln!("Could not convert screenshot: {err}"),
+                    }
+                    photo_mode.screenshot_pending = false;
+                },
+            );
+    }
+}
+
+fn spawn_photo_avatar(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    camera_position: Vec3,
+    yaw: f32,
+) -> Entity {
+    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let sphere = meshes.add(Sphere::new(0.5).mesh().uv(16, 12));
+    let shirt = materials.add(Color::srgb(0.12, 0.42, 0.48));
+    let skin = materials.add(Color::srgb(0.78, 0.59, 0.42));
+    let pants = materials.add(Color::srgb(0.20, 0.27, 0.48));
+    let boots = materials.add(Color::srgb(0.15, 0.12, 0.10));
+    let avatar = commands
+        .spawn((
+            PhotoModeAvatar,
+            Transform::from_translation(camera_position - Vec3::Y * 1.8)
+                .with_rotation(Quat::from_rotation_y(yaw)),
+            Visibility::Visible,
+        ))
+        .id();
+
+    commands.entity(avatar).with_children(|parts| {
+        parts.spawn((
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(shirt.clone()),
+            Transform::from_xyz(0.0, 1.12, 0.0).with_scale(Vec3::new(0.62, 0.68, 0.34)),
+        ));
+        parts.spawn((
+            Mesh3d(sphere),
+            MeshMaterial3d(skin.clone()),
+            Transform::from_xyz(0.0, 1.68, 0.0).with_scale(Vec3::splat(0.44)),
+        ));
+        for side in [-1.0, 1.0] {
+            parts.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(pants.clone()),
+                Transform::from_xyz(side * 0.16, 0.43, 0.0).with_scale(Vec3::new(0.25, 0.78, 0.30)),
+            ));
+            parts.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(shirt.clone()),
+                Transform::from_xyz(side * 0.43, 1.12, 0.0).with_scale(Vec3::new(0.21, 0.66, 0.25)),
+            ));
+            parts.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(boots.clone()),
+                Transform::from_xyz(side * 0.16, 0.10, -0.035)
+                    .with_scale(Vec3::new(0.27, 0.20, 0.38)),
+            ));
+        }
+    });
+    avatar
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -104,6 +368,7 @@ pub fn move_player(
         return;
     };
     if session.screen != crate::AppScreen::Playing
+        || session.photo_mode_active
         || menu.open
         || inventory_ui.open
         || crate::item_debug::is_open(&item_debug)
@@ -355,6 +620,7 @@ pub fn block_interaction(
         return;
     };
     if ctx.session.screen != crate::AppScreen::Playing
+        || ctx.session.photo_mode_active
         || ctx.menu.open
         || ctx.inventory_ui.open
         || crate::item_debug::is_open(&ctx.item_debug)
@@ -372,9 +638,9 @@ pub fn block_interaction(
         .inventory
         .selected_item()
         .map(|stack| stack.id.clone());
-    let empty_bucket_selected = selected_item_id.as_deref().is_some_and(|id| {
-        id.rsplit(':').next().unwrap_or(id) == "bucket"
-    });
+    let empty_bucket_selected = selected_item_id
+        .as_deref()
+        .is_some_and(|id| id.rsplit(':').next().unwrap_or(id) == "bucket");
     let hit = if empty_bucket_selected {
         crate::physics::voxel_raycast_with_filter(
             origin,
@@ -431,7 +697,9 @@ pub fn block_interaction(
         (transform.translation.x / 16.0).floor() as i32,
         (transform.translation.z / 16.0).floor() as i32,
     );
-    let target_block = world.0.block_at_world(hit.block.x, hit.block.y, hit.block.z);
+    let target_block = world
+        .0
+        .block_at_world(hit.block.x, hit.block.y, hit.block.z);
 
     // Diamentowa motyka = WorldEdit //wand: LPM = pozycja 1, PPM = pozycja 2.
     // Ręka z motyką zjada oba kliknięcia, więc nigdy nie kopie i nie stawia bloków.
@@ -499,10 +767,12 @@ pub fn block_interaction(
         };
 
         if should_break {
-            if world
-                .0
-                .set_block_world(hit.block.x, hit.block.y, hit.block.z, crate::world::Block::AIR)
-            {
+            if world.0.set_block_world(
+                hit.block.x,
+                hit.block.y,
+                hit.block.z,
+                crate::world::Block::AIR,
+            ) {
                 if !settings.0.creative {
                     if let Some(drop) = target_block.drop_item() {
                         ctx.inventory_ui.inventory.insert(drop, 1);
@@ -560,7 +830,9 @@ pub fn block_interaction(
     if mouse.just_pressed(MouseButton::Right) {
         // Item debug tool: right-click a block with a stone hoe in a creative
         // debug-seed world to open the item report dialog.
-        let held_path = selected_item_id.as_deref().and_then(|id| id.rsplit(':').next());
+        let held_path = selected_item_id
+            .as_deref()
+            .and_then(|id| id.rsplit(':').next());
         if held_path == Some(crate::item_debug::TOOL_ITEM_ID)
             && crate::item_debug::is_debug_tool_world(&settings.0, &ctx.session)
         {
@@ -646,11 +918,12 @@ pub fn block_interaction(
                             &chunk_queries,
                             &mut ctx.entity_map,
                         );
-                        ctx.audio.play(if target_block == crate::world::Block::WATER {
-                            crate::audio::Cue::Splash
-                        } else {
-                            crate::audio::Cue::Pickup
-                        });
+                        ctx.audio
+                            .play(if target_block == crate::world::Block::WATER {
+                                crate::audio::Cue::Splash
+                            } else {
+                                crate::audio::Cue::Pickup
+                            });
                     } else {
                         world.0.set_block_world(
                             hit.block.x,
@@ -670,19 +943,18 @@ pub fn block_interaction(
             if let Some(fluid) = crate::world::Block::from_bucket_item(item_id) {
                 let place_pos = hit.previous;
                 if place_pos.y >= 0 && place_pos.y < crate::world::H as i32 {
-                    let existing = world.0.block_at_world(place_pos.x, place_pos.y, place_pos.z);
+                    let existing = world
+                        .0
+                        .block_at_world(place_pos.x, place_pos.y, place_pos.z);
                     let can_transform = existing == crate::world::Block::AIR
                         && ctx
                             .inventory_ui
                             .inventory
                             .can_transform_one_selected(item_id, "bucket");
                     if can_transform
-                        && world.0.set_block_world(
-                            place_pos.x,
-                            place_pos.y,
-                            place_pos.z,
-                            fluid,
-                        )
+                        && world
+                            .0
+                            .set_block_world(place_pos.x, place_pos.y, place_pos.z, fluid)
                     {
                         let transformed = ctx
                             .inventory_ui
@@ -723,7 +995,9 @@ pub fn block_interaction(
 
         let place_pos = hit.previous;
         if place_pos.y >= 0 && place_pos.y < crate::world::H as i32 {
-            let existing = world.0.block_at_world(place_pos.x, place_pos.y, place_pos.z);
+            let existing = world
+                .0
+                .block_at_world(place_pos.x, place_pos.y, place_pos.z);
             if !existing.targetable() {
                 if let Some(item_id) = selected_item_id.as_deref() {
                     if let Some(place_block) = crate::world::Block::from_item_id(item_id) {
@@ -1011,6 +1285,10 @@ pub fn update_held_torch_light(
         With<HeldTorchLight>,
     >,
 ) {
+    if session.photo_mode_active {
+        return;
+    }
+
     let Ok((mut light, mut light_tf, mut vis)) = light_query.single_mut() else {
         return;
     };
@@ -1138,5 +1416,3 @@ pub fn sync_block_crack_overlay(
         *vis = Visibility::Inherited;
     }
 }
-
-
