@@ -179,14 +179,20 @@ pub fn sync_chunks(
             });
             let torch_emitter_mat = materials.add(StandardMaterial {
                 base_color: Color::srgb(1.0, 0.78, 0.42),
-                emissive: LinearRgba::rgb(260.0, 145.0, 48.0),
+                // Solari emissive radiance is absolute (cd/m^2): the Bevy solari
+                // example pairs a 100k-lux sun with ~1M-radiance lamps. Scaled to
+                // our 8k-lux sun that lands near 80k, which puts a warm ~1-2klux
+                // pool at 1m - MC-torch strong at night, still visible by day.
+                emissive: LinearRgba::rgb(85_000.0, 47_000.0, 14_000.0),
                 perceptual_roughness: 0.9,
                 opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
                 ..default()
             });
             let lava_emitter_mat = materials.add(StandardMaterial {
                 base_color: Color::srgb(1.0, 0.42, 0.08),
-                emissive: LinearRgba::rgb(85.0, 24.0, 3.5),
+                // Big emissive plane (0.92x0.92m), so lower per-area radiance
+                // than the torch still throws strong cave light.
+                emissive: LinearRgba::rgb(16_000.0, 5_500.0, 1_100.0),
                 perceptual_roughness: 0.85,
                 opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
                 ..default()
