@@ -388,7 +388,6 @@ pub enum OptionId {
     RenderEngine,
     Fsr,
     MotionBlur,
-    RtReflections,
     Resolution,
     DisplayMode,
     FrameLimit,
@@ -1186,7 +1185,7 @@ pub fn setup_ui(
                     let g_rows: &[(OptionId, OptionId)] = &[
                         (OptionId::GraphicsApi, OptionId::RenderEngine),
                         (OptionId::Fsr, OptionId::MotionBlur),
-                        (OptionId::RtReflections, OptionId::Shadows),
+                        (OptionId::Shadows, OptionId::Bloom),
                         (OptionId::Resolution, OptionId::DisplayMode),
                         (OptionId::FrameLimit, OptionId::ShaderProfile),
                         (OptionId::PbrFormat, OptionId::AmbientLight),
@@ -1332,7 +1331,6 @@ pub fn setup_ui(
                         OptionId::ShaderEffect(ShaderEffect::WaterWaves),
                         OptionId::ShaderEffect(ShaderEffect::WaterDisplacement),
                         OptionId::ShaderEffect(ShaderEffect::WaterSsr),
-                        OptionId::RtReflections,
                         OptionId::ShaderEffect(ShaderEffect::WaterDepth),
                         OptionId::ShaderEffect(ShaderEffect::Underwater),
                         OptionId::ShaderEffect(ShaderEffect::Caustics),
@@ -3328,11 +3326,7 @@ pub fn refresh_hud(
                         )
                     };
 
-                    let eng_dbg = if crate::render_engine::rt_reflections_active() {
-                        format!("{}+RTRefl", crate::render_engine::active_mode().as_str())
-                    } else {
-                        crate::render_engine::active_mode().as_str().to_string()
-                    };
+                    let eng_dbg = crate::render_engine::active_mode().as_str().to_string();
 
                     let dbg = format!(
                         "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
@@ -3467,16 +3461,11 @@ pub fn refresh_hud(
                 let mode = settings.0.fsr_mode_enum();
                 let backend = crate::render_engine::fsr::active_backend_label();
                 let eng = crate::render_engine::active_mode().as_str();
-                let refl_tag = if crate::render_engine::rt_reflections_active() {
-                    " + RT Refl"
-                } else {
-                    ""
-                };
                 let next = if mode == crate::settings::FsrMode::Off {
-                    format!("Engine: {eng}{refl_tag} | Upscaling: {backend} (Off)")
+                    format!("Engine: {eng} | Upscaling: {backend} (Off)")
                 } else {
                     format!(
-                        "Engine: {eng}{refl_tag} | Upscaling: {backend} ({})",
+                        "Engine: {eng} | Upscaling: {backend} ({})",
                         mode.short_label()
                     )
                 };
@@ -3850,13 +3839,6 @@ fn format_option_label(
                 suffix
             )
         }
-        OptionId::RtReflections => {
-            let st = if s.rt_reflections { "ON" } else { "OFF" };
-            format!(
-                "{}: {st}",
-                tr(lang, "RT Reflections (Exp)", "Odbicia RT (Eksp.)")
-            )
-        }
         OptionId::Resolution => {
             format!("{}: {}", tr(lang, "Resolution", "Rozdzielczosc"), s.resolution_label())
         }
@@ -3882,8 +3864,8 @@ fn format_option_label(
         OptionId::Shadows => {
             let st = if !s.shadows_enabled {
                 "OFF"
-            } else if s.render_engine_mode() == crate::settings::RenderEngineMode::RtShadows {
-                "ON (RT)"
+            } else if s.render_engine_mode() == crate::settings::RenderEngineMode::UltraPerformance {
+                "OFF (Ultra)"
             } else {
                 "ON"
             };
@@ -4351,9 +4333,6 @@ pub fn options_actions(
                     }
                     OptionId::Fsr => draft.step_fsr_mode(forward),
                     OptionId::MotionBlur => draft.step_motion_blur(forward),
-                    OptionId::RtReflections => {
-                        draft.toggle_rt_reflections();
-                    }
                     OptionId::Resolution => draft.step_resolution(forward),
                     OptionId::DisplayMode => draft.fullscreen = !draft.fullscreen,
                     OptionId::FrameLimit => draft.step_frame_limit(forward),

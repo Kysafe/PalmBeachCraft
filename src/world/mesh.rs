@@ -23,7 +23,8 @@ pub struct ChunkWaterMesh {
 }
 
 /// Optional raytracing-compatible (`POSITION/NORMAL/UV_0/TANGENT`) mesh handle
-/// attached to forward-rendered chunks when hybrid RT shadows or RT reflections are active.
+/// used as the BLAS source for Solari chunks and the raster-invisible water
+/// BVH proxies.
 #[derive(Component, Clone)]
 pub struct ChunkRtSourceMesh(pub Handle<Mesh>);
 
@@ -914,6 +915,13 @@ fn ao_factor(ao: u8) -> f32 {
 
 #[inline]
 fn face_color(face: usize, ao: u8) -> [f32; 4] {
+    if crate::render_engine::rt_active() {
+        // In Solari modes the chunk raster mesh feeds `StandardMaterial`, which
+        // multiplies vertex colors into albedo. Baked AO + face shading would
+        // stack on top of the ray-traced lighting and tar the block edges —
+        // hand pure albedo to the renderer instead.
+        return [1.0, 1.0, 1.0, 1.0];
+    }
     let v = face_shade_value(face) * ao_factor(ao);
     [v, v, v, 1.0]
 }
