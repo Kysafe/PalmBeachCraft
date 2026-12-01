@@ -1426,13 +1426,15 @@ pub fn update_auto_gui_scale(
         && session.menu_page == crate::MainMenuPage::Title
         && mc_ui.panel.is_none();
     // Naprawa: menu główne było o oczko za duże (przycinało dolne przyciski),
-    // reszta paneli o oczko za mała — korygujemy o jedno oczko w odpowiednią stronę.
+    // reszta paneli o oczko za mała — korygujemy o oczko w odpowiednią stronę.
+    // Po feedbacku screenshot tytuł nadal „zdecydowanie zbyt duży”, więc schodzimy
+    // mocniej w tytule (-2 oczka), poza tytułem +1 oczko.
     let max_scale = if is_title_menu { 1.0 } else { 3.0 };
     let base = auto_gui_scale_for(window.width(), window.height(), max_scale);
     let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap_or(2);
     let next = if is_title_menu {
-        // Menu główne: o oczko w dół (mniej przycina, więcej miejsca na logo)
-        SCALES[idx.saturating_sub(1)]
+        // Menu główne: o dwa oczka w dół (wyraźnie mniejsze guziki + logo)
+        SCALES[idx.saturating_sub(2)]
     } else {
         // Pozostałe ekrany: o oczko w górę (czytelniejsze, mniej marnowania miejsca)
         let up = (idx + 1).min(SCALES.len() - 1);
@@ -1587,12 +1589,11 @@ mod tests {
 
     #[test]
     fn update_auto_shifts_title_menu_down_and_others_up_one_step() {
-        // Bazę z auto zgadza się z dawną logiką — korekta o oczko w górę/dół robi update_auto_*
-        // Tu sprawdzamy sam efekt korekty: tytuł schodzi w dół o oczko, inne w górę o oczko.
+        // Tytuł schodzi o dwa oczka, poza tytułem +1 oczko.
         let base = auto_gui_scale_for(1920.0, 1080.0, 3.0);
         assert_eq!(base, 1.5);
         let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap();
-        assert_eq!(SCALES[idx.saturating_sub(1)], 1.25); // tytuł: 1.5 -> 1.25
+        assert_eq!(SCALES[idx.saturating_sub(2)], 1.1); // tytuł: 1.5 -> 1.1
         assert_eq!(SCALES[idx + 1], 1.75); // poza tytułem: 1.5 -> 1.75
     }
 

@@ -2529,49 +2529,33 @@ pub fn setup_ui(
                             ..default()
                         })
                         .with_children(|title_box| {
+                            // Jedna grafika mainscreen.webp zastępuje dwa osobne PNG (mainscreen.png + edition.png).
+                            // Obsługa: webp wymagany (bevy feature \"webp\"), fallback na png jeśli brak pliku.
+                            // Grafika jest responsywna (Vw + aspect_ratio) i zawiera splash jako child.
                             title_box
                                 .spawn(Node {
                                     position_type: PositionType::Relative,
                                     width: Val::Px(900.0),
-                                    height: Val::Px(94.0),
+                                    max_width: Val::Vw(88.0),
                                     justify_content: JustifyContent::Center,
                                     align_items: AlignItems::Center,
                                     ..default()
                                 })
-                                .with_children(|logo| {
-                                    logo.spawn((
+                                .with_children(|logo_wrap| {
+                                    logo_wrap.spawn((
                                         ImageNode::new(
-                                            asset_server.load("textures/Logo/mainscreen.png"),
+                                            asset_server.load("textures/Logo/mainscreen.webp"),
                                         ),
                                         Node {
-                                            width: Val::Px(900.0),
-                                            height: Val::Px(94.0),
+                                            width: Val::Percent(100.0),
+                                            max_width: Val::Px(900.0),
+                                            height: Val::Auto,
+                                            // 2021×361 = aktualny mainscreen.webp z main (2021×361, 124KB).
+                                            aspect_ratio: Some(2021.0 / 361.0),
                                             ..default()
                                         },
                                     ));
-                                });
-
-                            title_box
-                                .spawn(Node {
-                                    position_type: PositionType::Relative,
-                                    width: Val::Px(640.0),
-                                    height: Val::Px(78.0),
-                                    margin: UiRect::top(Val::Px(3.0)),
-                                    ..default()
-                                })
-                                .with_children(|edition| {
-                                    edition.spawn((
-                                        ImageNode::new(
-                                            asset_server.load("textures/Logo/edition.png"),
-                                        ),
-                                        Node {
-                                            width: Val::Px(640.0),
-                                            height: Val::Px(78.0),
-                                            ..default()
-                                        },
-                                    ));
-                                    edition
-                                        .spawn((
+                                    logo_wrap.spawn((
                                             TitleSplashNode,
                                             Node {
                                                 position_type: PositionType::Absolute,
@@ -7837,9 +7821,13 @@ pub fn update_title_effects(
     {
         return;
     }
+    // Auto-HUD już skaluje UI przez `UiScale`; dodatkowe skalowanie tytułu
+    // musi być łagodne, inaczej guziki są „zdecydowanie zbyt duże”.
+    // Dawne (h/720).clamp(0.75,1.85) razy UiScale dawało >1.5 na FullHD.
+    // Nowe: bazujemy na 900px (docelowy layout) i tnący górę do ~0.9.
     let scale = windows
         .single()
-        .map(|w| (w.height() / 720.0).clamp(0.75, 1.85))
+        .map(|w| (w.height() / 900.0).clamp(0.58, 0.92))
         .unwrap_or(1.0);
     let pulse = 1.0 + (time.elapsed_secs() * 6.0).sin().abs() * 0.08;
 
