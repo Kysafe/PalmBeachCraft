@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-/// Stan pogody — losowy event deszczu sterujący kałużami Overdrive.
+/// Stan pogody — losowy event deszczu sterujący smugami ekranowymi i kałużami Overdrive.
 ///
 /// Zasada:
 /// - deszcz występuje losowo tylko w trybie gry (Playing),
@@ -8,7 +8,8 @@ use bevy::prelude::*;
 /// - gdy zacznie padać, losujemy długość burzy 45–180s,
 /// - `rain_intensity` to bieżąca intensywność 0..1 (szybkie narastanie/zanikanie),
 /// - `wetness` to zawilgocenie gruntu 0..1 (powolne schnięcie — kałuże zostają chwilę po deszczu).
-/// Shader Overdrive czyta oba: `overdrive_wetness` i `rain_intensity`.
+/// BSL post-process rysuje smugi deszczu w każdym trybie, a materiał terenu
+/// używa `overdrive_wetness` i `rain_intensity` dla kałuż w presetach Overdrive.
 #[derive(Resource, Debug)]
 pub struct WeatherState {
     /// Czy aktualnie leci deszcz
@@ -68,9 +69,13 @@ impl WeatherState {
     /// Ręczne wymuszenie — przydatne do debug / komendy.
     pub fn force_rain(&mut self, duration_secs: f32) {
         self.start_rain(duration_secs.max(5.0));
+        // Debug-triggered rain should be visible/audible immediately, not after
+        // the natural weather ramp finishes.
+        self.intensity = self.intensity.max(0.75);
     }
     pub fn force_clear(&mut self) {
         self.is_raining = false;
+        self.intensity = 0.0;
         self.timer = 10.0;
         self.next_check = 12.0;
     }
@@ -129,12 +134,11 @@ pub fn update_weather(
 
     // Debug toggle: Alt+R = wymuś deszcz / przerwij (tylko w grze, nie koliduje z F6 Dawn)
     if session.screen == crate::AppScreen::Playing
-        && keyboard.pressed(KeyCode::AltLeft)
+        && (keyboard.pressed(KeyCode::AltLeft) || keyboard.pressed(KeyCode::AltRight))
         && keyboard.just_pressed(KeyCode::KeyR)
     {
         if weather.is_raining {
             weather.force_clear();
-            weather.intensity = 0.0;
             info!("Weather: debug Alt+R — deszcz przerwany");
         } else {
             let dur = weather.rng_range(60.0, 150.0);
@@ -208,15 +212,14 @@ mod tests {
     }
 
     #[test]
-    fn weather_rain_intensity_tracks_state() {
+    fn forced_rain_is_immediately_visible_and_clear_resets_it() {
         let mut w = WeatherState::default();
         w.force_rain(10.0);
         assert!(w.is_raining);
-        // symuluj tick
-        w.intensity = 0.0;
-        w.wetness = 0.0;
-        // po ticku w update_weather wetness powinno rosnąć — tu testujemy handlery
-        assert!(w.wetness() == 0.0);
-        assert!(w.rain_intensity() == 0.0);
+        assert_eq!(w.intensity, 0.75);
+
+        w.force_clear();
+        assert!(!w.is_raining);
+        assert_eq!(w.intensity, 0.0);
     }
 }
