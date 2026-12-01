@@ -52,7 +52,10 @@ use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode, ShadowBudg
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -331,6 +334,7 @@ enum ChunkJob {
         world_id: Option<String>,
         server_address: Option<String>,
         generation: u64,
+        mesh_signature: (bool, bool),
     },
     Rebuild {
         cx: i32,
@@ -338,24 +342,47 @@ enum ChunkJob {
         tile_size: u32,
         texture_layout: Arc<world::BlockTextureLayout>,
         generation: u64,
+        mesh_signature: (bool, bool),
         revision: u64,
         center: ChunkData,
         borders: world::ChunkBorders,
     },
 }
 
+impl ChunkJob {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Generate { generation, .. } | Self::Rebuild { generation, .. } => *generation,
+        }
+    }
+}
+
+struct PreparedStreamMeshes {
+    opaque: Option<world::PreparedChunkMesh>,
+    water: Option<world::PreparedChunkMesh>,
+}
+
+impl PreparedStreamMeshes {
+    fn new(ChunkMeshes { opaque, water }: ChunkMeshes, (solari, rt_bvh): (bool, bool)) -> Self {
+        Self {
+            opaque: (!opaque.is_empty()).then(|| opaque.prepare_opaque_for(solari, rt_bvh)),
+            water: (!water.is_empty()).then(|| water.prepare_water_for(rt_bvh)),
+        }
+    }
+}
+
 struct GeneratedChunk {
     cx: i32,
     cz: i32,
     data: ChunkData,
-    mesh: ChunkMeshes,
+    mesh: PreparedStreamMeshes,
 }
 
 struct RebuiltChunk {
     cx: i32,
     cz: i32,
     revision: u64,
-    mesh: ChunkMeshes,
+    mesh: PreparedStreamMeshes,
 }
 
 enum ChunkResult {
@@ -364,14 +391,14 @@ enum ChunkResult {
         cz: i32,
         generation: u64,
         data: ChunkData,
-        mesh: ChunkMeshes,
+        mesh: PreparedStreamMeshes,
     },
     Rebuilt {
         cx: i32,
         cz: i32,
         generation: u64,
         revision: u64,
-        mesh: ChunkMeshes,
+        mesh: PreparedStreamMeshes,
     },
 }
 
@@ -385,6 +412,8 @@ pub struct ChunkStreamer {
     pub pending: HashSet<(i32, i32)>,
     pub rebuilding: HashSet<(i32, i32)>,
     pub generation: u64,
+    active_generation: Arc<AtomicU64>,
+    pub worker_count: usize,
 }
 
 impl ChunkStreamer {
@@ -398,6 +427,7 @@ impl ChunkStreamer {
 
     pub fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.active_generation.store(self.generation, Ordering::Relaxed);
         self.pending.clear();
         self.rebuilding.clear();
         self.ready.clear();
@@ -412,81 +442,97 @@ impl ChunkStreamer {
         let (job_tx, job_rx) = mpsc::channel::<ChunkJob>();
         let (result_tx, result_rx) = mpsc::channel::<ChunkResult>();
         let shared_jobs = Arc::new(Mutex::new(job_rx));
-        for _ in 0..worker_count.max(1) {
+        let active_generation = Arc::new(AtomicU64::new(0));
+        let worker_count = worker_count.max(1);
+        for index in 0..worker_count {
             let jobs = Arc::clone(&shared_jobs);
             let results = result_tx.clone();
-            thread::spawn(move || loop {
-                let job = match jobs.lock() {
-                    Ok(receiver) => receiver.recv(),
-                    Err(_) => return,
-                };
-                let Ok(job) = job else { return };
-                let out = match job {
-                    ChunkJob::Generate {
-                        cx,
-                        cz,
-                        seed,
-                        tile_size,
-                        texture_layout,
-                        world_id,
-                        server_address,
-                        generation,
-                    } => {
-                        let generator = VoxelWorld::new(seed, Default::default());
-                        let data = server_address
-                            .as_deref()
-                            .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
-                            .unwrap_or_else(|| {
-                                save_load::generate_or_load_chunk(
-                                    world_id.as_deref(),
-                                    &generator,
-                                    cx,
-                                    cz,
-                                )
-                            });
-                        let mesh = world::build_chunk_mesh(
-                            &data,
-                            &generator,
-                            tile_size,
-                            texture_layout.as_ref(),
-                        );
-                        ChunkResult::Generated {
-                            cx,
-                            cz,
-                            generation,
-                            data,
-                            mesh,
-                        }
+            let current_generation = Arc::clone(&active_generation);
+            let _worker = thread::Builder::new()
+                .name(format!("pbc-chunk-{index}"))
+                .spawn(move || loop {
+                    let job = match jobs.lock() {
+                        Ok(receiver) => receiver.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(job) = job else { return };
+                    let job_generation = job.generation();
+                    if job_generation != current_generation.load(Ordering::Relaxed) {
+                        continue;
                     }
-                    ChunkJob::Rebuild {
-                        cx,
-                        cz,
-                        tile_size,
-                        texture_layout,
-                        generation,
-                        revision,
-                        center,
-                        borders,
-                    } => {
-                        let mesh = world::build_chunk_mesh_with_borders(
-                            &center,
-                            &borders,
-                            tile_size,
-                            texture_layout.as_ref(),
-                        );
-                        ChunkResult::Rebuilt {
+                    let out = match job {
+                        ChunkJob::Generate {
                             cx,
                             cz,
+                            seed,
+                            tile_size,
+                            texture_layout,
+                            world_id,
+                            server_address,
                             generation,
+                            mesh_signature,
+                        } => {
+                            let generator = VoxelWorld::new(seed, Default::default());
+                            let data = server_address
+                                .as_deref()
+                                .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
+                                .unwrap_or_else(|| {
+                                    save_load::generate_or_load_chunk(
+                                        world_id.as_deref(),
+                                        &generator,
+                                        cx,
+                                        cz,
+                                    )
+                                });
+                            let mesh = world::build_chunk_mesh(
+                                &data,
+                                &generator,
+                                tile_size,
+                                texture_layout.as_ref(),
+                            );
+                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature);
+                            ChunkResult::Generated {
+                                cx,
+                                cz,
+                                generation,
+                                data,
+                                mesh,
+                            }
+                        }
+                        ChunkJob::Rebuild {
+                            cx,
+                            cz,
+                            tile_size,
+                            texture_layout,
+                            generation,
+                            mesh_signature,
                             revision,
-                            mesh,
+                            center,
+                            borders,
+                        } => {
+                            let mesh = world::build_chunk_mesh_with_borders(
+                                &center,
+                                &borders,
+                                tile_size,
+                                texture_layout.as_ref(),
+                            );
+                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature);
+                            ChunkResult::Rebuilt {
+                                cx,
+                                cz,
+                                generation,
+                                revision,
+                                mesh,
+                            }
                         }
+                    };
+                    if job_generation == current_generation.load(Ordering::Relaxed)
+                        && results.send(out).is_err()
+                    {
+                        return;
                     }
-                };
-                if results.send(out).is_err() {
-                    return;
-                }
-            });
+                })
+                .expect("failed to start chunk worker");
         }
         Self {
             jobs: job_tx,
@@ -497,6 +543,8 @@ impl ChunkStreamer {
             pending: HashSet::new(),
             rebuilding: HashSet::new(),
             generation: 0,
+            active_generation,
+            worker_count,
         }
     }
 }
@@ -653,6 +701,7 @@ fn main() {
         .add_plugins(MaterialPlugin::<sky::SkyMaterial>::default())
         .add_plugins((
             bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            ui_hud::PerformanceMonitorPlugin,
             bevy::diagnostic::SystemInformationDiagnosticsPlugin,
             bevy::render::diagnostic::RenderDiagnosticsPlugin,
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
@@ -681,7 +730,7 @@ fn main() {
                 ui_hud::handle_hotbar,
                 ui_hud::inventory_interactions,
                 ui_hud::scroll_creative_catalog.after(ui_hud::inventory_interactions),
-                ui_hud::refresh_hud,
+                ui_hud::refresh_hud.after(benchmark::finish_requested),
                 ui_hud::update_title_effects,
                 ui_hud::update_stone_buttons,
                 ui_hud::sync_menu_visibility
@@ -2864,7 +2913,6 @@ fn stream_chunks(
             data,
             mesh: built,
         } = result;
-        let has_water = !built.water.is_empty();
         world.0.loaded.insert(key, data);
         world.0.activate_fluid_updates_in_chunk(cx, cz);
 
@@ -2873,8 +2921,7 @@ fn stream_chunks(
             entity_map.queue_rebuild(lkey);
         }
 
-        if !built.opaque.is_empty() {
-            let prep = built.opaque.prepare_opaque();
+        if let Some(prep) = built.opaque {
             let mesh_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
                 Mesh3d(mesh_handle),
@@ -2890,8 +2937,7 @@ fn stream_chunks(
             }
             entity_map.opaque.insert(key, ec.id());
         }
-        if has_water {
-            let prep = built.water.prepare_water();
+        if let Some(prep) = built.water {
             let water_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
                 Mesh3d(water_handle),
@@ -3014,6 +3060,7 @@ fn stream_chunks(
             tile_size: render_assets.tile_size,
             texture_layout: Arc::clone(&render_assets.texture_layout),
             generation: streamer.generation,
+            mesh_signature: rt_mesh_sig,
             revision,
             center: data.clone(),
             borders: world::ChunkBorders::from_world(&world.0, key.0, key.1),
@@ -3038,13 +3085,12 @@ fn stream_chunks(
         if res.revision != cur_rev || !world.0.loaded.contains_key(&key) {
             continue;
         }
-        let rebuilt = res.mesh;
+        let PreparedStreamMeshes { opaque, water } = res.mesh;
         if let Some(&entity) = entity_map.opaque.get(&key) {
-            if rebuilt.opaque.is_empty() {
+            if opaque.is_none() {
                 commands.entity(entity).despawn();
                 entity_map.opaque.remove(&key);
-            } else if let Ok(mut ec) = commands.get_entity(entity) {
-                let prep = rebuilt.opaque.prepare_opaque();
+            } else if let (Some(prep), Ok(mut ec)) = (opaque, commands.get_entity(entity)) {
                 let replacement = meshes.add(prep.primary);
                 ec.insert(Mesh3d(replacement));
                 if let Some(rt_mesh) = prep.rt_proxy {
@@ -3055,8 +3101,7 @@ fn stream_chunks(
             } else {
                 entity_map.opaque.remove(&key);
             }
-        } else if !rebuilt.opaque.is_empty() {
-            let prep = rebuilt.opaque.prepare_opaque();
+        } else if let Some(prep) = opaque {
             let mesh_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
                 Mesh3d(mesh_handle),
@@ -3079,11 +3124,10 @@ fn stream_chunks(
         }
 
         if let Some(&water_entity) = entity_map.water.get(&key) {
-            if rebuilt.water.is_empty() {
+            if water.is_none() {
                 commands.entity(water_entity).despawn();
                 entity_map.water.remove(&key);
-            } else if let Ok(mut ec) = commands.get_entity(water_entity) {
-                let prep = rebuilt.water.prepare_water();
+            } else if let (Some(prep), Ok(mut ec)) = (water, commands.get_entity(water_entity)) {
                 let water_rep = meshes.add(prep.primary);
                 ec.insert(Mesh3d(water_rep));
                 if let Some(rt_mesh) = prep.rt_proxy {
@@ -3094,8 +3138,7 @@ fn stream_chunks(
             } else {
                 entity_map.water.remove(&key);
             }
-        } else if !rebuilt.water.is_empty() {
-            let prep = rebuilt.water.prepare_water();
+        } else if let Some(prep) = water {
             let water_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
                 Mesh3d(water_handle),
@@ -3181,6 +3224,7 @@ fn stream_chunks(
                 world_id: active_world_id.clone(),
                 server_address: session.connected_server.clone(),
                 generation: streamer.generation,
+                mesh_signature: rt_mesh_sig,
             };
             if streamer.jobs.send(job).is_ok() {
                 streamer.pending.insert(key);
