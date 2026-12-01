@@ -52,7 +52,11 @@ pub struct ChunkMeshes {
 
 impl BuiltMesh {
     pub fn prepare_opaque(self) -> PreparedChunkMesh {
-        if crate::render_engine::rt_active() {
+        self.prepare_opaque_for(crate::render_engine::rt_active(), crate::render_engine::rt_bvh_active())
+    }
+
+    pub(crate) fn prepare_opaque_for(self, solari: bool, rt_bvh: bool) -> PreparedChunkMesh {
+        if solari {
             // The raster mesh renders everything; the ray-tracing BLAS skips
             // transparent blocks (glass) so they do not cast shadows or block
             // GI rays.
@@ -62,7 +66,7 @@ impl BuiltMesh {
                 primary: self.to_solari_mesh(false),
                 rt_proxy,
             }
-        } else if crate::render_engine::rt_bvh_active() {
+        } else if rt_bvh {
             let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(true));
             PreparedChunkMesh {
                 primary: self.to_bevy_mesh(),
@@ -77,7 +81,11 @@ impl BuiltMesh {
     }
 
     pub fn prepare_water(self) -> PreparedChunkMesh {
-        let rt_proxy = if crate::render_engine::rt_bvh_active() && !self.is_empty() {
+        self.prepare_water_for(crate::render_engine::rt_bvh_active())
+    }
+
+    pub(crate) fn prepare_water_for(self, rt_bvh: bool) -> PreparedChunkMesh {
+        let rt_proxy = if rt_bvh && !self.is_empty() {
             Some(self.to_solari_mesh(false))
         } else {
             None

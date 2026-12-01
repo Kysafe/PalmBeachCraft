@@ -1,11 +1,11 @@
 use bevy::{
-    app::AppExit,
+    app::{AppExit, MainScheduleOrder},
     asset::RenderAssetUsages,
     diagnostic::{
         DiagnosticsStore, FrameTimeDiagnosticsPlugin, SystemInfo,
         SystemInformationDiagnosticsPlugin,
     },
-    ecs::system::SystemParam,
+    ecs::{schedule::ScheduleLabel, system::SystemParam},
     image::{CompressedImageFormats, ImageSampler, ImageType},
     input::mouse::{MouseScrollUnit, MouseWheel},
     input::{
@@ -22,11 +22,11 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     process::{Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -192,7 +192,42 @@ mod world_date_tests {
 
 #[cfg(test)]
 mod f3_overlay_tests {
-    use super::{update_f3_overlay, FpsTracker};
+    use super::{frame_window_stats, top_render_scopes, update_f3_overlay, FpsTracker};
+    use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement, DiagnosticPath, DiagnosticsStore};
+    use bevy::platform::time::Instant;
+    use std::{collections::VecDeque, time::Duration};
+
+    #[test]
+    fn recent_frame_stats_keep_latest_separate_from_tail() {
+        assert_eq!(frame_window_stats(&VecDeque::new()), None);
+        let mut frames = VecDeque::from([10.0; 100]);
+        frames[0] = 50.0;
+        assert_eq!(frame_window_stats(&frames), Some((10.0, 10.4, 10.0, 50.0)));
+    }
+
+    #[test]
+    fn render_scope_summary_ignores_stale_samples_and_does_not_sum_nested_spans() {
+        let now = Instant::now();
+        let mut store = DiagnosticsStore::default();
+        for (path, value, age) in [
+            ("render/frame/elapsed_gpu", 6.0, 0),
+            ("render/frame/opaque/elapsed_gpu", 4.0, 0),
+            ("render/deactivated/elapsed_gpu", 50.0, 3),
+            ("render/frame/elapsed_cpu", 3.0, 0),
+        ] {
+            let mut diagnostic = Diagnostic::new(DiagnosticPath::new(path));
+            diagnostic.add_measurement(DiagnosticMeasurement {
+                time: now - Duration::from_secs(age),
+                value,
+            });
+            store.add(diagnostic);
+        }
+        assert_eq!(
+            top_render_scopes(Some(&store), "/elapsed_gpu", 2),
+            "frame 6.00 ms | opaque 4.00 ms"
+        );
+        assert_eq!(top_render_scopes(Some(&store), "/elapsed_cpu", 1), "frame 3.00 ms");
+    }
 
     #[test]
     fn held_performance_overlay_stays_open_after_release() {
@@ -412,6 +447,47 @@ pub fn sync_world_cards(
     }
 }
 
+const PERF_FRAME_HISTORY: usize = 240;
+const VRAM_POLL_SECONDS: f32 = 2.0;
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct BeforeMeasuredUpdate;
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct AfterMeasuredUpdate;
+
+#[derive(Resource, Default)]
+pub struct UpdateWallTime {
+    start: Option<Instant>,
+    last_ms: Option<f64>,
+}
+
+pub struct PerformanceMonitorPlugin;
+
+impl Plugin for PerformanceMonitorPlugin {
+    fn build(&self, app: &mut App) {
+        let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
+        order.insert_before(Update, BeforeMeasuredUpdate);
+        order.insert_after(Update, AfterMeasuredUpdate);
+        app.init_resource::<UpdateWallTime>()
+            .add_systems(BeforeMeasuredUpdate, begin_measured_update)
+            .add_systems(AfterMeasuredUpdate, finish_measured_update);
+    }
+}
+
+fn begin_measured_update(
+    mut timing: ResMut<UpdateWallTime>,
+    tracker: Res<FpsTracker>,
+    benchmark: Res<crate::benchmark::BenchmarkState>,
+) {
+    timing.start = (tracker.performance_open || benchmark.is_active()).then(Instant::now);
+}
+
+fn finish_measured_update(mut timing: ResMut<UpdateWallTime>) {
+    let start = timing.start.take();
+    timing.last_ms = start.map(|start| start.elapsed().as_secs_f64() * 1000.0);
+}
+
 #[derive(Resource, Default)]
 pub struct FpsTracker {
     pub elapsed: f32,
@@ -423,6 +499,7 @@ pub struct FpsTracker {
     pub cached_vram_reserved_bytes: Option<u64>,
     pub f3_hold_elapsed: f32,
     pub performance_open: bool,
+    performance_frames_ms: VecDeque<f64>,
     /// Throttle for the heavy HUD/debug text block (~10 Hz rebuilds).
     pub hud_text_refresh: f32,
 }
@@ -443,7 +520,7 @@ fn update_f3_overlay(
     if pressed {
         tracker.f3_hold_elapsed += delta_secs;
         if tracker.f3_hold_elapsed >= 0.25 && !tracker.performance_open {
-            tracker.vram_poll_elapsed = 1.0;
+            tracker.vram_poll_elapsed = VRAM_POLL_SECONDS;
             tracker.performance_open = true;
             tracker.debug_open = false;
         }
@@ -454,7 +531,7 @@ fn update_f3_overlay(
             } else {
                 tracker.debug_open = !tracker.debug_open;
                 if tracker.debug_open {
-                    tracker.vram_poll_elapsed = 1.0;
+                    tracker.vram_poll_elapsed = VRAM_POLL_SECONDS;
                 }
             }
         }
@@ -1004,12 +1081,15 @@ pub fn setup_ui(
             BenchmarkOverlay,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(12.0),
-                top: Val::Px(44.0),
+                right: Val::Px(12.0),
+                top: Val::Px(12.0),
                 padding: UiRect::all(Val::Px(10.0)),
-                max_width: Val::Px(540.0),
+                width: Val::Px(360.0),
+                max_width: Val::Percent(32.0),
                 ..default()
             },
+            GlobalZIndex(10),
+            Visibility::Hidden,
             BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.82)),
         ))
         .with_children(|panel| {
@@ -1031,7 +1111,7 @@ pub fn setup_ui(
                 position_type: PositionType::Absolute,
                 left: Val::Px(12.0),
                 top: Val::Px(12.0),
-                width: Val::Px(560.0),
+                width: Val::Px(620.0),
                 max_width: Val::Percent(90.0),
                 max_height: Val::Percent(92.0),
                 flex_direction: FlexDirection::Column,
@@ -1042,6 +1122,7 @@ pub fn setup_ui(
             },
             BackgroundColor(Color::srgba(0.012, 0.022, 0.035, 0.96)),
             BorderColor::all(Color::srgb(0.12, 0.62, 0.78)),
+            GlobalZIndex(10),
             Visibility::Hidden,
         ))
         .with_children(|panel| {
@@ -4632,6 +4713,8 @@ pub struct HudReadContext<'w, 's> {
 #[derive(SystemParam)]
 pub struct DebugStatsParams<'w, 's> {
     diagnostics: Option<Res<'w, DiagnosticsStore>>,
+    update_wall_time: Res<'w, UpdateWallTime>,
+    primary_window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     sys_info: Option<Res<'w, SystemInfo>>,
     render_device: Option<Res<'w, RenderDevice>>,
     adapter_info: Option<Res<'w, RenderAdapterInfo>>,
@@ -4642,7 +4725,7 @@ pub struct DebugStatsParams<'w, 's> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn refresh_hud(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut fps_tracker: ResMut<FpsTracker>,
     mut cpu_threads: ResMut<CpuThreadTracker>,
@@ -4654,8 +4737,15 @@ pub fn refresh_hud(
     hud_sprites: Res<HudSpriteAssets>,
     mut texts: Query<(&DynamicText, &mut Text)>,
     mut advanced_stats_panel: Query<
-        &mut Visibility,
-        (With<AdvancedStatsOverlay>, Without<PhotoModeHud>),
+        (&mut Node, &mut Visibility),
+        (
+            With<AdvancedStatsOverlay>,
+            Without<PhotoModeHud>,
+            Without<MiningBarBg>,
+            Without<MiningBarFill>,
+            Without<XpBarFill>,
+            Without<SlotIcon>,
+        ),
     >,
     mut panels: HudPanels,
     mut slots: HudSlots,
@@ -4694,13 +4784,35 @@ pub fn refresh_hud(
         keys.just_released(KeyCode::F3),
         time.delta_secs(),
     );
-    let advanced_stats_open = f3_available && fps_tracker.performance_open;
-    if let Ok(mut panel) = advanced_stats_panel.single_mut() {
-        *panel = if advanced_stats_open {
-            Visibility::Visible
+    let benchmark_active = benchmark.is_active();
+    let advanced_stats_open = (benchmark_active || (f3_available && fps_tracker.performance_open))
+        && !session.returning_to_title
+        && !session.thumbnail_capture_requested
+        && !session.thumbnail_capture_in_flight
+        && !session.photo_mode_active;
+    if let Ok((mut node, mut visibility)) = advanced_stats_panel.single_mut() {
+        visibility.set_if_neq(if advanced_stats_open {
+            Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
+        let display = if advanced_stats_open { Display::Flex } else { Display::None };
+        set_display_if_changed(&mut node, display);
+        let max_width = Val::Percent(if benchmark_active { 62.0 } else { 90.0 });
+        if node.max_width != max_width {
+            node.max_width = max_width;
+        }
+    }
+    if advanced_stats_open {
+        let frame_ms = time.delta_secs_f64() * 1000.0;
+        if frame_ms > 0.0 && frame_ms.is_finite() {
+            if fps_tracker.performance_frames_ms.len() == PERF_FRAME_HISTORY {
+                fps_tracker.performance_frames_ms.pop_front();
+            }
+            fps_tracker.performance_frames_ms.push_back(frame_ms);
+        }
+    } else {
+        fps_tracker.performance_frames_ms.clear();
     }
 
     if advanced_stats_open || benchmark.is_active() {
@@ -4711,8 +4823,8 @@ pub fn refresh_hud(
 
     if advanced_stats_open {
         cpu_threads.poll_elapsed += time.delta_secs();
-        if cpu_threads.poll_elapsed >= 0.5 {
-            cpu_threads.poll_elapsed %= 0.5;
+        if cpu_threads.poll_elapsed >= 1.0 {
+            cpu_threads.poll_elapsed %= 1.0;
             cpu_threads
                 .system
                 .refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing().with_cpu_usage());
@@ -4733,7 +4845,7 @@ pub fn refresh_hud(
     {
         gpu_telemetry.poll_if_due(time.delta_secs());
         fps_tracker.vram_poll_elapsed += time.delta_secs();
-        if fps_tracker.vram_poll_elapsed >= 0.35 {
+        if fps_tracker.vram_poll_elapsed >= VRAM_POLL_SECONDS {
             fps_tracker.vram_poll_elapsed = 0.0;
             if let Some(dev) = debug.render_device.as_deref() {
                 if let Some(report) = dev.wgpu_device().generate_allocator_report() {
@@ -4750,7 +4862,7 @@ pub fn refresh_hud(
     let refresh_debug_text = session.screen == AppScreen::Playing && {
         fps_tracker.hud_text_refresh -= time.delta_secs();
         if fps_tracker.hud_text_refresh <= 0.0 {
-            fps_tracker.hud_text_refresh = 0.1;
+            fps_tracker.hud_text_refresh = if advanced_stats_open { 0.25 } else { 0.1 };
             true
         } else {
             false
@@ -5314,12 +5426,16 @@ pub fn refresh_hud(
                     &settings.0,
                     &shader_state,
                     primary_monitor,
+                    debug.primary_window.single().ok(),
+                    &fps_tracker.performance_frames_ms,
+                    debug.update_wall_time.last_ms,
+                    debug.streamer.as_deref(),
+                    benchmark_active,
                     debug.diagnostics.as_deref(),
                     debug.sys_info.as_deref(),
                     debug.adapter_info.as_deref(),
                     &cpu_threads.usage_percent,
                     cpu_threads.cpu_work_ms_per_frame(),
-                    fps,
                     gpu_telemetry.metrics(),
                     fps_tracker.cached_vram_alloc_bytes,
                     fps_tracker.cached_vram_reserved_bytes,
@@ -7447,36 +7563,81 @@ fn monitor_output_label(monitor: &bevy::window::Monitor) -> String {
     )
 }
 
+/// Timings from the most recent frames while the monitor was visible.
+fn frame_window_stats(frames: &VecDeque<f64>) -> Option<(f64, f64, f64, f64)> {
+    let latest = *frames.back()?;
+    let mut sorted: Vec<_> = frames.iter().copied().collect();
+    sorted.sort_unstable_by(f64::total_cmp);
+    let average = sorted.iter().sum::<f64>() / sorted.len() as f64;
+    let p99_rank = (sorted.len() * 99).div_ceil(100);
+    Some((latest, average, sorted[p99_rank - 1], *sorted.last()?))
+}
+
+/// Bevy can report overlapping spans and a pass may stop emitting samples
+/// after a graphics change. Show the latest fresh spans individually, never as
+/// a total frame time or a CPU wait estimate.
+fn top_render_scopes(store: Option<&DiagnosticsStore>, suffix: &str, limit: usize) -> String {
+    let Some(store) = store else {
+        return "N/A".to_string();
+    };
+    let mut scopes: Vec<_> = store
+        .iter()
+        .filter_map(|diagnostic| {
+            let path = diagnostic
+                .path()
+                .as_str()
+                .strip_prefix("render/")?
+                .strip_suffix(suffix)?;
+            let sample = diagnostic.measurement()?;
+            (sample.time.elapsed() <= Duration::from_secs(1)
+                && sample.value.is_finite()
+                && sample.value > 0.0)
+                .then_some((path, sample.value))
+        })
+        .collect();
+    scopes.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    if scopes.is_empty() {
+        return "N/A".to_string();
+    }
+    scopes
+        .into_iter()
+        .take(limit)
+        .map(|(path, ms)| {
+            let leaf = path.rsplit('/').next().unwrap_or(path);
+            format!("{} {ms:.2} ms", sanitize_ascii(leaf, 27))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_advanced_stats_text(
     settings: &GameSettings,
     shader_state: &ShaderPackState,
     monitor: Option<&bevy::window::Monitor>,
+    window: Option<&Window>,
+    frame_history: &VecDeque<f64>,
+    update_wall_ms: Option<f64>,
+    streamer: Option<&ChunkStreamer>,
+    benchmark_active: bool,
     diagnostics: Option<&DiagnosticsStore>,
     system_info: Option<&SystemInfo>,
     adapter_info: Option<&RenderAdapterInfo>,
     cpu_threads: &[f32],
     cpu_work_ms_per_frame: Option<f64>,
-    fallback_fps: f32,
     gpu_metrics: &GpuMetrics,
     app_vram_allocated: Option<u64>,
     app_vram_reserved: Option<u64>,
 ) -> String {
-    let fps = diagnostics
-        .and_then(|store| store.get(&FrameTimeDiagnosticsPlugin::FPS))
-        .and_then(|diagnostic| diagnostic.smoothed())
-        .unwrap_or(f64::from(fallback_fps));
-    let average_fps = diagnostics
-        .and_then(|store| store.get(&FrameTimeDiagnosticsPlugin::FPS))
-        .and_then(|diagnostic| diagnostic.average())
-        .unwrap_or(fps);
-    let frame_ms = diagnostics
-        .and_then(|store| store.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME))
-        .and_then(|diagnostic| diagnostic.smoothed())
-        .or_else(|| (fps > 0.0).then_some(1000.0 / fps));
-    let frame_time = frame_ms
-        .map(|milliseconds| format!("{milliseconds:.2} ms"))
-        .unwrap_or_else(|| "N/A".to_string());
+    let (frame_summary, frame_tails) = frame_window_stats(frame_history).map_or_else(
+        || ("Collecting samples...".to_string(), "".to_string()),
+        |(latest, avg, p99, max)| {
+            (
+                format!("{:.0} FPS avg | last {latest:.2} ms | avg {avg:.2} ms", 1000.0 / avg),
+                format!("P99 {p99:.2} ms | max {max:.2} ms | {} frames", frame_history.len()),
+            )
+        },
+    );
 
     let app_cpu = diagnostics
         .and_then(|store| store.get(&SystemInformationDiagnosticsPlugin::PROCESS_CPU_USAGE))
@@ -7515,32 +7676,33 @@ fn build_advanced_stats_text(
     } else {
         format!("{} logical threads", cpu_threads.len())
     };
-    let thread_lines = format_cpu_thread_lines(cpu_threads);
+    let host_peak = cpu_threads
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, load)| load.is_finite())
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(cpu, usage)| format!("CPU {cpu:02} {usage:.0}% (system-wide)"))
+        .unwrap_or_else(|| "sampling...".to_string());
     let cpu_work = cpu_work_ms_per_frame
-        .map(|milliseconds| format!("{milliseconds:.2} ms/frame (aggregate)"))
+        .map(|milliseconds| format!("{milliseconds:.2} ms/frame across threads"))
         .unwrap_or_else(|| "sampling...".to_string());
 
     let gpu_name = adapter_info
         .map(|info| sanitize_ascii(&info.name, 44))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "GPU".to_string());
-    let gpu_ms = diagnostics
-        .map(crate::render_engine::timestamped_gpu_span_ms)
-        .unwrap_or_default();
-    let gpu_usage = match (gpu_metrics.busy_percent, gpu_ms > 0.0, frame_ms) {
-        (Some(usage), true, _) => {
-            let engine = gpu_metrics
-                .busy_engine
-                .as_deref()
-                .map(|engine| format!(" {engine}"))
-                .unwrap_or_default();
+    let gpu_usage = gpu_metrics.busy_percent.map_or_else(
+        || "N/A".to_string(),
+        |usage| {
+            let engine = gpu_metrics.busy_engine.as_deref().unwrap_or("");
             let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
-            format!("{usage}%{engine} ({source}) | {gpu_ms:.2} ms timestamped spans")
-        }
-        (Some(usage), false, _) => format!("{usage}% | timestamped spans N/A"),
-        (None, true, _) => format!("utilization N/A | {gpu_ms:.2} ms timestamped spans"),
-        (None, false, _) => "N/A".to_string(),
-    };
+            format!("{usage}% {engine} ({source})")
+        },
+    );
+    let update_wall = update_wall_ms.map_or_else(|| "N/A".to_string(), |ms| format!("{ms:.2} ms"));
+    let render_cpu = top_render_scopes(diagnostics, "/elapsed_cpu", 1);
+    let render_gpu = top_render_scopes(diagnostics, "/elapsed_gpu", 2);
     let app_vram = match (app_vram_allocated, app_vram_reserved) {
         (Some(allocated), Some(reserved)) => format!(
             "App {} allocated / {} reserved",
@@ -7559,9 +7721,15 @@ fn build_advanced_stats_text(
         _ => "System VRAM N/A".to_string(),
     };
 
-    let requested_engine = settings.render_engine_mode().as_str();
-    let active_engine = crate::render_engine::active_mode().as_str();
-    let rt_enabled = crate::render_engine::rt_active();
+    let engine = crate::render_engine::active_mode().as_str();
+    let terrain = if crate::render_engine::lightweight_terrain_for(settings) {
+        "Lite"
+    } else {
+        "PBR"
+    };
+    let render_distance = settings.render_distance;
+    let post_fx = settings.post_process_preset;
+    let shadow_lod = settings.shadow_budget;
     let fsr_enabled = crate::render_engine::fsr_active_for(settings);
     let fsr_status = if fsr_enabled {
         format!(
@@ -7573,61 +7741,58 @@ fn build_advanced_stats_text(
     } else {
         "OFF".to_string()
     };
-    let shader_status = if shader_state.enabled {
+    let shader_status = if settings.active_shader_effects() != 0 {
+        shader_state.profile.as_str()
+    } else {
+        "effects off"
+    };
+    let monitor_mode = monitor
+        .map(monitor_output_label)
+        .unwrap_or_else(|| "N/A".to_string());
+    let (output, present) = window.map_or_else(
+        || ("N/A".to_string(), "N/A".to_string()),
+        |window| {
+            (
+                format!("{}x{}", window.physical_width(), window.physical_height()),
+                format!("{:?}", window.present_mode),
+            )
+        },
+    );
+    let chunk_jobs = if benchmark_active {
+        "paused in benchmark".to_string()
+    } else if let Some(streamer) = streamer {
         format!(
-            "ON | requested {} | active {}",
-            settings.shader_profile,
-            shader_state.profile.as_str()
+            "{} workers | {} in flight | {} ready",
+            streamer.worker_count,
+            streamer.pending.len() + streamer.rebuilding.len(),
+            streamer.ready_count() + streamer.ready_rebuild_count(),
         )
     } else {
-        format!("OFF | requested {}", settings.shader_profile)
+        "N/A".to_string()
     };
-    let display = monitor
-        .map(monitor_output_label)
-        .unwrap_or_else(|| "Display N/A".to_string());
-    let frame_cap = settings.frame_limit_label();
+    let cap = settings.frame_limit_label();
+    let mode = if benchmark_active { "BENCHMARK" } else { "LIVE" };
 
     format!(
-        "FRAME  FPS {fps:.0} (avg {average_fps:.0})  |  {frame_time}  |  cap {frame_cap}\n\
-         DISPLAY  {display}\n\
-         CPU  {cpu_name}  |  App {app_cpu}  |  System {system_cpu}  |  {thread_count}\n\
+        "{mode}  {frame_summary}\n\
+         {frame_tails}\n\
+         OUTPUT  {output} | monitor {monitor_mode}\n\
+         PRESENT  {present} requested | cap {cap}\n\
+         UPDATE  {update_wall} wall (last completed Update)\n\
+         RENDER CPU  {render_cpu}\n\
+         RENDER GPU  {render_gpu}\n\
+         Spans can overlap; present wait is not measured.\n\
+         CPU  {cpu_name} | {thread_count}\n\
          CPU WORK  {cpu_work}\n\
-         CPU THREADS  host utilization\n\
-         {thread_lines}\n\
-         GPU  {gpu_name}  |  Utilization {gpu_usage}\n\
-         MEMORY  RAM {app_ram} app / {system_ram} system of {total_ram}\n\
-         VRAM  {app_vram}  |  {system_vram}\n\
-         ENGINE  requested {requested_engine}  |  active {active_engine}\n\
-         RAY TRACING  enabled {}  |  hardware supported {}\n\
-         SHADERS  {shader_status}\n\
-         FSR  enabled {fsr_enabled}  |  {fsr_status}",
-        if rt_enabled { "true" } else { "false" },
-        if crate::render_engine::rt_hardware_supported() {
-            "true"
-        } else {
-            "false"
-        },
+         CPU LOAD  App {app_cpu} | Host {system_cpu} | Peak {host_peak}\n\
+         GPU  {gpu_name} | Busy {gpu_usage}\n\
+         RAM  {app_ram} app | {system_ram} host of {total_ram}\n\
+         VRAM  {app_vram} | {system_vram}\n\
+         ENGINE  {engine} | Terrain {terrain} | {render_distance} chunks\n\
+         CHUNK JOBS  {chunk_jobs}\n\
+         FX  {post_fx:?} | Shaders {shader_status} | Shadow LOD {shadow_lod:?}\n\
+         FSR  {fsr_status}",
     )
-}
-
-fn format_cpu_thread_lines(usage_percent: &[f32]) -> String {
-    if usage_percent.is_empty() {
-        return "  Waiting for per-thread CPU samples...".to_string();
-    }
-
-    usage_percent
-        .chunks(4)
-        .enumerate()
-        .map(|(row, values)| {
-            values
-                .iter()
-                .enumerate()
-                .map(|(column, usage)| format!("CPU {:02} {:>3.0}%", row * 4 + column, usage))
-                .collect::<Vec<_>>()
-                .join("  |  ")
-        })
-        .collect::<Vec<_>>()
-        .join("\n         ")
 }
 
 fn is_4k_output(width: u32, height: u32) -> bool {

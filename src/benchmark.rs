@@ -6,7 +6,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     time::Real,
-    render::renderer::{RenderAdapterInfo, RenderDevice},
+    render::renderer::RenderAdapterInfo,
     window::{CursorGrabMode, CursorOptions, Monitor, PrimaryMonitor, PrimaryWindow, Window},
 };
 use std::{
@@ -152,7 +152,7 @@ struct BenchmarkGlassPanel;
 pub(super) struct TelemetryParams<'w, 's> {
     diagnostics: Option<Res<'w, DiagnosticsStore>>,
     system_info: Option<Res<'w, SystemInfo>>,
-    render_device: Option<Res<'w, RenderDevice>>,
+    fps_tracker: Res<'w, crate::ui_hud::FpsTracker>,
     adapter_info: Option<Res<'w, RenderAdapterInfo>>,
     gpu_telemetry: Res<'w, GpuTelemetry>,
     primary_monitor: Query<'w, 's, &'static Monitor, With<PrimaryMonitor>>,
@@ -726,15 +726,13 @@ fn sample_telemetry(samples: &mut Measurements, telemetry: &TelemetryParams) {
         }
     }
 
-    if let Some(device) = telemetry.render_device.as_deref() {
-        if let Some(report) = device.wgpu_device().generate_allocator_report() {
-            samples
-                .vram_allocated_bytes
-                .push(report.total_allocated_bytes);
-            samples
-                .vram_reserved_bytes
-                .push(report.total_reserved_bytes);
-        }
+    // Reuse the same low-frequency sampler as F3 instead of querying the
+    // allocator again from inside the benchmark's measurement path.
+    if let Some(bytes) = telemetry.fps_tracker.cached_vram_alloc_bytes {
+        samples.vram_allocated_bytes.push(bytes);
+    }
+    if let Some(bytes) = telemetry.fps_tracker.cached_vram_reserved_bytes {
+        samples.vram_reserved_bytes.push(bytes);
     }
 }
 

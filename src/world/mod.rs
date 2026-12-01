@@ -18,7 +18,7 @@ pub use fluid::{FluidSimulationClock, FluidTickResult};
 pub use generated_texture_map::GENERATED_BLOCK_TEXTURE_PATHS;
 pub use mesh::{
     build_chunk_mesh, build_chunk_mesh_with_borders, collision_top, ChunkBorders, ChunkMesh,
-    ChunkMeshes, ChunkRtSourceMesh, ChunkWaterMesh,
+    ChunkMeshes, ChunkRtSourceMesh, ChunkWaterMesh, PreparedChunkMesh,
 };
 pub(crate) use mesh::build_emissive_block_mesh;
 #[allow(unused_imports)]

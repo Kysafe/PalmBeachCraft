@@ -9,16 +9,20 @@ pub struct GpuMetrics {
     pub vram_total_bytes: Option<u64>,
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+use std::{
+    sync::{mpsc, Mutex},
+    thread,
+};
+
 #[derive(Resource, Default)]
 pub struct GpuTelemetry {
     poll_elapsed: f32,
     metrics: GpuMetrics,
-    #[cfg(windows)]
-    windows_query: Option<WindowsGpuQuery>,
-    #[cfg(windows)]
-    last_windows_error: Option<u32>,
-    #[cfg(windows)]
-    windows_init_failed: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    worker: Option<TelemetryWorker>,
+    #[cfg(any(windows, target_os = "linux"))]
+    worker_failed: bool,
 }
 
 impl GpuTelemetry {
@@ -26,28 +30,96 @@ impl GpuTelemetry {
         &self.metrics
     }
 
+    /// Check the cached response without blocking the frame. PDH and DRM IO
+    /// run on a single dedicated worker only when the HUD/benchmark requests it.
     pub fn poll_if_due(&mut self, delta_secs: f32) {
         self.poll_elapsed += delta_secs.max(0.0);
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(worker) = &mut self.worker {
+            let response = worker.results.get_mut().map(|receiver| receiver.try_recv());
+            match response {
+                Ok(Ok(metrics)) => {
+                    self.metrics = metrics;
+                    worker.in_flight = false;
+                }
+                Ok(Err(mpsc::TryRecvError::Empty)) => {}
+                _ => {
+                    self.worker_failed = true;
+                    self.metrics = GpuMetrics::default();
+                    self.worker = None;
+                }
+            }
+        }
         if self.poll_elapsed < 0.5 {
             return;
         }
         self.poll_elapsed %= 0.5;
-
-        #[cfg(windows)]
-        {
-            self.metrics = self.poll_windows();
-        }
-        #[cfg(target_os = "linux")]
-        {
-            self.metrics = poll_linux_drm();
-        }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            self.metrics = GpuMetrics::default();
+        #[cfg(any(windows, target_os = "linux"))]
+        if !self.worker_failed {
+            if self.worker.is_none() {
+                match TelemetryWorker::spawn() {
+                    Ok(worker) => self.worker = Some(worker),
+                    Err(error) => {
+                        bevy::log::warn!("Could not start GPU telemetry worker: {error}");
+                        self.worker_failed = true;
+                    }
+                }
+            }
+            if let Some(worker) = &mut self.worker {
+                if !worker.in_flight && worker.requests.try_send(()).is_ok() {
+                    worker.in_flight = true;
+                }
+            }
         }
     }
+}
 
-    #[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+struct TelemetryWorker {
+    requests: mpsc::SyncSender<()>,
+    results: Mutex<mpsc::Receiver<GpuMetrics>>,
+    in_flight: bool,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl TelemetryWorker {
+    fn spawn() -> std::io::Result<Self> {
+        let (requests, request_rx) = mpsc::sync_channel(1);
+        let (result_tx, results) = mpsc::sync_channel(1);
+        // Dropping the request sender on shutdown allows the detached thread to exit.
+        let _worker = thread::Builder::new()
+            .name("pbc-gpu-telemetry".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                let mut poller = WindowsPoller::default();
+                while request_rx.recv().is_ok() {
+                    #[cfg(windows)]
+                    let metrics = poller.poll_windows();
+                    #[cfg(target_os = "linux")]
+                    let metrics = poll_linux_drm();
+                    if result_tx.send(metrics).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests,
+            results: Mutex::new(results),
+            in_flight: false,
+        })
+    }
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowsPoller {
+    windows_query: Option<WindowsGpuQuery>,
+    last_windows_error: Option<u32>,
+    windows_init_failed: bool,
+}
+
+#[cfg(windows)]
+impl WindowsPoller {
     fn poll_windows(&mut self) -> GpuMetrics {
         use bevy::log::warn;
 
