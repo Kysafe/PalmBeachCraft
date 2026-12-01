@@ -387,6 +387,7 @@ pub enum OptionId {
     GraphicsApi,
     RenderEngine,
     Fsr,
+    FsrVersion,
     MotionBlur,
     Resolution,
     DisplayMode,
@@ -1184,11 +1185,12 @@ pub fn setup_ui(
                 .with_children(|grid| {
                     let g_rows: &[(OptionId, OptionId)] = &[
                         (OptionId::GraphicsApi, OptionId::RenderEngine),
-                        (OptionId::Fsr, OptionId::MotionBlur),
-                        (OptionId::Shadows, OptionId::Bloom),
-                        (OptionId::Resolution, OptionId::DisplayMode),
-                        (OptionId::FrameLimit, OptionId::ShaderProfile),
-                        (OptionId::PbrFormat, OptionId::AmbientLight),
+                        (OptionId::FsrVersion, OptionId::Fsr),
+                        (OptionId::MotionBlur, OptionId::Shadows),
+                        (OptionId::Bloom, OptionId::Resolution),
+                        (OptionId::DisplayMode, OptionId::FrameLimit),
+                        (OptionId::ShaderProfile, OptionId::PbrFormat),
+                        (OptionId::AmbientLight, OptionId::Gamma),
                     ];
                     for &(left, right) in g_rows {
                         grid.spawn(Node {
@@ -3808,23 +3810,14 @@ fn format_option_label(
             )
         }
         OptionId::Fsr => {
-            let fsr = s.fsr_mode_enum();
-            if s.any_rt_requested() {
-                if fsr == crate::settings::FsrMode::Off {
-                    format!(
-                        "PalmBeachFSR: Off [{}]",
-                        tr(lang, "Rec: ON", "Zalecane")
-                    )
-                } else {
-                    format!(
-                        "PalmBeachFSR: {} [{}]",
-                        fsr.short_label(),
-                        tr(lang, "RT Rec", "RT")
-                    )
-                }
-            } else {
-                format!("PalmBeachFSR: {}", fsr.short_label())
-            }
+            format!("Preset FSR: {}", s.fsr_mode_enum().short_label())
+        }
+        OptionId::FsrVersion => {
+            format!(
+                "{}: {}",
+                tr(lang, "FSR Version", "Wersja FSR"),
+                s.fsr_version_enum().label()
+            )
         }
         OptionId::MotionBlur => {
             let suffix = if crate::render_engine::fsr_active_for(s) {
@@ -4332,6 +4325,7 @@ pub fn options_actions(
                         draft.step_render_engine(forward);
                     }
                     OptionId::Fsr => draft.step_fsr_mode(forward),
+                    OptionId::FsrVersion => draft.step_fsr_version(forward),
                     OptionId::MotionBlur => draft.step_motion_blur(forward),
                     OptionId::Resolution => draft.step_resolution(forward),
                     OptionId::DisplayMode => draft.fullscreen = !draft.fullscreen,
@@ -5095,6 +5089,318 @@ pub fn update_stone_buttons(
                 }
             }
         }
+    }
+}
+
+// ---------- Opisy opcji (tooltip podążający za kursorem) ----------
+
+/// Nakładka z opisem najechanej opcji (spawnowana na końcu `setup_mc_panels`,
+/// żeby zawsze rysowała się nad panelami).
+#[derive(Component)]
+pub struct OptionTooltip;
+
+/// Jednozdaniowy opis tego, co robi AKTUALNIE wybrana wartość opcji.
+pub fn option_description(id: OptionId, s: &GameSettings) -> String {
+    use crate::settings::{FsrMode, FsrVersion, RenderEngineMode};
+    let lang = s.ui_language();
+    let desc: &str = match id {
+        OptionId::GraphicsApi => tr(
+            lang,
+            "Rendering backend: Vulkan is fastest; DX12/OpenGL need a restart.",
+            "Backend renderingu: Vulkan najszybszy; DX12/OpenGL wymagają restartu.",
+        ),
+        OptionId::RenderEngine => match s.render_engine_mode() {
+            RenderEngineMode::Raster => tr(
+                lang,
+                "Classic raster rendering — fastest, no ray-traced light.",
+                "Klasyczne rysowanie — najszybsze, bez światła RT.",
+            ),
+            RenderEngineMode::UltraPerformance => tr(
+                lang,
+                "Toaster mode: shadows and shader effects off for maximum FPS.",
+                "Tryb pod tostery: cienie i efekty wyłączone, maksymalny FPS.",
+            ),
+            RenderEngineMode::Raytracing => tr(
+                lang,
+                "Solari Raytracing — real-time GI and shadows (use FSR preset!).",
+                "Solari Raytracing — GI i cienie w czasie rzeczywistym (włącz preset FSR!).",
+            ),
+            RenderEngineMode::Pathtracing => tr(
+                lang,
+                "Solari Pathtracing — best light quality, very GPU-heavy.",
+                "Solari Pathtracing — najlepsze światło, bardzo obciąża GPU.",
+            ),
+        },
+        OptionId::FsrVersion => match s.fsr_version_enum() {
+            FsrVersion::V1 => tr(
+                lang,
+                "FSR 1.0: spatial 4-tap upscale — cheapest, no frame history.",
+                "FSR 1.0: przestrzenne 4-tap — najtańsze, bez historii klatek.",
+            ),
+            FsrVersion::V2 => tr(
+                lang,
+                "FSR 2.3.4: temporal AMD upscaler; without SDK = EASU 12-tap spatial.",
+                "FSR 2.3.4: temporalny AMD; bez SDK = przestrzenne EASU 12-tap.",
+            ),
+            FsrVersion::V3 => tr(
+                lang,
+                "FSR 3.1.6: newer temporal AMD; without SDK = EASU + sharpening pass.",
+                "FSR 3.1.6: nowszy temporalny AMD; bez SDK = EASU + pass wyostrzający.",
+            ),
+            FsrVersion::V4 => tr(
+                lang,
+                "FSR 4.1.2: ML upscaling (FP8/INT8/Lite per GPU); without SDK = heaviest 2-pass.",
+                "FSR 4.1.2: upscaling ML (FP8/INT8/Lite wg GPU); bez SDK = najcięższy 2-pass.",
+            ),
+        },
+        OptionId::Fsr => match s.fsr_mode_enum() {
+            FsrMode::Off => tr(
+                lang,
+                "Upscaling off — native resolution, heaviest for the GPU.",
+                "Upscaling wyłączony — natywna rozdzielczość, najcięższa dla GPU.",
+            ),
+            FsrMode::UltraQuality => tr(
+                lang,
+                "Render at 77% resolution — almost native sharpness, small FPS gain.",
+                "Render 77% rozdzielczości — prawie natywna ostrość, mały skok FPS.",
+            ),
+            FsrMode::Quality => tr(
+                lang,
+                "Render at 67% resolution — best quality/FPS balance (recommended for RT).",
+                "Render 67% rozdzielczości — najlepszy balans jakości i FPS (zalecane do RT).",
+            ),
+            FsrMode::Balanced => tr(
+                lang,
+                "Render at 59% resolution — clearly more FPS, slight softness.",
+                "Render 59% rozdzielczości — wyraźnie więcej FPS, lekka miękkość.",
+            ),
+            FsrMode::Performance => tr(
+                lang,
+                "Render at 50% resolution — a lot of FPS, visible blur in motion.",
+                "Render 50% rozdzielczości — dużo FPS, widoczne rozmycie w ruchu.",
+            ),
+            FsrMode::UltraPerformance => tr(
+                lang,
+                "Render at 33% resolution — maximum FPS, heavy detail loss.",
+                "Render 33% rozdzielczości — maksymalny FPS, duża utrata detali.",
+            ),
+        },
+        OptionId::MotionBlur => tr(
+            lang,
+            "Camera motion blur — filmic smear when turning (Medium recommended).",
+            "Rozmycie ruchu kamery — filmowy efekt przy obrocie (zalecane Medium).",
+        ),
+        OptionId::Resolution => tr(
+            lang,
+            "Game window / output resolution.",
+            "Rozdzielczość okna / wyjścia gry.",
+        ),
+        OptionId::DisplayMode => tr(
+            lang,
+            "Windowed vs borderless fullscreen.",
+            "Okno vs pełny ekran.",
+        ),
+        OptionId::FrameLimit => tr(
+            lang,
+            "FPS cap — 240 FPS recommended; VSync adds input lag.",
+            "Limit klatek — zalecane 240 FPS; VSync dodaje opóźnienie wejścia.",
+        ),
+        OptionId::Shadows => tr(
+            lang,
+            "Sun shadows — OFF gives a large FPS boost.",
+            "Cienie słoneczne — OFF daje duży zastrzyk FPS.",
+        ),
+        OptionId::Bloom => tr(
+            lang,
+            "Glow around bright light sources (torches, lava, sky).",
+            "Poświata wokół jasnych źródeł (pochodnie, lava, niebo).",
+        ),
+        OptionId::AmbientLight => tr(
+            lang,
+            "Global ambient light level; 100% = default brightness.",
+            "Globalne światło ambient; 100% = domyślna jasność.",
+        ),
+        OptionId::Gamma => tr(
+            lang,
+            "Image brightness gamma.",
+            "Gamma jasności obrazu.",
+        ),
+        OptionId::ShaderProfile => tr(
+            lang,
+            "Shader quality tier — Ultra prettiest, Low fastest.",
+            "Jakość shaderów — Ultra najładniejsze, Low najszybsze.",
+        ),
+        OptionId::PbrFormat => tr(
+            lang,
+            "PBR texture format for resource packs (Auto detects labPBR/seusPBR).",
+            "Format PBR tekstur dla paczek zasobów (Auto wykrywa labPBR/seusPBR).",
+        ),
+        OptionId::RenderDistance => tr(
+            lang,
+            "Chunk render distance — more chunks = nicer view, slower FPS.",
+            "Zasięg chunków — więcej = ładniejszy widok, wolniejsze FPS.",
+        ),
+        OptionId::Fov => tr(
+            lang,
+            "Camera field of view.",
+            "Pole widzenia kamery.",
+        ),
+        OptionId::GameMode => tr(
+            lang,
+            "Survival or Creative for the current world.",
+            "Survival albo Creative w bieżącym świecie.",
+        ),
+        OptionId::Language => tr(
+            lang,
+            "UI language.",
+            "Język interfejsu.",
+        ),
+        OptionId::DaySpeed => tr(
+            lang,
+            "Day/night cycle speed.",
+            "Prędkość cyklu dnia i nocy.",
+        ),
+        OptionId::ResourcePack => tr(
+            lang,
+            "Active resource pack (textures/models).",
+            "Aktywna paczka zasobów (tekstury/modele).",
+        ),
+        OptionId::ShaderPack => tr(
+            lang,
+            "Master switch for built-in shader effects.",
+            "Główny przełącznik wbudowanych efektów shaderowych.",
+        ),
+        OptionId::SunshaftsSamples => tr(
+            lang,
+            "Sun shafts quality — more samples = smoother, slower.",
+            "Jakość promieni słońca — więcej próbek = ładniej, wolniej.",
+        ),
+        OptionId::SunshaftsBlur => tr(
+            lang,
+            "Softness of god rays.",
+            "Miękkość promieni słońca.",
+        ),
+        OptionId::CloudVoronoi | OptionId::CloudPerlin => tr(
+            lang,
+            "Cloud detail level — higher = prettier, slower.",
+            "Detal chmur — wyższy = ładniejsze, wolniejsze.",
+        ),
+        OptionId::CloudDensity | OptionId::CloudThreshold => tr(
+            lang,
+            "Cloud coverage/density shaping.",
+            "Kształtowanie pokrycia/gęstości chmur.",
+        ),
+        OptionId::CausticsThreshold | OptionId::CausticsBrightness | OptionId::CausticsSpeed => {
+            tr(
+                lang,
+                "Underwater caustics look (threshold/brightness/speed).",
+                "Wygląd kaustyki pod wodą (próg/jasność/prędkość).",
+            )
+        }
+        OptionId::Sound | OptionId::MasterVolume => tr(
+            lang,
+            "Master volume of all game audio.",
+            "Głośność ogólna całego dźwięku gry.",
+        ),
+        OptionId::MusicEnabled => tr(
+            lang,
+            "Music on/off.",
+            "Muzyka wł/wył.",
+        ),
+        OptionId::MusicVolume => tr(
+            lang,
+            "Music volume.",
+            "Głośność muzyki.",
+        ),
+        OptionId::SfxVolume => tr(
+            lang,
+            "Sound effects volume (blocks, steps, mobs).",
+            "Głośność efektów (bloki, kroki, moby).",
+        ),
+        OptionId::AmbientVolume => tr(
+            lang,
+            "Ambient sounds volume (wind, caves).",
+            "Głośność dźwięków otoczenia (wiatr, jaskinie).",
+        ),
+        OptionId::MusicAlbum => tr(
+            lang,
+            "Soundtrack album selection.",
+            "Wybór albumu ze ścieżką dźwiękową.",
+        ),
+        OptionId::NextTrack => tr(
+            lang,
+            "Skip to the next music track.",
+            "Przeskakuje do następnego utworu.",
+        ),
+        OptionId::ChunkThreads => tr(
+            lang,
+            "Worker threads for world generation (0 = auto).",
+            "Wątki generowania świata (0 = auto).",
+        ),
+        OptionId::DeferChunkUpdates => tr(
+            lang,
+            "Defer chunk rebuilds while chunks stream in — smoother FPS.",
+            "Odkłada przebudowę chunków podczas wczytywania — płynniejsze FPS.",
+        ),
+        OptionId::ShaderEffect(effect) => {
+            let (en, pl) = effect.labels();
+            return format!(
+                "{} {}",
+                tr(lang, "Effect:", "Efekt:"),
+                tr(lang, en, pl)
+            );
+        }
+    };
+    desc.to_string()
+}
+
+/// Wyświetla `option_description` pod kursorem dla najechanego przycisku opcji.
+#[allow(deprecated)]
+pub fn update_option_tooltip(
+    settings: Res<RuntimeSettings>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    btns: Query<(&Interaction, &OptionAction)>,
+    mut tip: Query<(&mut Text, &mut Visibility, &mut Node), With<OptionTooltip>>,
+) {
+    let Ok((mut text, mut vis, mut node)) = tip.single_mut() else {
+        return;
+    };
+    let hovered_id = btns.iter().find_map(|(interaction, action)| {
+        if !matches!(**interaction, Interaction::Hovered | Interaction::Pressed) {
+            return None;
+        }
+        match action {
+            OptionAction::Cycle(id) => Some(*id),
+            _ => None,
+        }
+    });
+    let Some(id) = hovered_id else {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+    let desc = option_description(id, &settings.0);
+    if text.0 != desc {
+        text.0 = desc;
+    }
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    if let Some(cursor) = window.cursor_position() {
+        let mut x = cursor.x + 18.0;
+        let mut y = cursor.y + 22.0;
+        if x + 440.0 > window.width() {
+            x = (cursor.x - 458.0).max(4.0);
+        }
+        if y + 96.0 > window.height() {
+            y = (cursor.y - 100.0).max(4.0);
+        }
+        node.left = Val::Px(x);
+        node.top = Val::Px(y);
+    }
+    if *vis != Visibility::Visible {
+        *vis = Visibility::Visible;
     }
 }
 

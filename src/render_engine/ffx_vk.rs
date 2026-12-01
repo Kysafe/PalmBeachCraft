@@ -865,6 +865,8 @@ mod imp {
         pending_reset: bool,
         warmup_frames: u8,
         provider_name: String,
+        /// Wersja providera, o którą prosiliśmy przy tworzeniu kontekstu.
+        requested_version: u32,
     }
 
     struct FfxRuntimeInner {
@@ -872,6 +874,8 @@ mod imp {
         vk_ctx: VkDeviceContext,
         api: FfxFunctionTable,
         wgpu_device: wgpu::Device,
+        /// Wersje providera (id, nazwa) zapytane z runtime przy starcie.
+        versions: Vec<(u64, String)>,
     }
 
     // SAFETY: Access to `FfxRuntimeInner` is serialized through `Mutex<FfxRuntimeInner>`.
@@ -904,6 +908,7 @@ mod imp {
             active_render_size: UVec2,
             upscale_size: UVec2,
             quiet: bool,
+            requested_version: u32,
         ) -> Option<FfxViewContext> {
             self.wait_gpu_idle();
 
@@ -914,7 +919,7 @@ mod imp {
                         type_: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,
                         p_next: ptr::null_mut(),
                     },
-                    version: FFX_UPSCALER_VERSION,
+                    version: requested_version,
                 };
 
                 let mut backend_desc = FfxCreateBackendVkDesc {
@@ -947,8 +952,20 @@ mod imp {
                 };
 
                 let mut handle: FfxContext = ptr::null_mut();
-                let rc =
+                let mut used_version = requested_version;
+                let mut rc =
                     (self.api.create_context)(&mut handle, &mut create_desc.header, ptr::null());
+                if (rc != FFX_API_RETURN_OK || handle.is_null())
+                    && requested_version != FFX_UPSCALER_VERSION
+                {
+                    warn!(
+                        "PalmBeachFSR: ffxCreateContext 0x{rc:08x} for requested upscaler version 0x{requested_version:08x} — retrying default 0x{FFX_UPSCALER_VERSION:08x}"
+                    );
+                    version_desc.version = FFX_UPSCALER_VERSION;
+                    used_version = FFX_UPSCALER_VERSION;
+                    handle = ptr::null_mut();
+                    rc = (self.api.create_context)(&mut handle, &mut create_desc.header, ptr::null());
+                }
                 if rc != FFX_API_RETURN_OK || handle.is_null() {
                     warn!(
                         "PalmBeachFSR: ffxCreateContext failed with return code 0x{rc:08x} for {:?} -> {:?}",
@@ -997,6 +1014,7 @@ mod imp {
                     pending_reset: true,
                     warmup_frames: PREPASS_WARMUP_FRAMES,
                     provider_name,
+                    requested_version: used_version,
                 })
             }
         }
@@ -1152,7 +1170,8 @@ mod imp {
 
             let upscale_size = UVec2::splat(PREWARM_DIM);
             let initial_render = UVec2::splat(198);
-            let Some(mut temp_ctx) = self.create_view_context(initial_render, upscale_size, true)
+            let Some(mut temp_ctx) =
+                self.create_view_context(initial_render, upscale_size, true, FFX_UPSCALER_VERSION)
             else {
                 return;
             };
@@ -1357,6 +1376,7 @@ mod imp {
                 vk_ctx,
                 api,
                 wgpu_device,
+                versions,
             };
             inner.prewarm_presets(render_queue, render_adapter, &label);
 
@@ -1364,6 +1384,23 @@ mod imp {
                 inner: Arc::new(Mutex::new(inner)),
             };
             Some((runtime, label))
+        }
+
+        /// Mapuje nazwę wersji providera (np. `"2.3.4"`) na id z `ffxQuery(GetVersions)`.
+        /// `None` albo nieznana nazwa ⇒ domyślne id SDK (dotychczasowe zachowanie).
+        pub fn resolve_version_id(&self, name: Option<&str>) -> u32 {
+            let Ok(guard) = self.inner.lock() else {
+                return FFX_UPSCALER_VERSION;
+            };
+            let Some(name) = name else {
+                return FFX_UPSCALER_VERSION;
+            };
+            guard
+                .versions
+                .iter()
+                .find(|(_, n)| n.trim().eq_ignore_ascii_case(name))
+                .and_then(|(id, _)| u32::try_from(*id).ok())
+                .unwrap_or(FFX_UPSCALER_VERSION)
         }
 
         /// Synchronizes `FfxViewContext`s from a single-threaded `ExtractSchedule` exclusive
@@ -1376,7 +1413,7 @@ mod imp {
         ///   destroying in-flight pipelines or overwriting weight upload buffers).
         pub fn sync_views(
             &self,
-            desired_views: &[(Entity, UVec2, UVec2)],
+            desired_views: &[(Entity, UVec2, UVec2, u32)],
             live_cameras: &EntityHashSet,
         ) {
             let Ok(mut guard) = self.inner.lock() else {
@@ -1398,7 +1435,7 @@ mod imp {
             }
 
             for (entity, ctx) in guard.views.iter_mut() {
-                let is_active = desired_views.iter().any(|(e, _, _)| e == entity);
+                let is_active = desired_views.iter().any(|(e, _, _, _)| e == entity);
                 if !is_active {
                     ctx.warmup_frames = PREPASS_WARMUP_FRAMES;
                     ctx.pending_reset = true;
@@ -1407,7 +1444,7 @@ mod imp {
                 }
             }
 
-            for &(entity, render_size, upscale_size) in desired_views {
+            for &(entity, render_size, upscale_size, wanted_version) in desired_views {
                 enum Action {
                     None,
                     PresetChanged,
@@ -1421,6 +1458,10 @@ mod imp {
                             || render_size.x > existing.max_render_size.x
                             || render_size.y > existing.max_render_size.y =>
                     {
+                        Action::Recreate
+                    }
+                    // Zmiana wersji FSR (2.3.4 / 3.1.6 / 4.1.2) = nowy kontekst providera.
+                    Some(existing) if existing.requested_version != wanted_version => {
                         Action::Recreate
                     }
                     Some(existing) if existing.active_render_size != render_size => {
@@ -1446,7 +1487,7 @@ mod imp {
                             guard.destroy_view_context(old_ctx);
                         }
                         if let Some(new_ctx) =
-                            guard.create_view_context(render_size, upscale_size, false)
+                            guard.create_view_context(render_size, upscale_size, false, wanted_version)
                         {
                             guard.views.insert(entity, new_ctx);
                         }

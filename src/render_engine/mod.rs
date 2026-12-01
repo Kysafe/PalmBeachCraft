@@ -26,7 +26,7 @@ use bevy::{
     },
 };
 use crate::{
-    settings::{FsrMode, GameSettings, RenderEngineMode, ShaderEffect},
+    settings::{FsrMode, FsrVersion, GameSettings, RenderEngineMode, ShaderEffect},
     shader_pack::ShaderPackState,
     RayTracingConfig,
 };
@@ -190,7 +190,8 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
         }
     }
 
-    let ffx_temporal = use_fsr && rt_active() && fsr::ffx_active();
+    let ffx_temporal =
+        use_fsr && fsr::ffx_active() && settings.fsr_version_enum() != FsrVersion::V1;
 
     camera.insert(ContrastAdaptiveSharpening {
         sharpening_strength: if ffx_temporal {
@@ -208,6 +209,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
             fsr_mode.scale(),
             base_strength.max(0.42),
             ffx_temporal,
+            settings.fsr_version_enum(),
         ));
         if ffx_temporal {
             camera.insert((DepthPrepass, MotionVectorPrepass, TemporalJitter::default()));
@@ -271,8 +273,9 @@ fn sync_post_settings(
         0.3
     };
     let fsr_mode = settings.0.fsr_mode_enum();
+    let fsr_version = settings.0.fsr_version_enum();
     let use_fsr = fsr_active_for(&settings.0);
-    let ffx_temporal = use_fsr && eff_mode.uses_solari_gi() && fsr::ffx_active();
+    let ffx_temporal = use_fsr && fsr::ffx_active() && fsr_version != FsrVersion::V1;
     let aa = settings.0.anti_aliasing.to_ascii_lowercase();
     let want_taa = eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
     let want_smaa = aa != "off" && !want_taa && !ffx_temporal;
@@ -341,10 +344,12 @@ fn sync_post_settings(
                 existing.sharpness = sharpness;
                 if (existing.scale - scale).abs() > 0.005
                     || existing.temporal_ffx != ffx_temporal
+                    || existing.version != fsr_version
                     || rt_changed
                 {
                     existing.scale = scale;
                     existing.temporal_ffx = ffx_temporal;
+                    existing.version = fsr_version;
                     existing.reset = true;
                 }
             } else {
@@ -352,6 +357,7 @@ fn sync_post_settings(
                     scale,
                     sharpness,
                     ffx_temporal,
+                    fsr_version,
                 ));
             }
         } else if fsr.is_some() {

@@ -22,6 +22,7 @@ use crate::{AppScreen, GameSession, MenuState};
 const BTN: Color = Color::srgb(0.435, 0.435, 0.435); // #6f6f6f
 const BTN_HOVER: Color = Color::srgb(0.50, 0.51, 0.56); // #7f8190
 const SLIDER_BG: Color = Color::srgb(0.12, 0.12, 0.12);
+const SLIDER_HOVER: Color = Color::srgb(0.22, 0.22, 0.30);
 const HALF: f32 = 252.0;
 const FULL: f32 = 512.0;
 
@@ -57,6 +58,10 @@ pub struct McPanelTag(pub McPanel);
 /// Flat #6f6f6f button that recolors on hover.
 #[derive(Component)]
 pub struct McButton;
+
+/// Ciemny "slider-look" przycisk — też podświetla się pod kursorem.
+#[derive(Component)]
+pub struct McSliderLook;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum McPanel {
@@ -130,12 +135,17 @@ pub fn apply_mc_font(font: Res<McFont>, mut added: Query<&mut TextFont, Added<Te
 
 #[allow(deprecated)]
 pub fn mc_button_hover(
-    mut query: Query<(&Interaction, &mut BackgroundColor), With<McButton>>,
+    mut query: Query<
+        (&Interaction, &mut BackgroundColor, Has<McSliderLook>),
+        Or<(With<McButton>, With<McSliderLook>)>,
+    >,
 ) {
-    for (interaction, mut bg) in &mut query {
-        let target = match interaction {
-            Interaction::Hovered | Interaction::Pressed => BTN_HOVER,
-            Interaction::None => BTN,
+    for (interaction, mut bg, slider) in &mut query {
+        let target = match (interaction, slider) {
+            (Interaction::Hovered | Interaction::Pressed, true) => SLIDER_HOVER,
+            (Interaction::Hovered | Interaction::Pressed, false) => BTN_HOVER,
+            (Interaction::None, true) => SLIDER_BG,
+            (Interaction::None, false) => BTN,
         };
         if bg.0 != target {
             bg.0 = target;
@@ -299,6 +309,7 @@ fn mc_slider_like(parent: &mut ChildSpawnerCommands, text: &str, v: f32, action:
         .spawn((
             Button,
             Interaction::None,
+            McSliderLook,
             action,
             Node {
                 width: Val::Px(HALF),
@@ -351,7 +362,9 @@ fn mc_setting_btn(
         BackgroundColor(if slider_look { SLIDER_BG } else { BTN }),
         BorderColor::all(Color::BLACK),
     ));
-    if !slider_look {
+    if slider_look {
+        ec.insert(McSliderLook);
+    } else {
         ec.insert(McButton);
     }
     ec.with_children(|s| {
@@ -605,7 +618,15 @@ pub fn spawn_video_panel(commands: &mut Commands) {
             })
             .with_children(|r| {
                 mc_setting_btn(r, OptionId::RenderEngine, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::FsrVersion, HALF, false, 0.0);
+            });
+            root.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|r| {
                 mc_setting_btn(r, OptionId::Fsr, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::MotionBlur, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
@@ -628,15 +649,14 @@ pub fn spawn_video_panel(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|r| {
-                mc_setting_btn(r, OptionId::MotionBlur, HALF, false, 0.0);
                 mc_setting_btn(r, OptionId::PbrFormat, HALF, false, 0.0);
+                mc_setting_btn(r, OptionId::AmbientLight, HALF, false, 0.0);
             });
             root.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
             })
             .with_children(|r| {
-                mc_setting_btn(r, OptionId::AmbientLight, HALF, false, 0.0);
                 mc_setting_btn(r, OptionId::CloudVoronoi, HALF, false, 0.0);
             });
             root.spawn(Node {
@@ -1000,6 +1020,36 @@ pub fn setup_mc_panels(mut commands: Commands) {
     spawn_clouds_panel(&mut commands);
     spawn_shafts_panel(&mut commands);
     spawn_water_panel(&mut commands);
+
+    // Tooltip opisu opcji — spawnowany NA KOŃCU, więc rysuje się nad wszystkimi panelami.
+    commands
+        .spawn((
+            crate::ui_hud::OptionTooltip,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                max_width: Val::Px(440.0),
+                padding: UiRect::all(Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.10, 0.94)),
+            BorderColor::all(Color::srgba(0.55, 0.60, 0.72, 0.9)),
+            Visibility::Hidden,
+            Pickable::IGNORE,
+        ))
+        .with_children(|tip| {
+            tip.spawn((
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(15.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.92, 0.93, 0.98)),
+                Pickable::IGNORE,
+            ));
+        });
 }
 
 /// Esc on a sub-panel steps back one level; Esc on the hub closes it.

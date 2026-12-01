@@ -71,20 +71,28 @@ pub struct FsrUpscale {
     pub scale: f32,
     pub sharpness: f32,
     pub temporal_ffx: bool,
+    /// Wersja algorytmu (FSR 1–4) — steruje providerem FFX i drabinką przestrzenną.
+    pub version: crate::settings::FsrVersion,
     pub reset: bool,
 }
 
 impl FsrUpscale {
     #[allow(dead_code)]
     pub fn new(scale: f32) -> Self {
-        Self::with_sharpness(scale, 0.45, false)
+        Self::with_sharpness(scale, 0.45, false, crate::settings::FsrVersion::V2)
     }
 
-    pub fn with_sharpness(scale: f32, sharpness: f32, temporal_ffx: bool) -> Self {
+    pub fn with_sharpness(
+        scale: f32,
+        sharpness: f32,
+        temporal_ffx: bool,
+        version: crate::settings::FsrVersion,
+    ) -> Self {
         Self {
             scale: scale.clamp(0.33, 0.99),
             sharpness: sharpness.clamp(0.0, 1.0),
             temporal_ffx,
+            version,
             reset: true,
         }
     }
@@ -96,12 +104,16 @@ struct FsrParams {
     target_size: Vec2,
     rcas_boost: f32,
     scale: f32,
-    _pad0: u32,
-    _pad1: u32,
+    /// 0 = lekki 4-tap, 1 = pełny EASU, 2 = pass wyostrzający (refine).
+    mode: u32,
+    refine_taps: u32,
 }
 
 #[derive(Component)]
-struct FsrGpuUniform(UniformBuffer<FsrParams>);
+struct FsrGpuUniform {
+    main: UniformBuffer<FsrParams>,
+    refine: UniformBuffer<FsrParams>,
+}
 
 #[derive(Component)]
 struct FsrViewPipeline(CachedRenderPipelineId);
@@ -308,14 +320,16 @@ fn sync_ffx_contexts(world: &mut World) {
 
     let mut fsr_query =
         world.query::<(Entity, &ExtractedCamera, &ExtractedView, &FsrUpscale)>();
-    let desired_views: Vec<(Entity, UVec2, UVec2)> = fsr_query
+    let desired_views: Vec<(Entity, UVec2, UVec2, u32)> = fsr_query
         .iter(world)
         .filter_map(|(entity, camera, view, fsr)| {
             if !fsr.temporal_ffx {
                 return None;
             }
             let (render_size, target_size) = compute_render_and_target_size(camera, view, fsr)?;
-            Some((entity, render_size, target_size))
+            // Wymuszenie wersji FSR: V2→2.3.4, V3→3.1.6, V4→4.1.2 (wg nazwy z SDK).
+            let wanted_version = runtime.resolve_version_id(fsr.version.ffx_provider());
+            Some((entity, render_size, target_size, wanted_version))
         })
         .collect();
 
@@ -407,18 +421,32 @@ fn prepare_fsr_view(
             target_size: target_size.as_vec2(),
             rcas_boost,
             scale: eff_scale,
-            _pad0: 0,
-            _pad1: 0,
+            mode: fsr.version.spatial_mode(),
+            refine_taps: 0,
+        };
+        // Drugi pass wyostrzający (FSR 3/4 bez SDK) pracuje już na pełnej rozdzielczości.
+        let refine_params = FsrParams {
+            render_size: target_size.as_vec2(),
+            target_size: target_size.as_vec2(),
+            rcas_boost: (rcas_boost + 0.18).min(0.75),
+            scale: 1.0,
+            mode: 2,
+            refine_taps: fsr.version.refine_taps(),
         };
 
         if let Some(mut buf) = gpu_uniform {
-            buf.0.set(params);
-            buf.0.write_buffer(&render_device, &render_queue);
+            buf.main.set(params);
+            buf.main.write_buffer(&render_device, &render_queue);
+            buf.refine.set(refine_params);
+            buf.refine.write_buffer(&render_device, &render_queue);
         } else {
-            let mut buf = UniformBuffer::from(params);
-            buf.set_label(Some("fsr_params_uniform"));
-            buf.write_buffer(&render_device, &render_queue);
-            commands.entity(entity).insert(FsrGpuUniform(buf));
+            let mut main = UniformBuffer::from(params);
+            main.set_label(Some("fsr_params_uniform"));
+            main.write_buffer(&render_device, &render_queue);
+            let mut refine = UniformBuffer::from(refine_params);
+            refine.set_label(Some("fsr_refine_uniform"));
+            refine.write_buffer(&render_device, &render_queue);
+            commands.entity(entity).insert(FsrGpuUniform { main, refine });
         }
     }
 }
@@ -568,9 +596,9 @@ fn fsr_upscale(
     let Some(pipeline) = pipeline else {
         return;
     };
-    let (Some(compiled), Some(params_binding)) = (
+    let (Some(compiled), Some(main_binding)) = (
         pipeline_cache.get_render_pipeline(pipeline_id.0),
-        gpu_uniform.0.binding(),
+        gpu_uniform.main.binding(),
     ) else {
         return;
     };
@@ -579,26 +607,59 @@ fn fsr_upscale(
     let bind_group = ctx.render_device().create_bind_group(
         "fsr_spatial_bind_group",
         &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((output.source, params_binding)),
+        &BindGroupEntries::sequential((output.source, main_binding)),
     );
-
-    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-        label: Some("fsr_upscale"),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: output.destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_render_pipeline(compiled);
-    pass.set_bind_group(0, &bind_group, &[]);
-    if let Some(viewport) = camera.viewport.as_ref() {
-        pass.set_camera_viewport(viewport);
+    {
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("fsr_upscale"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: output.destination,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_render_pipeline(compiled);
+        pass.set_bind_group(0, &bind_group, &[]);
+        if let Some(viewport) = camera.viewport.as_ref() {
+            pass.set_camera_viewport(viewport);
+        }
+        pass.draw(0..3, 0..1);
     }
-    pass.draw(0..3, 0..1);
+
+    // FSR 3/4 bez SDK: drugi pass wyostrzający (refine) na już powiększonym obrazie.
+    if fsr.version.refine_taps() > 0 {
+        let Some(refine_binding) = gpu_uniform.refine.binding() else {
+            return;
+        };
+        let out2 = view_target.post_process_write();
+        let refine_group = ctx.render_device().create_bind_group(
+            "fsr_refine_bind_group",
+            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((out2.source, refine_binding)),
+        );
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("fsr_refine"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: out2.destination,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_render_pipeline(compiled);
+        pass.set_bind_group(0, &refine_group, &[]);
+        if let Some(viewport) = camera.viewport.as_ref() {
+            pass.set_camera_viewport(viewport);
+        }
+        pass.draw(0..3, 0..1);
+    }
 }
