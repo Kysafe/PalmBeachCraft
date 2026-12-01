@@ -1,0 +1,558 @@
+//! Silnik struktur — budowle w generatorze świata (etap 4a).
+//!
+//! Wzór jak u kopalń (`biome_gen::mineshaft_block`): pełny determinizm
+//! z world-coords. Każdy chunk sam pyta „które struktury na mnie nachodzą?"
+//! i wstawia tylko swoje bloki — bez stanu dzielonego, bez kolejności,
+//! bezpiecznie przy równoległym generowaniu.
+//!
+//! # Własność (system Pan/wieśniacy)
+//! Struktury zamieszkane (wioski, chaty) mają **właściwość**:
+//! - `StructureOwner::Villagers` — wioska wieśniacka (domyślna),
+//! - `StructureOwner::Player` — gracz jest **Panem** wioski/struktury,
+//! - `StructureOwner::Abandoned` — ruiny, obiekty opuszczone.
+//!
+//! Stan własności żyje w `VoxelWorld::structure_meta` i jest zapisywany
+//! w meta świata (`save_load::WorldMetadata::structures`), więc przetrwa
+//! restart. Przyszła rozgrywka (4c: wieśniacy, daniny, reputacja) może
+//! budować na `VoxelWorld::structure_owner` / `claim_structure`.
+
+use serde::{Deserialize, Serialize};
+
+use super::chunk::{
+    column_climate, hash, Biome, Block, ChunkData, VoxelWorld, D, H, SEA_LEVEL, W,
+};
+
+// ── Bloki z katalogu (istniejące ID, append-only) ─────────────────────────
+const OAK_SLAB: Block = Block(643);
+const OAK_STAIRS: Block = Block(644);
+const OAK_DOOR: Block = Block(635);
+const GLASS: Block = Block(419);
+const BARREL: Block = Block(95);
+const CHEST: Block = Block(211);
+const LANTERN: Block = Block(505);
+const MOSSY_COBBLESTONE: Block = Block(606);
+const STONE_BRICKS: Block = Block(927);
+
+/// Bok regionu w chunkach (12 × 16 = 192 bloki). Jeden kandydat na region —
+/// ok. 3 struktur na kilometr kwadratowy świata.
+const REGION: i32 = 12;
+
+// ── Własność i tożsamość struktur ─────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StructureOwner {
+    /// Wioska wieśniacka — należy do wieśniaków.
+    Villagers,
+    /// Gracz jest Panem tej struktury/wioski.
+    Player,
+    /// Ruina lub obiekt opuszczony — bez właściciela.
+    Abandoned,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructureOwnership {
+    pub owner: StructureOwner,
+    /// Dzień zmiany właściciela (do przyszłej rozgrywki: daniny, reputacja).
+    pub claimed_day: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureKind {
+    /// Wiejska studnia (spotkanie wioski 4b).
+    Well,
+    /// Chłopska chat — podstawa przyszłych wiosek.
+    Cottage,
+    /// Zrujnowana wieża — pusta, z potencjałem na loot.
+    RuinedTower,
+}
+
+impl StructureKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Well => "Studnia",
+            Self::Cottage => "Chłopska chata",
+            Self::RuinedTower => "Zrujnowana wieża",
+        }
+    }
+
+    /// Krótki klucz używany w stabilnym ID instancji.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Well => "well",
+            Self::Cottage => "cottage",
+            Self::RuinedTower => "tower",
+        }
+    }
+
+    /// Bok footprintu w blokach (kwadrat).
+    pub fn footprint(self) -> i32 {
+        match self {
+            Self::Well => 5,
+            Self::Cottage => 9,
+            Self::RuinedTower => 7,
+        }
+    }
+
+    /// Właściciel domyślny przy generacji.
+    pub fn default_owner(self) -> StructureOwner {
+        match self {
+            Self::Well | Self::Cottage => StructureOwner::Villagers,
+            Self::RuinedTower => StructureOwner::Abandoned,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructureInstance {
+    pub kind: StructureKind,
+    /// Lewy-górny narożnik footprintu (world x).
+    pub ox: i32,
+    /// Lewy-górny narożnik footprintu (world z).
+    pub oz: i32,
+    /// Wysokość posadzki (world y, z `climate_at`).
+    pub base_y: i32,
+    /// Rotacja 0..=3 (o 90°).
+    pub rot: u8,
+    /// Stabilne ID — np. `cottage:1234:-567`. Klucz zapisu własności.
+    pub id: String,
+}
+
+impl StructureInstance {
+    /// Czy punkt world (x, z) leży w obszarze tej struktury.
+    pub fn contains(&self, x: i32, z: i32) -> bool {
+        let fp = self.kind.footprint();
+        x >= self.ox && x < self.ox + fp && z >= self.oz && z < self.oz + fp
+    }
+}
+
+/// Deterministyczna, dźwięczna nazwa — pod przyszłe „Pan wioski <nazwa>".
+pub fn structure_name(inst: &StructureInstance) -> String {
+    match inst.kind {
+        StructureKind::Well => "Studnia".to_string(),
+        StructureKind::RuinedTower => "Zrujnowana wieża".to_string(),
+        StructureKind::Cottage => {
+            let h = hash(inst.ox as i64, 7, inst.oz as i64, 0x9E37_79B9);
+            let prefix = [
+                "Kamienna",
+                "Dębowa",
+                "Leśna",
+                "Polna",
+                "Zaciszna",
+                "Nadpotokowa",
+                "Złota",
+                "Cicha",
+            ][(h % 8) as usize];
+            let suffix = ["Przystań", "Osada", "Kolonia", "Zagroda", "Wioska", "Przysiółek"]
+                [((h >> 4) % 6) as usize];
+            format!("{prefix} {suffix}")
+        }
+    }
+}
+
+// ── Własność — API na VoxelWorld ──────────────────────────────────────────
+
+impl VoxelWorld {
+    /// Właściciel struktury (domyślny, jeśli nikt nie przejął).
+    pub fn structure_owner(&self, inst: &StructureInstance) -> StructureOwner {
+        self.structure_meta
+            .get(&inst.id)
+            .map(|m| m.owner)
+            .unwrap_or_else(|| inst.kind.default_owner())
+    }
+
+    /// Przejmij strukturę (np. gracz zostaje Panem wioski).
+    pub fn claim_structure(&mut self, inst: &StructureInstance, owner: StructureOwner, day: u64) {
+        self.structure_meta.insert(
+            inst.id.clone(),
+            StructureOwnership {
+                owner,
+                claimed_day: day,
+            },
+        );
+    }
+}
+
+// ── Scheduler regionalny (determinizm z world-coords) ─────────────────────
+
+/// Instancja struktury dla regionu (rx, rz) — albo brak.
+fn region_instance(seed: u64, rx: i32, rz: i32) -> Option<StructureInstance> {
+    let h = hash(rx as i64, 0x5354_5231, rz as i64, seed ^ 0x5354_5231);
+    // ~75% regionów ma strukturę.
+    if h % 100 >= 75 {
+        return None;
+    }
+    let kind = match (h >> 8) % 5 {
+        0 | 1 => StructureKind::Cottage,
+        2 | 3 => StructureKind::Well,
+        _ => StructureKind::RuinedTower,
+    };
+    let fp = kind.footprint();
+    let span = REGION * W as i32 - fp;
+    let ox = rx * REGION * W as i32 + ((h >> 16) as i32).rem_euclid(span);
+    let oz = rz * REGION * D as i32 + ((h >> 28) as i32).rem_euclid(span);
+
+    // Kotwica terenowa: środek footprintu.
+    let climate = column_climate(seed, ox + fp / 2, oz + fp / 2);
+    if matches!(
+        climate.biome,
+        Biome::Ocean | Biome::DeepOcean | Biome::Volcanic
+    ) {
+        return None;
+    }
+    // Nie na plaży ani w wodzie.
+    if climate.height <= SEA_LEVEL + 1 {
+        return None;
+    }
+    // Pustynne biomy dostaną własne budowle (4b) — na razie pomijamy.
+    if matches!(
+        climate.biome,
+        Biome::Desert | Biome::Dunes | Biome::Badlands | Biome::Canyon | Biome::IceSpikes
+    ) && kind != StructureKind::RuinedTower
+    {
+        return None;
+    }
+    let base_y = climate.height as i32;
+    let rot = ((h >> 36) % 4) as u8;
+    let id = format!("{}:{}:{}", kind.key(), ox, oz);
+    Some(StructureInstance {
+        kind,
+        ox,
+        oz,
+        base_y,
+        rot,
+        id,
+    })
+}
+
+/// Wszystkie struktury, których footprint nachodzi na chunk (cx, cz).
+/// Sprawdzane regiony otaczające — struktura z regionu sąsiedniego może
+/// wystawać na nasz chunk.
+pub fn structures_for_chunk(seed: u64, cx: i32, cz: i32) -> Vec<StructureInstance> {
+    let rcx = cx.div_euclid(REGION);
+    let rcz = cz.div_euclid(REGION);
+    let chx0 = cx * W as i32;
+    let chx1 = chx0 + W as i32;
+    let chz0 = cz * D as i32;
+    let chz1 = chz0 + D as i32;
+    let mut out = Vec::new();
+    for rrx in (rcx - 1)..=(rcx + 1) {
+        for rrz in (rcz - 1)..=(rcz + 1) {
+            if let Some(inst) = region_instance(seed, rrx, rrz) {
+                let fp = inst.kind.footprint();
+                if inst.ox < chx1
+                    && inst.ox + fp > chx0
+                    && inst.oz < chz1
+                    && inst.oz + fp > chz0
+                {
+                    out.push(inst);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Która struktura (o ile jakaś) zawiera blok (x, z) — do systemu własności
+/// i przyszłego UI „Pan wioski".
+pub fn structure_at(seed: u64, x: i32, z: i32) -> Option<StructureInstance> {
+    let rcx = x.div_euclid(REGION);
+    let rcz = z.div_euclid(REGION);
+    for rrx in (rcx - 1)..=rcx {
+        for rrz in (rcz - 1)..=rcz {
+            if let Some(inst) = region_instance(seed, rrx, rrz) {
+                if inst.contains(x, z) {
+                    return Some(inst);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ── Umieszczanie bloków (cross-chunk) ─────────────────────────────────────
+
+/// Zapisz blok, jeśli (wx, y, wz) należy do tego chunka — reszta struktury
+/// powstanie przy generowaniu sąsiednich chunków (ten sam wzór dla wszystkich).
+fn put(chunk: &mut ChunkData, wx: i32, y: i32, wz: i32, b: Block) {
+    let lx = wx - chunk.cx * W as i32;
+    let lz = wz - chunk.cz * D as i32;
+    if (0..W as i32).contains(&lx) && (0..D as i32).contains(&lz) && y >= 0 && y < H as i32 {
+        chunk.set(lx as usize, y as usize, lz as usize, b);
+    }
+}
+
+/// Pozycja world komórki lokalnej footprintu z rotacją.
+fn world_of(inst: &StructureInstance, lx: i32, lz: i32) -> (i32, i32) {
+    let fp = inst.kind.footprint();
+    let (rx, rz) = rot_offset(lx, lz, fp, inst.rot);
+    (inst.ox + rx, inst.oz + rz)
+}
+
+/// Rotacja 0..=3 wokół lewego-górnego narożnika kwadratu fp × fp.
+fn rot_offset(lx: i32, lz: i32, fp: i32, rot: u8) -> (i32, i32) {
+    match rot & 3 {
+        0 => (lx, lz),
+        1 => (lz, fp - 1 - lx),
+        2 => (fp - 1 - lx, fp - 1 - lz),
+        _ => (fp - 1 - lz, lx),
+    }
+}
+
+/// Wyrównaj plac: fundament do base_y, powierzchnia nad placem wyczyszczona.
+fn flatten_pad(chunk: &mut ChunkData, inst: &StructureInstance) {
+    let fp = inst.kind.footprint();
+    for lx in 0..fp {
+        for lz in 0..fp {
+            let (wx, wz) = world_of(inst, lx, lz);
+            for y in (inst.base_y - 4)..inst.base_y {
+                put(chunk, wx, y, wz, Block::COBBLESTONE);
+            }
+            for y in inst.base_y..(inst.base_y + 9) {
+                put(chunk, wx, y, wz, Block::AIR);
+            }
+        }
+    }
+}
+
+// ── Budowniczowie ─────────────────────────────────────────────────────────
+
+/// Wstaw całą strukturę do chunka (tylko widoczne w nim komórki).
+pub fn place_structures(chunk: &mut ChunkData, seed: u64) {
+    for inst in structures_for_chunk(seed, chunk.cx, chunk.cz) {
+        flatten_pad(chunk, &inst);
+        match inst.kind {
+            StructureKind::Well => build_well(chunk, &inst),
+            StructureKind::Cottage => build_cottage(chunk, &inst),
+            StructureKind::RuinedTower => build_ruined_tower(chunk, &inst),
+        }
+    }
+}
+
+/// Wiejska studnia 5×5: brukowany rynień, woda, słupki, dach i latarnia.
+fn build_well(chunk: &mut ChunkData, inst: &StructureInstance) {
+    let b = inst.base_y;
+    // Podłoga z bruku.
+    for lx in 0..5 {
+        for lz in 0..5 {
+            let (wx, wz) = world_of(inst, lx, lz);
+            put(chunk, wx, b - 1, wz, Block::COBBLESTONE);
+        }
+    }
+    // Rynień: obwódka z bruku, w wodzie w środku 3×3.
+    for lx in 0..5 {
+        for lz in 0..5 {
+            let (wx, wz) = world_of(inst, lx, lz);
+            let border = lx == 0 || lx == 4 || lz == 0 || lz == 4;
+            put(
+                chunk,
+                wx,
+                b,
+                wz,
+                if border {
+                    Block::COBBLESTONE
+                } else {
+                    Block::WATER
+                },
+            );
+        }
+    }
+    // Słupki w narożnikach + dach z desek i latarnia pod nim.
+    for (px, pz) in [(0i32, 0i32), (4, 0), (0, 4), (4, 4)] {
+        let (wx, wz) = world_of(inst, px, pz);
+        put(chunk, wx, b + 1, wz, Block::OAK_PLANKS);
+        put(chunk, wx, b + 2, wz, Block::OAK_PLANKS);
+    }
+    for lx in 0..5 {
+        for lz in 0..5 {
+            let (wx, wz) = world_of(inst, lx, lz);
+            put(chunk, wx, b + 3, wz, OAK_SLAB);
+        }
+    }
+    let (wx, wz) = world_of(inst, 2, 2);
+    put(chunk, wx, b + 2, wz, LANTERN);
+}
+
+/// Chłopska chata 9×9: fundament z bruku, ściany z desek z oknami,
+/// dach schodkowy, drzwi i skromne umeblowanie.
+fn build_cottage(chunk: &mut ChunkData, inst: &StructureInstance) {
+    let b = inst.base_y;
+    // Posadzka.
+    for lx in 0..9 {
+        for lz in 0..9 {
+            let (wx, wz) = world_of(inst, lx, lz);
+            put(chunk, wx, b, wz, Block::OAK_PLANKS);
+        }
+    }
+    // Ściany: słupki w narożnikach, deski między nimi, okna na +2.
+    for lx in 0..9 {
+        for lz in 0..9 {
+            let border = lx == 0 || lx == 8 || lz == 0 || lz == 8;
+            if !border {
+                continue;
+            }
+            let (wx, wz) = world_of(inst, lx, lz);
+            let corner = (lx == 0 || lx == 8) && (lz == 0 || lz == 8);
+            for y in 1..=3 {
+                let block = if corner {
+                    Block::LOG
+                } else if y == 2 && (lx + lz) % 3 == 1 {
+                    GLASS
+                } else if y == 2 && (lx == 4 || lz == 4) {
+                    // Miejsce na okna osiowe.
+                    GLASS
+                } else {
+                    Block::OAK_PLANKS
+                };
+                put(chunk, wx, b + y, wz, block);
+            }
+        }
+    }
+    // Wejście: ściana południowa (lz = 8) — wyrwa z drzwiami.
+    let (dx, dz) = world_of(inst, 4, 8);
+    put(chunk, dx, b + 1, dz, OAK_DOOR);
+    put(chunk, dx, b + 2, dz, Block::AIR);
+    put(chunk, dx, b + 3, dz, Block::OAK_PLANKS);
+    // Dach schodkowy z desek.
+    for step in 0..4 {
+        let inset = step;
+        for lx in inset..(9 - inset) {
+            for lz in inset..(9 - inset) {
+                let edge = lx == inset
+                    || lx == 8 - inset
+                    || lz == inset
+                    || lz == 8 - inset;
+                let (wx, wz) = world_of(inst, lx, lz);
+                let y = b + 4 + step;
+                if step == 3 || edge {
+                    put(chunk, wx, y, wz, OAK_STAIRS);
+                } else {
+                    put(chunk, wx, y, wz, Block::AIR);
+                }
+            }
+        }
+    }
+    // Umeblowanie: warsztat, beczka, skrzynia (loot w 4c) i pochodnia.
+    let (wx, wz) = world_of(inst, 1, 1);
+    put(chunk, wx, b + 1, wz, Block::CRAFTING_TABLE);
+    let (wx, wz) = world_of(inst, 7, 1);
+    put(chunk, wx, b + 1, wz, BARREL);
+    let (wx, wz) = world_of(inst, 1, 7);
+    put(chunk, wx, b + 1, wz, CHEST);
+    let (wx, wz) = world_of(inst, 7, 7);
+    put(chunk, wx, b + 2, wz, Block::TORCH);
+}
+
+/// Zrujnowana wieża 7×7: kamienne ściany z dziurami (hash world-coords),
+/// gruz w środku — deterministycznie „zniszczona".
+fn build_ruined_tower(chunk: &mut ChunkData, inst: &StructureInstance) {
+    let b = inst.base_y;
+    // Podłoga z bruku i gruz.
+    for lx in 0..7 {
+        for lz in 0..7 {
+            let (wx, wz) = world_of(inst, lx, lz);
+            put(chunk, wx, b - 1, wz, Block::COBBLESTONE);
+            let wall = lx == 0 || lx == 6 || lz == 0 || lz == 6;
+            if !wall {
+                let debris = hash(wx as i64, 0xDEB1, wz as i64, 0x5452_4F57);
+                if debris % 5 == 0 {
+                    put(chunk, wx, b, wz, Block::PEBBLES);
+                }
+            }
+        }
+    }
+    // Ściany: wysokość i stan z hashu world-coords (dziury = ruina).
+    for lx in 0..7 {
+        for lz in 0..7 {
+            let wall = lx == 0 || lx == 6 || lz == 0 || lz == 6;
+            if !wall {
+                continue;
+            }
+            let (wx, wz) = world_of(inst, lx, lz);
+            let h = hash(wx as i64, 0x5452_4F58, wz as i64, 0x5452_4F57);
+            let top = 2 + (h % 4) as i32; // 2..=5
+            for y in 1..=top {
+                if h % 7 == 0 {
+                    continue; // dziura w murze
+                }
+                let block = match (h >> 4) % 6 {
+                    0 => MOSSY_COBBLESTONE,
+                    1 => STONE_BRICKS,
+                    2 => Block::STONE,
+                    _ => Block::COBBLESTONE,
+                };
+                put(chunk, wx, b + y, wz, block);
+            }
+        }
+    }
+    // Skrzynia z potencjalnym łupem w środku (loot w 4c).
+    let (wx, wz) = world_of(inst, 3, 3);
+    put(chunk, wx, b, wz, CHEST);
+}
+
+// ── Testy ─────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structures_are_deterministic() {
+        let a: Vec<String> = structures_for_chunk(0xC0FFEE, 2, 3)
+            .iter()
+            .map(|i| i.id.clone())
+            .collect();
+        let b: Vec<String> = structures_for_chunk(0xC0FFEE, 2, 3)
+            .iter()
+            .map(|i| i.id.clone())
+            .collect();
+        assert_eq!(a, b, "ten sam seed musi dawać te same struktury");
+    }
+
+    #[test]
+    fn rotation_covers_all_corners() {
+        // Dwa różne punkty + 4 rotacje = 8 jednoznacznych pozycji.
+        let mut seen = std::collections::HashSet::new();
+        for rot in 0..4u8 {
+            seen.insert(rot_offset(1, 0, 5, rot));
+            seen.insert(rot_offset(0, 1, 5, rot));
+        }
+        assert_eq!(seen.len(), 8, "rotacje muszą być wzajemnie jednoznaczne");
+    }
+
+    #[test]
+    fn put_clips_to_chunk() {
+        let mut chunk = ChunkData::new(0, 0);
+        put(&mut chunk, 999, 5, 5, Block::STONE); // poza chunkiem — ignorowany
+        put(&mut chunk, 3, 5, 5, Block::STONE);
+        assert_eq!(chunk.get(3, 5, 5), Block::STONE);
+    }
+
+    #[test]
+    fn ownership_default_and_claim() {
+        let mut world = VoxelWorld::new(0xC0FFEE, std::collections::BTreeMap::new());
+        let inst = StructureInstance {
+            kind: StructureKind::Cottage,
+            ox: 16,
+            oz: 32,
+            base_y: 100,
+            rot: 0,
+            id: "cottage:16:32".to_string(),
+        };
+        assert_eq!(world.structure_owner(&inst), StructureOwner::Villagers);
+        world.claim_structure(&inst, StructureOwner::Player, 7);
+        assert_eq!(world.structure_owner(&inst), StructureOwner::Player);
+    }
+
+    #[test]
+    fn structure_names_are_stable() {
+        let inst = StructureInstance {
+            kind: StructureKind::Cottage,
+            ox: 16,
+            oz: 32,
+            base_y: 100,
+            rot: 0,
+            id: "cottage:16:32".to_string(),
+        };
+        assert_eq!(structure_name(&inst), structure_name(&inst));
+    }
+}

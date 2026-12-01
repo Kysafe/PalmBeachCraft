@@ -2,6 +2,7 @@ mod chunk;
 mod fluid;
 mod generated_texture_map;
 mod mesh;
+pub mod structures;
 mod visuals;
 #[allow(unused_imports)]
 pub use chunk::{
@@ -22,4 +23,8 @@ pub use mesh::{
 #[allow(unused_imports)]
 pub use visuals::{
     BlockTextureLayout, GeneratedBlockTexturePaths, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT,
+};
+pub use structures::{
+    structure_at, structure_name, StructureInstance, StructureKind, StructureOwner,
+    StructureOwnership,
 };

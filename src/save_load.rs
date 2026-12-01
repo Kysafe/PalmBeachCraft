@@ -42,6 +42,10 @@ pub struct WorldMetadata {
     pub xp_progress: f32,
     pub inventory: Vec<Option<SavedItemStack>>,
     pub last_played_epoch: u64,
+    /// Stan struktur świata (własność wiosek: wieśniacy / gracz-Pan).
+    /// Klucz to `StructureInstance::id`; brak wpisu = właściciel domyślny.
+    #[serde(default)]
+    pub structures: std::collections::HashMap<String, crate::world::StructureOwnership>,
 }
 
 impl WorldMetadata {
@@ -63,6 +67,7 @@ impl WorldMetadata {
             xp_progress: 0.0,
             inventory: Vec::new(),
             last_played_epoch: current_epoch(),
+            structures: Default::default(),
         }
     }
 }

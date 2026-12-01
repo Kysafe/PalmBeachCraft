@@ -51,7 +51,7 @@ pub const SUPERFLAT_TOP_Y: usize = 3;
 // jaskinie 3D, kopalnie, drzewa o różnych rozmiarach) — patrz biome_gen.rs.
 #[path = "biome_gen.rs"]
 mod biome_gen;
-pub use biome_gen::Biome;
+pub use biome_gen::{climate_at as column_climate, Biome};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Block(pub u16);
@@ -676,6 +676,9 @@ pub struct VoxelWorld {
     pub loaded: HashMap<(i32, i32), ChunkData>,
     pub custom_blocks: BTreeMap<String, BlockDef>,
     pub dirty_chunks: HashSet<(i32, i32)>,
+    /// Stan struktur (własność: wieśniacy/gracz-Pan) — klucz to
+    /// `StructureInstance::id`, zapisywany w meta świata.
+    pub structure_meta: std::collections::HashMap<String, super::structures::StructureOwnership>,
     pending_fluid_updates: VecDeque<(i32, i32, i32)>,
     queued_fluid_updates: HashSet<(i32, i32, i32)>,
 }
@@ -687,6 +690,7 @@ impl VoxelWorld {
             loaded: HashMap::new(),
             custom_blocks,
             dirty_chunks: HashSet::new(),
+            structure_meta: std::collections::HashMap::new(),
             pending_fluid_updates: VecDeque::new(),
             queued_fluid_updates: HashSet::new(),
         }
@@ -1113,6 +1117,11 @@ impl VoxelWorld {
         // Drzewa o różnych rozmiarach + dekoracje powierzchniowe.
         biome_gen::decorate(&mut chunk, self.seed);
 
+        // Budowle (studnie, chaty, wieże) — po dekoracji, zawsze wygrywają
+        // z roślinnością (czyszczenie placu). Pełny determinizm
+        // z world-coords — patrz world::structures.
+        super::structures::place_structures(&mut chunk, self.seed);
+
         crate::lighting::compute_chunk_light(&mut chunk);
         chunk
     }
@@ -1345,7 +1354,7 @@ fn place_ice_spike(chunk: &mut ChunkData, x: usize, height: usize, z: usize, see
     }
 }
 
-fn hash(x: i64, y: i64, z: i64, seed: u64) -> u64 {
+pub(super) fn hash(x: i64, y: i64, z: i64, seed: u64) -> u64 {
     let mut value = (x as u64).wrapping_mul(0x9E3779B185EBCA87)
         ^ (y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F)
         ^ (z as u64).wrapping_mul(0x165667B19E3779F9)
