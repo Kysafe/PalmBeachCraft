@@ -3589,9 +3589,10 @@ fn spawn_performance_legend(parent: &mut ChildSpawnerCommands) {
             width: Val::Percent(100.0),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            column_gap: Val::Px(14.0),
+            column_gap: Val::Px(10.0),
             margin: UiRect::top(Val::Px(6.0)),
             padding: UiRect::all(Val::Px(4.0)),
+            flex_wrap: FlexWrap::Wrap,
             ..default()
         })
         .with_children(|legend| {
@@ -3604,7 +3605,7 @@ fn spawn_performance_legend(parent: &mut ChildSpawnerCommands) {
                 TextColor(rgb_u8(200, 200, 200)),
             ));
             legend.spawn((
-                Text::new("[+] więcej FPS"),
+                Text::new("[+] / [++] / [+++] więcej FPS"),
                 TextFont {
                     font_size: FontSize::Px(11.0),
                     ..default()
@@ -3620,7 +3621,7 @@ fn spawn_performance_legend(parent: &mut ChildSpawnerCommands) {
                 TextColor(Color::srgb(0.78, 0.80, 0.84)),
             ));
             legend.spawn((
-                Text::new("[-] mniej FPS"),
+                Text::new("[-] / [--] / [---] mniej FPS"),
                 TextFont {
                     font_size: FontSize::Px(11.0),
                     ..default()
@@ -3628,7 +3629,7 @@ fn spawn_performance_legend(parent: &mut ChildSpawnerCommands) {
                 TextColor(Color::srgb(0.95, 0.34, 0.34)),
             ));
             legend.spawn((
-                Text::new("— najedź po opis / hover for details"),
+                Text::new("— im więcej +/-, tym silniejszy efekt • hover po szczegóły"),
                 TextFont {
                     font_size: FontSize::Px(10.0),
                     ..default()
@@ -6049,14 +6050,23 @@ fn option_impact_badge(
         _ => 0,
     };
 
-    // Uproszczone oznaczenia dla niedzielnych graczy: tylko trzy stany.
-    // [-] czerwone = obciąża GPU / mniej FPS, [+] zielone = lżej / więcej FPS, [0] szare = neutralne
-    let (badge, color) = if score < 0 {
-        ("[-]", RED)
+    // Gradacja dla niedzielnych graczy: im więcej znaków, tym silniejszy efekt.
+    // [-] / [--] / [---] czerwone = coraz bardziej obciąża GPU, [+] / [++] / [+++] zielone = coraz lżej
+    let badge = match score {
+        n if n <= -3 => "[---]",
+        -2 => "[--]",
+        -1 => "[-]",
+        0 => "[0]",
+        1 => "[+]",
+        2 => "[++]",
+        _ => "[+++]", // 3+
+    };
+    let color = if score < 0 {
+        RED
     } else if score > 0 {
-        ("[+]", GREEN)
+        GREEN
     } else {
-        ("[0]", GRAY)
+        GRAY
     };
     Some((badge, color))
 }

@@ -1014,23 +1014,24 @@ fn mc_performance_legend(parent: &mut ChildSpawnerCommands) {
         .spawn(Node {
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            column_gap: Val::Px(10.0),
+            column_gap: Val::Px(8.0),
             margin: UiRect::top(Val::Px(5.0)),
+            flex_wrap: FlexWrap::Wrap,
             ..default()
         })
         .with_children(|legend| {
             legend.spawn((
                 Text::new("Legenda:"),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(11.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.78, 0.78, 0.78)),
             ));
             legend.spawn((
-                Text::new("[+] więcej FPS"),
+                Text::new("[+] / [++] / [+++] więcej FPS"),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(11.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.36, 0.88, 0.42)),
@@ -1038,15 +1039,15 @@ fn mc_performance_legend(parent: &mut ChildSpawnerCommands) {
             legend.spawn((
                 Text::new("[0] neutralne"),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(11.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.78, 0.80, 0.84)),
             ));
             legend.spawn((
-                Text::new("[-] mniej FPS"),
+                Text::new("[-] / [--] / [---] mniej FPS"),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(11.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.95, 0.34, 0.34)),
