@@ -1003,7 +1003,7 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
         return Some(tr(lang, "OpenGL uses Compatibility Mode. Change the graphics API and restart to switch modes.",
             "OpenGL działa w trybie kompatybilności. Zmień API i uruchom grę ponownie, aby zmienić tryb."));
     }
-    if id == Aa && crate::render_engine::fsr_active_for(s) {
+    if id == PostProcessPreset && crate::render_engine::fsr_active_for(s) {
         return Some(tr(lang,
             "Disabled while FSR is active (FSR handles upscaling/AA).",
             "Wyłączone, gdy aktywny jest FSR (FSR przejmuje skalowanie/wygładzanie)."));
@@ -5773,12 +5773,12 @@ fn option_impact_badge(
         },
         OptionId::Fsr => match s.fsr_mode_enum() {
             FsrMode::Off => 0,
-            FsrMode::Native => -1,
+            FsrMode::UltraQuality => 1,
             FsrMode::Quality => 1,
             FsrMode::Balanced => 2,
             FsrMode::Performance | FsrMode::UltraPerformance => 3,
         },
-        OptionId::Aa => match s.anti_aliasing.to_ascii_lowercase().as_str() {
+        OptionId::PostProcessPreset => match s.anti_aliasing.to_ascii_lowercase().as_str() {
             "off" => 1,
             "smaa" => -1,
             "taa" => -1,
@@ -5816,17 +5816,6 @@ fn option_impact_badge(
             0 => -2,
             _ => 0,
         },
-        OptionId::TerrainDetail => {
-            if s.terrain_detail_distance == 0 {
-                -2
-            } else if s.terrain_detail_distance <= 4 {
-                2
-            } else if s.terrain_detail_distance <= 8 {
-                1
-            } else {
-                -1
-            }
-        }
         OptionId::RenderDistance => {
             if s.render_distance <= 6 {
                 2
