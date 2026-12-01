@@ -299,6 +299,8 @@ pub struct ChunkEntityMap {
     pub last_world_id: Option<String>,
     pub last_texture_layout_revision: Option<u64>,
     pub last_rt_mesh_signature: Option<(bool, bool)>,
+    pub simplified_chunks: HashSet<(i32, i32)>,
+    last_lod_origin: Option<((i32, i32), Option<i32>)>,
 }
 
 impl ChunkEntityMap {
@@ -335,6 +337,7 @@ enum ChunkJob {
         server_address: Option<String>,
         generation: u64,
         mesh_signature: (bool, bool),
+        simplified: bool,
     },
     Rebuild {
         cx: i32,
@@ -343,6 +346,7 @@ enum ChunkJob {
         texture_layout: Arc<world::BlockTextureLayout>,
         generation: u64,
         mesh_signature: (bool, bool),
+        simplified: bool,
         revision: u64,
         center: ChunkData,
         borders: world::ChunkBorders,
@@ -358,13 +362,19 @@ impl ChunkJob {
 }
 
 struct PreparedStreamMeshes {
+    simplified: bool,
     opaque: Option<world::PreparedChunkMesh>,
     water: Option<world::PreparedChunkMesh>,
 }
 
 impl PreparedStreamMeshes {
-    fn new(ChunkMeshes { opaque, water }: ChunkMeshes, (solari, rt_bvh): (bool, bool)) -> Self {
+    fn new(
+        ChunkMeshes { opaque, water }: ChunkMeshes,
+        (solari, rt_bvh): (bool, bool),
+        simplified: bool,
+    ) -> Self {
         Self {
+            simplified,
             opaque: (!opaque.is_empty()).then(|| opaque.prepare_opaque_for(solari, rt_bvh)),
             water: (!water.is_empty()).then(|| water.prepare_water_for(rt_bvh)),
         }
@@ -471,6 +481,7 @@ impl ChunkStreamer {
                             server_address,
                             generation,
                             mesh_signature,
+                            simplified,
                         } => {
                             let generator = VoxelWorld::new(seed, Default::default());
                             let data = server_address
@@ -484,13 +495,14 @@ impl ChunkStreamer {
                                         cz,
                                     )
                                 });
-                            let mesh = world::build_chunk_mesh(
+                            let mesh = world::build_stream_chunk_mesh(
                                 &data,
                                 &generator,
                                 tile_size,
                                 texture_layout.as_ref(),
+                                simplified,
                             );
-                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature);
+                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature, simplified);
                             ChunkResult::Generated {
                                 cx,
                                 cz,
@@ -506,6 +518,7 @@ impl ChunkStreamer {
                             texture_layout,
                             generation,
                             mesh_signature,
+                            simplified,
                             revision,
                             center,
                             borders,
@@ -515,8 +528,9 @@ impl ChunkStreamer {
                                 &borders,
                                 tile_size,
                                 texture_layout.as_ref(),
+                                simplified,
                             );
-                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature);
+                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature, simplified);
                             ChunkResult::Rebuilt {
                                 cx,
                                 cz,
@@ -749,6 +763,7 @@ fn main() {
                 ui_hud::update_option_tooltip,
                 ui_mc::apply_mc_font,
                 ui_mc::mc_nav_actions,
+
                 ui_mc::sync_mc_visibility
                     .after(ui_mc::mc_nav_actions)
                     .after(ui_hud::toggle_pause)
@@ -756,6 +771,7 @@ fn main() {
                 ui_hud::apply_fov,
             ),
         )
+        .add_systems(Update, ui_mc::sync_chunk_distance_sliders.after(ui_mc::mc_nav_actions))
         .add_systems(
             Update,
             ui_hud::inventory_ui_interactions.before(ui_hud::inventory_interactions),
@@ -1628,6 +1644,8 @@ pub(crate) fn spawn_loaded_chunk_meshes(
     tile_size: u32,
     texture_layout: &world::BlockTextureLayout,
 ) {
+    entity_map.simplified_chunks.clear();
+    entity_map.last_lod_origin = None;
     for (&(cx, cz), data) in &world.loaded {
         let built = world::build_chunk_mesh(data, world, tile_size, texture_layout);
         if !built.opaque.is_empty() {
@@ -2596,6 +2614,28 @@ fn chunk_in_view_zone(frustum: Option<&Frustum>, cx: i32, cz: i32, margin: f32) 
 /// View-zone border width in blocks (2 chunks around the screen edge).
 const VIEW_ZONE_MARGIN: f32 = 32.0;
 
+/// Keep one chunk of hysteresis when downgrading an existing full-detail mesh.
+fn wants_simplified_mesh(
+    distance_sq: i32,
+    full_detail_radius: Option<i32>,
+    already_simplified: bool,
+) -> bool {
+    full_detail_radius.is_some_and(|radius| {
+        let threshold = radius + i32::from(!already_simplified);
+        distance_sq > threshold * threshold
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn terrain_lod_upgrades_inside_full_radius_and_has_hysteresis_outside_it() {
+    assert!(!wants_simplified_mesh(8 * 8, Some(8), true));
+    assert!(wants_simplified_mesh(9 * 9, Some(8), true));
+    assert!(!wants_simplified_mesh(9 * 9, Some(8), false));
+    assert!(wants_simplified_mesh(10 * 10, Some(8), false));
+    assert!(!wants_simplified_mesh(10 * 10, None, true));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stream_chunks(
     mut commands: Commands,
@@ -2662,12 +2702,22 @@ fn stream_chunks(
     let frustum = cam_query.single().ok();
     let radius = i32::from(settings.0.render_distance.clamp(2, 32));
     let radius_sq = radius * radius;
+    let lod_radius = if rt_mesh_sig.0 {
+        None
+    } else {
+        settings.0.terrain_lod_radius()
+    };
+    let chunk_distance_sq = |(cx, cz): (i32, i32)| (cx - player_cx).pow(2) + (cz - player_cz).pow(2);
     let retain_radius = radius + 2;
     let retain_sq = retain_radius * retain_radius;
     let shadow_radius_sq = shadow_caster_radius_sq(settings.0.shadow_budget);
     let active_world_id = session.active_world.as_ref().map(|w| w.id.clone());
     let world_changed = entity_map.last_world_id != active_world_id;
 
+    if world_changed {
+        entity_map.simplified_chunks.clear();
+        entity_map.last_lod_origin = None;
+    }
     if world_changed || entity_map.opaque.is_empty() {
         entity_map.opaque.clear();
         entity_map.water.clear();
@@ -2777,6 +2827,7 @@ fn stream_chunks(
                 }
                 world.0.deactivate_fluid_updates_in_chunk(key.0, key.1);
                 world.0.loaded.remove(&key);
+                entity_map.simplified_chunks.remove(&key);
                 removed_chunks.push(key);
             }
         }
@@ -2804,6 +2855,19 @@ fn stream_chunks(
                 let ndz = neighbour_key.1 - player_cz;
                 if ndx * ndx + ndz * ndz <= 12 * 12 && world.0.loaded.contains_key(&neighbour_key) {
                     entity_map.queue_rebuild(neighbour_key);
+                }
+            }
+        }
+    }
+
+    let lod_origin = ((player_cx, player_cz), lod_radius);
+    if entity_map.last_lod_origin != Some(lod_origin) {
+        entity_map.last_lod_origin = Some(lod_origin);
+        if lod_radius.is_some() || !entity_map.simplified_chunks.is_empty() {
+            for &key in world.0.loaded.keys() {
+                let current = entity_map.simplified_chunks.contains(&key);
+                if wants_simplified_mesh(chunk_distance_sq(key), lod_radius, current) != current {
+                    entity_map.queue_rebuild(key);
                 }
             }
         }
@@ -2914,6 +2978,12 @@ fn stream_chunks(
             mesh: built,
         } = result;
         let has_water = built.water.is_some();
+        if built.simplified {
+            entity_map.simplified_chunks.insert(key);
+        }
+        if wants_simplified_mesh(dist_sq, lod_radius, built.simplified) != built.simplified {
+            entity_map.queue_rebuild(key);
+        }
         world.0.loaded.insert(key, data);
         world.0.activate_fluid_updates_in_chunk(cx, cz);
 
@@ -2982,6 +3052,10 @@ fn stream_chunks(
         }
     }
 
+    let needs_detail_upgrade = |key: (i32, i32), map: &ChunkEntityMap| {
+        map.simplified_chunks.contains(&key)
+            && !wants_simplified_mesh(chunk_distance_sq(key), lod_radius, true)
+    };
     // Rebuilds are view-gated: only chunks on screen + a border ring get
     // re-meshed now; the rest wait in `deferred_rebuilds` until the player
     // looks their way (no CPU on unseen terrain, no backlog storms).
@@ -3018,7 +3092,9 @@ fn stream_chunks(
                 entity_map.deferred_rebuilds.insert(key);
             }
         }
-        in_view.sort_by_key(|&key| in_interior(key) as u8);
+        in_view.sort_by_key(|&key| {
+            (!needs_detail_upgrade(key, &entity_map), in_interior(key) as u8)
+        });
         for key in in_view {
             entity_map.rebuild_queue.push_back(key);
         }
@@ -3032,7 +3108,11 @@ fn stream_chunks(
         && (!streamer.pending.is_empty() || !streamer.ready.is_empty());
     let mut dispatched = 0usize;
     let max_attempts = if defer_active {
-        0
+        // Do not strand a nearby low-detail mesh while exploration continually
+        // generates more distant chunks. Allow one visible upgrade per frame.
+        usize::from(entity_map.rebuild_queue.front().is_some_and(|&key| {
+            needs_detail_upgrade(key, &entity_map)
+        }))
     } else {
         entity_map.rebuild_queue.len().min(6)
     };
@@ -3062,6 +3142,9 @@ fn stream_chunks(
             texture_layout: Arc::clone(&render_assets.texture_layout),
             generation: streamer.generation,
             mesh_signature: rt_mesh_sig,
+            simplified: wants_simplified_mesh(
+                chunk_distance_sq(key), lod_radius, entity_map.simplified_chunks.contains(&key),
+            ),
             revision,
             center: data.clone(),
             borders: world::ChunkBorders::from_world(&world.0, key.0, key.1),
@@ -3086,7 +3169,17 @@ fn stream_chunks(
         if res.revision != cur_rev || !world.0.loaded.contains_key(&key) {
             continue;
         }
-        let PreparedStreamMeshes { opaque, water } = res.mesh;
+        let current = entity_map.simplified_chunks.contains(&key);
+        let PreparedStreamMeshes { opaque, water, simplified } = res.mesh;
+        if wants_simplified_mesh(chunk_distance_sq(key), lod_radius, current) != simplified {
+            entity_map.queue_rebuild(key);
+            continue;
+        }
+        if simplified {
+            entity_map.simplified_chunks.insert(key);
+        } else {
+            entity_map.simplified_chunks.remove(&key);
+        }
         if let Some(&entity) = entity_map.opaque.get(&key) {
             if opaque.is_none() {
                 commands.entity(entity).despawn();
@@ -3226,6 +3319,7 @@ fn stream_chunks(
                 server_address: session.connected_server.clone(),
                 generation: streamer.generation,
                 mesh_signature: rt_mesh_sig,
+                simplified: lod_radius.is_some_and(|r| chunk_distance_sq(key) > r * r),
             };
             if streamer.jobs.send(job).is_ok() {
                 streamer.pending.insert(key);

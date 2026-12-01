@@ -500,6 +500,7 @@ pub struct FpsTracker {
     pub f3_hold_elapsed: f32,
     pub performance_open: bool,
     performance_frames_ms: VecDeque<f64>,
+    hide_core_usage: bool,
     /// Throttle for the heavy HUD/debug text block (~10 Hz rebuilds).
     pub hud_text_refresh: f32,
 }
@@ -4803,6 +4804,10 @@ pub fn refresh_hud(
             node.max_width = max_width;
         }
     }
+    if advanced_stats_open && keys.just_pressed(KeyCode::F4) {
+        fps_tracker.hide_core_usage = !fps_tracker.hide_core_usage;
+        fps_tracker.hud_text_refresh = 0.0;
+    }
     if advanced_stats_open {
         let frame_ms = time.delta_secs_f64() * 1000.0;
         if frame_ms > 0.0 && frame_ms.is_finite() {
@@ -5435,6 +5440,7 @@ pub fn refresh_hud(
                     debug.sys_info.as_deref(),
                     debug.adapter_info.as_deref(),
                     &cpu_threads.usage_percent,
+                    !fps_tracker.hide_core_usage,
                     cpu_threads.cpu_work_ms_per_frame(),
                     gpu_telemetry.metrics(),
                     fps_tracker.cached_vram_alloc_bytes,
@@ -7624,6 +7630,7 @@ fn build_advanced_stats_text(
     system_info: Option<&SystemInfo>,
     adapter_info: Option<&RenderAdapterInfo>,
     cpu_threads: &[f32],
+    show_core_usage: bool,
     cpu_work_ms_per_frame: Option<f64>,
     gpu_metrics: &GpuMetrics,
     app_vram_allocated: Option<u64>,
@@ -7684,6 +7691,23 @@ fn build_advanced_stats_text(
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(cpu, usage)| format!("CPU {cpu:02} {usage:.0}% (system-wide)"))
         .unwrap_or_else(|| "sampling...".to_string());
+    let core_usage = if show_core_usage {
+        if cpu_threads.is_empty() {
+            "CPU CORES (F4 to hide): sampling...\n".to_string()
+        } else {
+            let mut rows = String::from("CPU CORES (host load, F4 to hide):\n");
+            for (row, chunk) in cpu_threads.chunks(6).enumerate() {
+                let values = chunk.iter().enumerate().map(|(col, load)| {
+                    format!("{:02}:{load:>3.0}%", row * 6 + col)
+                }).collect::<Vec<_>>().join("  ");
+                rows.push_str(&values);
+                rows.push('\n');
+            }
+            rows
+        }
+    } else {
+        "CPU CORES hidden (F4 to show)\n".to_string()
+    };
     let cpu_work = cpu_work_ms_per_frame
         .map(|milliseconds| format!("{milliseconds:.2} ms/frame across threads"))
         .unwrap_or_else(|| "sampling...".to_string());
@@ -7758,6 +7782,14 @@ fn build_advanced_stats_text(
             )
         },
     );
+    let terrain_lod = if benchmark_active || crate::render_engine::rt_active() {
+        "inactive in this mode".to_string()
+    } else {
+        settings.terrain_lod_radius().map_or_else(
+            || "off".to_string(),
+            |radius| format!("full detail {radius} chunks"),
+        )
+    };
     let chunk_jobs = if benchmark_active {
         "paused in benchmark".to_string()
     } else if let Some(streamer) = streamer {
@@ -7785,10 +7817,11 @@ fn build_advanced_stats_text(
          CPU  {cpu_name} | {thread_count}\n\
          CPU WORK  {cpu_work}\n\
          CPU LOAD  App {app_cpu} | Host {system_cpu} | Peak {host_peak}\n\
-         GPU  {gpu_name} | Busy {gpu_usage}\n\
+         {core_usage}GPU  {gpu_name} | Busy {gpu_usage}\n\
          RAM  {app_ram} app | {system_ram} host of {total_ram}\n\
          VRAM  {app_vram} | {system_vram}\n\
          ENGINE  {engine} | Terrain {terrain} | {render_distance} chunks\n\
+         TERRAIN LOD  {terrain_lod}\n\
          CHUNK JOBS  {chunk_jobs}\n\
          FX  {post_fx:?} | Shaders {shader_status} | Shadow LOD {shadow_lod:?}\n\
          FSR  {fsr_status}",

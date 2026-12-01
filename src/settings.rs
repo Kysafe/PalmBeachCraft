@@ -582,6 +582,8 @@ impl ShadowBudget {
 #[serde(default)]
 pub struct GameSettings {
     pub render_distance: u8,
+    /// Full-detail radius in chunks; zero disables terrain mesh LOD.
+    pub terrain_detail_distance: u8,
     pub fov: f32,
     pub day_speed: f32,
     pub creative: bool,
@@ -650,6 +652,7 @@ impl Default for GameSettings {
     fn default() -> Self {
         Self {
             render_distance: 12,
+            terrain_detail_distance: 0,
             fov: 75.0,
             day_speed: 1.0,
             creative: false,
@@ -705,6 +708,12 @@ impl Default for GameSettings {
 }
 
 impl GameSettings {
+    pub fn terrain_lod_radius(&self) -> Option<i32> {
+        let render = self.render_distance.clamp(2, 32);
+        let detail = self.terrain_detail_distance.clamp(2, 32);
+        (self.terrain_detail_distance != 0 && detail < render).then_some(i32::from(detail))
+    }
+
     /// Ignore reserved bits written by older settings files.
     pub fn active_shader_effects(&self) -> u32 {
         if self.shaders_enabled {
@@ -754,6 +763,11 @@ impl GameSettings {
             .ok()
             .and_then(|s| serde_json::from_str::<Self>(&s).ok())
             .unwrap_or_default();
+        settings.render_distance = settings.render_distance.clamp(2, 32);
+        settings.terrain_detail_distance = match settings.terrain_detail_distance {
+            0 => 0,
+            distance => distance.clamp(2, 32),
+        };
         if settings.shader_effects == u32::MAX {
             settings.shader_effects &= !ShaderEffect::DepthOfField.bit();
         }

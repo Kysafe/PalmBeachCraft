@@ -962,7 +962,17 @@ pub fn build_chunk_mesh(
     tile_size: u32,
     texture_layout: &BlockTextureLayout,
 ) -> ChunkMeshes {
-    build_chunk_mesh_impl(chunk, world, tile_size, texture_layout)
+    build_chunk_mesh_impl(chunk, world, tile_size, texture_layout, false)
+}
+
+pub(crate) fn build_stream_chunk_mesh(
+    chunk: &ChunkData,
+    world: &super::chunk::VoxelWorld,
+    tile_size: u32,
+    texture_layout: &BlockTextureLayout,
+    simplified: bool,
+) -> ChunkMeshes {
+    build_chunk_mesh_impl(chunk, world, tile_size, texture_layout, simplified)
 }
 
 pub fn build_chunk_mesh_with_borders(
@@ -970,8 +980,9 @@ pub fn build_chunk_mesh_with_borders(
     borders: &ChunkBorders,
     tile_size: u32,
     texture_layout: &BlockTextureLayout,
+    simplified: bool,
 ) -> ChunkMeshes {
-    build_chunk_mesh_impl(chunk, borders, tile_size, texture_layout)
+    build_chunk_mesh_impl(chunk, borders, tile_size, texture_layout, simplified)
 }
 
 fn build_chunk_mesh_impl<S: MeshVoxelSource>(
@@ -979,6 +990,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
     source: &S,
     tile_size: u32,
     texture_layout: &BlockTextureLayout,
+    simplified: bool,
 ) -> ChunkMeshes {
     let mut opaque = empty_built();
     let mut water = empty_built();
@@ -996,7 +1008,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                 if b.is_fluid()
                     || b == Block::TORCH
                     || b == Block::CACTUS
-                    || b.is_decoration()
+                    || (!simplified && b.is_decoration())
                     || generated_geometry(b).is_some()
                 {
                     has_special = true;
@@ -1071,6 +1083,9 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         continue;
                     }
                     if block.is_decoration() {
+                        if simplified {
+                            continue;
+                        }
                         let (sky, blk) = source.light_at(chunk, x, y, z);
                         if block == Block::PEBBLES || block == Block::SMALL_ROCK {
                             emit_flat_deco(
@@ -1307,13 +1322,17 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                         continue;
                     }
 
-                    let ao = if is_trans {
+                    let ao = if is_trans || simplified {
                         [3u8; 4]
                     } else {
                         compute_face_ao(chunk, source, x, y, z, face)
                     };
-                    let (sky_corners, block_corners) =
-                        compute_face_smooth_light(chunk, source, x, y, z, face);
+                    let (sky_corners, block_corners) = if simplified {
+                        let (sky, block) = source.light_at(chunk, x + dx, y + dy, z + dz);
+                        ([sky; 4], [block; 4])
+                    } else {
+                        compute_face_smooth_light(chunk, source, x, y, z, face)
+                    };
 
                     mask[v * u_len + u] = Some(MaskCell {
                         slot: texture_slot(block, face, texture_layout) as u16,
@@ -2998,7 +3017,7 @@ mod rt_tests {
         let layout = BlockTextureLayout::default();
         let m_world = build_chunk_mesh(center, &world, 64, &layout);
         let borders = ChunkBorders::from_world(&world, 0, 0);
-        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64, &layout);
+        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64, &layout, false);
         assert_eq!(m_world.water.positions, m_borders.water.positions);
         assert_eq!(m_world.water.uvs, m_borders.water.uvs);
 
@@ -3021,6 +3040,21 @@ mod rt_tests {
         assert_eq!(mesh.opaque.positions.len(), 44);
         let solari = mesh.opaque.to_solari_mesh(false);
         assert!(solari.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
+    }
+
+    #[test]
+    fn simplified_mesh_keeps_solid_terrain_but_omits_small_decorations() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(3, 1, 3, Block::STONE);
+        chunk.set(4, 1, 4, Block::FLOWER_RED);
+        let world = super::super::chunk::VoxelWorld::new(0, Default::default());
+        let layout = BlockTextureLayout::default();
+        let full = build_chunk_mesh(&chunk, &world, 64, &layout);
+        let simplified = build_stream_chunk_mesh(&chunk, &world, 64, &layout, true);
+        chunk.set(4, 1, 4, Block::AIR);
+        let rock_only = build_chunk_mesh(&chunk, &world, 64, &layout);
+        assert!(full.opaque.indices.len() > simplified.opaque.indices.len());
+        assert_eq!(simplified.opaque.positions, rock_only.opaque.positions);
     }
 
     #[test]
@@ -3204,7 +3238,7 @@ mod rt_tests {
         let layout = BlockTextureLayout::default();
         let m_world = build_chunk_mesh(center, &world, 64, &layout);
         let borders = ChunkBorders::from_world(&world, 0, 0);
-        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64, &layout);
+        let m_borders = build_chunk_mesh_with_borders(center, &borders, 64, &layout, false);
         assert_eq!(m_world.opaque.positions, m_borders.opaque.positions);
         assert_eq!(m_world.opaque.light_uvs, m_borders.opaque.light_uvs);
         assert_eq!(m_world.water.positions, m_borders.water.positions);

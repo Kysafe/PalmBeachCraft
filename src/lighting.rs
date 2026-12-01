@@ -346,65 +346,57 @@ pub fn propagate_border_for_chunk(
     let mut sky_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(256);
     let mut blk_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(128);
 
-    let push_slice = |chunk: &ChunkData,
-                      c_cx: i32,
-                      c_cz: i32,
-                      fixed_x: Option<usize>,
-                      fixed_z: Option<usize>,
-                      sky_q: &mut VecDeque<(GlobalPos, u8)>,
-                      blk_q: &mut VecDeque<(GlobalPos, u8)>| {
-        let xs = fixed_x.map(|x| x..=x).unwrap_or(0..=W - 1);
-        for x in xs {
-            let zs = fixed_z.map(|z| z..=z).unwrap_or(0..=D - 1);
-            for z in zs {
-                for y in 0..H {
-                    let i = ChunkData::idx(x, y, z);
-                    let sl = chunk.sky[i];
-                    if sl > 1 {
-                        sky_q.push_back((
-                            GlobalPos {
-                                cx: c_cx,
-                                cz: c_cz,
-                                x,
-                                y,
-                                z,
-                            },
-                            sl,
-                        ));
-                    }
-                    let bl = chunk.block_light[i];
-                    if bl > 1 {
-                        blk_q.push_back((
-                            GlobalPos {
-                                cx: c_cx,
-                                cz: c_cz,
-                                x,
-                                y,
-                                z,
-                            },
-                            bl,
-                        ));
-                    }
-                }
-            }
-        }
+    let Some(center) = loaded.get(&(cx, cz)) else {
+        return Vec::new();
     };
 
-    if let Some(center) = loaded.get(&(cx, cz)) {
-        push_slice(center, cx, cz, Some(0), None, &mut sky_q, &mut blk_q);
-        push_slice(center, cx, cz, Some(W - 1), None, &mut sky_q, &mut blk_q);
-        push_slice(center, cx, cz, None, Some(0), &mut sky_q, &mut blk_q);
-        push_slice(center, cx, cz, None, Some(D - 1), &mut sky_q, &mut blk_q);
-    }
-
-    for (ncx, ncz, fx, fz) in [
-        (cx - 1, cz, Some(W - 1), None),
-        (cx + 1, cz, Some(0), None),
-        (cx, cz - 1, None, Some(D - 1)),
-        (cx, cz + 1, None, Some(0)),
-    ] {
-        if let Some(neighbour) = loaded.get(&(ncx, ncz)) {
-            push_slice(neighbour, ncx, ncz, fx, fz, &mut sky_q, &mut blk_q);
+    // Each streamed chunk already has local lighting. The only new paths are
+    // across faces shared with loaded neighbours. Seed donors only if the
+    // cell across the seam can actually gain light, then let the existing BFS
+    // propagate normally (including into other neighbours).
+    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        let neighbour_key = (cx + dx, cz + dz);
+        let Some(neighbour) = loaded.get(&neighbour_key) else {
+            continue;
+        };
+        let edge_len = if dx != 0 { D } else { W };
+        for offset in 0..edge_len {
+            let (x, z, nx, nz) = match (dx, dz) {
+                (-1, _) => (0, offset, W - 1, offset),
+                (1, _) => (W - 1, offset, 0, offset),
+                (_, -1) => (offset, 0, offset, D - 1),
+                _ => (offset, D - 1, offset, 0),
+            };
+            for y in 0..H {
+                let i = ChunkData::idx(x, y, z);
+                let j = ChunkData::idx(nx, y, nz);
+                let center_pos = GlobalPos { cx, cz, x, y, z };
+                let neighbour_pos = GlobalPos {
+                    cx: neighbour_key.0,
+                    cz: neighbour_key.1,
+                    x: nx,
+                    y,
+                    z: nz,
+                };
+                let sky = center.sky[i];
+                let near_sky = neighbour.sky[j];
+                let block = center.block_light[i];
+                let near_block = neighbour.block_light[j];
+                let can_cross = |level: u8, target: u8, target_block: Block| {
+                    let next = level.saturating_sub(1);
+                    next > target && light_through(target_block, next) > target
+                };
+                if can_cross(sky, near_sky, neighbour.blocks[j]) {
+                    sky_q.push_back((center_pos, sky));
+                } else if can_cross(near_sky, sky, center.blocks[i]) {
+                    sky_q.push_back((neighbour_pos, near_sky));
+                }
+                if can_cross(block, near_block, neighbour.blocks[j]) {
+                    blk_q.push_back((center_pos, block));
+                } else if can_cross(near_block, block, center.blocks[i]) {
+                    blk_q.push_back((neighbour_pos, near_block));
+                }
+            }
         }
     }
 
@@ -565,6 +557,22 @@ pub fn day_factor(time_seconds: f32, day_length: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_border_light_propagates_across_both_directions() {
+        for (source_x, source_lx, target_x, target_lx) in [(0, W - 1, 1, 0), (1, 0, 0, W - 1)] {
+            let mut source = ChunkData::new(source_x, 0);
+            source.set(source_lx, 8, 8, Block::LAVA);
+            compute_chunk_light(&mut source);
+            let mut target = ChunkData::new(target_x, 0);
+            compute_chunk_light(&mut target);
+            let mut loaded = HashMap::from([((source_x, 0), source), ((target_x, 0), target)]);
+            let changed = propagate_border_for_chunk(&mut loaded, 0, 0);
+            assert!(changed.contains(&(target_x, 0)));
+            assert_eq!(loaded[&(target_x, 0)].block_light[ChunkData::idx(target_lx, 8, 8)], 14);
+            assert!(propagate_border_for_chunk(&mut loaded, 0, 0).is_empty());
+        }
+    }
 
     #[test]
     fn lava_emits_maximum_block_light() {

@@ -822,7 +822,8 @@ fn build_report(
          Render engine active: {}\n\
          Graphics API: {}\n\
          FSR: {} ({})\n\
-         Render distance: {} chunks\n\
+         Render distance setting: {} chunks\n\
+         Terrain LOD and streaming: off (fixed benchmark scene)\n\
          Shader profile: {}\n\
          Voxel terrain lighting: {}\n\
          Post FX preset: {:?} (saved AA: {}, saved CAS: {:.2})\n\
