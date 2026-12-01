@@ -30,6 +30,32 @@ fn is_redstone_ore(b: Block) -> bool {
         .is_some_and(|info| info.item_id.ends_with("redstone_ore"))
 }
 
+/// Vanilla block-light levels for luminous blocks (15 = brightest).
+pub fn block_emission(b: Block) -> u8 {
+    if b == Block::TORCH {
+        14
+    } else if b.is_lava() {
+        15
+    } else if is_redstone_ore(b) {
+        // Redstone ore glows faintly in the vanilla game too.
+        9
+    } else if let Some(info) = b.generated_info() {
+        match info.item_id {
+            "glowstone" | "sea_lantern" | "shroomlight" | "jack_o_lantern" | "lantern"
+            | "campfire" | "beacon" => 15,
+            "end_rod" => 14,
+            "soul_lantern" | "soul_campfire" | "crying_obsidian" => 10,
+            "glow_lichen" => 7,
+            "magma_block" => 3,
+            id if id.ends_with("_froglight") => 15,
+            id if id.ends_with("_lantern") => 15,
+            _ => 0,
+        }
+    } else {
+        0
+    }
+}
+
 #[inline]
 fn light_through(b: Block, nl: u8) -> u8 {
     if b.is_opaque() {
@@ -59,16 +85,7 @@ fn seed_chunk_columns(
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
-                let emission = if b == Block::TORCH {
-                    14
-                } else if b.is_lava() {
-                    15
-                } else if is_redstone_ore(b) {
-                    // Redstone ore glows faintly in the vanilla game too.
-                    9
-                } else {
-                    0
-                };
+                let emission = block_emission(b);
                 if emission > 0 {
                     chunk.block_light[idx] = emission;
                     blk_q.push_back((GlobalPos { cx, cz, x, y, z }, emission));
@@ -227,16 +244,7 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
                 let idx = ChunkData::idx(x, y, z);
                 let b = chunk.blocks[idx];
 
-                let emission = if b == Block::TORCH {
-                    14
-                } else if b.is_lava() {
-                    15
-                } else if is_redstone_ore(b) {
-                    // Redstone ore glows faintly in the vanilla game too.
-                    9
-                } else {
-                    0
-                };
+                let emission = block_emission(b);
                 if emission > 0 {
                     chunk.block_light[idx] = emission;
                     blk_q.push_back((x, y, z, emission));
@@ -505,5 +513,34 @@ mod tests {
         assert_eq!(chunk.block_light[ChunkData::idx(9, 8, 8)], 14);
         assert_eq!(chunk.block_light[ChunkData::idx(4, 8, 4)], 15);
         assert_eq!(chunk.block_light[ChunkData::idx(5, 8, 4)], 14);
+    }
+
+    #[test]
+    fn luminous_generated_blocks_emit_vanilla_light_levels() {
+        let find = |id: &str| {
+            crate::world::PLACEABLE_BLOCK_ITEMS
+                .iter()
+                .find(|(item, _)| *item == id)
+                .map(|(_, b)| *b)
+                .unwrap_or_else(|| panic!("{id} should be placeable"))
+        };
+        for (id, level) in [
+            ("glowstone", 15u8),
+            ("sea_lantern", 15),
+            ("shroomlight", 15),
+            ("jack_o_lantern", 15),
+            ("magma_block", 3),
+            ("glow_lichen", 7),
+        ] {
+            let mut chunk = ChunkData::new(0, 0);
+            chunk.set(8, 8, 8, find(id));
+            compute_chunk_light(&mut chunk);
+            assert_eq!(chunk.block_light[ChunkData::idx(8, 8, 8)], level, "{id}");
+            assert_eq!(
+                chunk.block_light[ChunkData::idx(9, 8, 8)],
+                level.saturating_sub(1),
+                "{id} falloff"
+            );
+        }
     }
 }
