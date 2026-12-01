@@ -5855,7 +5855,10 @@ fn option_impact_badge(
         OptionId::RenderEngine => match s.render_engine_mode() {
             RenderEngineMode::UltraPerformance => 3,
             RenderEngineMode::Raster => 0,
-            RenderEngineMode::Raytracing => -2,
+            RenderEngineMode::Raytracing => {
+                // Max preset RT = PT (5 bounces), traktuj jako najcięższy
+                if s.solari_quality(s.render_engine_mode()).preset == 3 { -3 } else { -2 }
+            },
             RenderEngineMode::Pathtracing => -3,
         },
         OptionId::Fsr => match s.fsr_mode_enum() {
@@ -6150,8 +6153,10 @@ fn format_option_label(
                     format!("{}: {v}", tr(lang, "Denoiser", "Odszumianie"))
                 }
                 _ => {
-                    let pt = s.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing;
-                    let prefix = if pt { "PT" } else { "RT" };
+                    // Silnik ma już tylko Solari RT — Max (3) to Path Tracing jako wyznacznik mocy.
+                    let is_pt = s.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing
+                        || (s.render_engine_mode() == crate::settings::RenderEngineMode::Raytracing && quality.preset == 3);
+                    let prefix = if is_pt { "PT" } else { "RT" };
                     let v = match quality.preset {
                         1 => format!("{prefix} Lite"),
                         2 => format!("{prefix} Balance"),
@@ -6871,6 +6876,7 @@ pub fn options_actions(
                     | OptionId::SolariDenoiser
                     | OptionId::SolariPreset => {
                         use crate::settings::SolariQuality;
+                        // Silnik: Normalny / Szybki / Solari RT. Legacy PT nadal obsługiwany dla starych zapisów.
                         let pt = draft.render_engine_mode() == crate::settings::RenderEngineMode::Pathtracing;
                         let quality = draft.solari_quality_mut();
                         match id {
@@ -6885,7 +6891,9 @@ pub fn options_actions(
                                     (3, true) => 1,
                                     _ => 2,
                                 };
-                                quality.apply_preset(pt, next);
+                                // Dla Solari RT preset Max = Path Tracing (legacy PT używa starej gałęzi)
+                                let use_pt = pt;
+                                quality.apply_preset(use_pt, next);
                             }
                             OptionId::SolariDenoiser => {
                                 SolariQuality::step(&mut quality.denoiser, &SolariQuality::DENOISER, forward);
@@ -8017,10 +8025,9 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
         }
         OptionId::RenderEngine => {
             let choices = [
-                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR.", 3i8),
                 (RenderEngineMode::Raster, "standard lighting; lighter than Solari.", "standardowe oświetlenie; lżejszy niż Solari.", 0),
-                (RenderEngineMode::Raytracing, "real-time indirect lighting; heavy on the GPU.", "oświetlenie pośrednie w czasie rzeczywistym; duży koszt GPU.", -2),
-                (RenderEngineMode::Pathtracing, "reference lighting; usually the heaviest.", "referencyjne oświetlenie; zwykle najcięższy.", -3),
+                (RenderEngineMode::UltraPerformance, "lightest; reduces shadows and effects.", "najlżejszy; wyłącza cienie, shadery i FSR.", 3i8),
+                (RenderEngineMode::Raytracing, "real-time raytraced GI; Max preset is Path Tracing.", "oświetlenie śledzone promieniami; preset Max to Path Tracing.", -3),
             ];
             return choices.iter().map(|&(mode, en, pl, s)| {
                 format!("{} {} — {}", desc_badge(s), mode.label_localized(lang), tr(lang, en, pl))
@@ -8067,8 +8074,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Odszumianie i akumulacja czasowa RT/PT (Auto [0] / Czasowe [-] / Silne [--] / Wył. [+]). Silne wygładza szum przy niskich próbkach.",
         ),
         OptionId::SolariPreset => tr(lang,
-            "Quick RT/PT quality preset (Lite [++] / Balance [0] / Max [---]), tailored separately for Raytracing and Pathtracing.",
-            "Szybki preset jakości RT/PT (Lite [++] / Balance [0] / Max [---]), osobno dostrojony dla Raytracingu i Pathtracingu.",
+            "Quick Solari RT preset (Lite [++] / Balance [0] / Max [---] = Path Tracing). Max is Path Tracing — reference light with 5 bounces.",
+            "Szybki preset Solari RT (Lite [++] / Balance [0] / Max [---] = Path Tracing). Max to Path Tracing — referencyjne oświetlenie z 5 odbiciami.",
         ),
         OptionId::ChunkUpdateLimit => tr(lang,
             "Per-frame chunk update / mesh build limit (1 [+] / 2 [0] / 4 [-] / 6 [--] / 8 [---] / 10 [---]). Higher loads chunks faster but can cause frame spikes.",

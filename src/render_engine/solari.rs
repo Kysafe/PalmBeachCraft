@@ -38,8 +38,13 @@ pub fn solari_lighting_for(
     mode: RenderEngineMode,
     quality: crate::settings::SolariQuality,
 ) -> SolariLighting {
-    let mut lighting = match mode {
-        RenderEngineMode::Pathtracing => SolariLighting {
+    // Silnik ma 3 tryby: Normalny (Raster), Szybki (Ultra), Solari RT.
+    // Pathtracing nie jest już osobnym trybem — najcięższy preset RT (Max) jest wyznacznikiem mocy.
+    // Dla kompatybilności starych zapisów, jeśli mode==Pathtracing, traktuj jako RT.
+    // Dodatkowo, gdy quality.preset==3 (Max) w trybie Raytracing, użyj bazy PT (5 bounces / 18 cap).
+    let use_pt_base = mode == RenderEngineMode::Pathtracing || (mode == RenderEngineMode::Raytracing && quality.preset == 3);
+    let mut lighting = if use_pt_base {
+        SolariLighting {
             reset: true,
             restir: true,
             confidence_weight_cap: 18.0,
@@ -51,8 +56,9 @@ pub fn solari_lighting_for(
             world_cache_max_gi_ray_distance: 96.0,
             world_cache_cell_updates_soft_target: 48_000,
             ..default()
-        },
-        _ => SolariLighting {
+        }
+    } else {
+        SolariLighting {
             reset: true,
             restir: true,
             confidence_weight_cap: 8.0,
@@ -64,7 +70,7 @@ pub fn solari_lighting_for(
             world_cache_max_gi_ray_distance: 96.0,
             world_cache_cell_updates_soft_target: 24_000,
             ..default()
-        },
+        }
     };
     if quality.primary > 0 { lighting.primary_di_samples = u32::from(quality.primary.min(8)); }
     if quality.secondary > 0 { lighting.secondary_di_samples = u32::from(quality.secondary.min(8)); }
