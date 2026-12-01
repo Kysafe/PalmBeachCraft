@@ -1009,6 +1009,51 @@ pub fn spawn_credits_panel(commands: &mut Commands) {
 
 // ── "Ustawienia grafiki", layout 1:1 from TODO/aaa.txt ──────────────────
 
+fn mc_performance_legend(parent: &mut ChildSpawnerCommands) {
+    parent
+        .spawn(Node {
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(10.0),
+            margin: UiRect::top(Val::Px(5.0)),
+            ..default()
+        })
+        .with_children(|legend| {
+            legend.spawn((
+                Text::new("Legenda:"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.78, 0.78, 0.78)),
+            ));
+            legend.spawn((
+                Text::new("[+] więcej FPS"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.36, 0.88, 0.42)),
+            ));
+            legend.spawn((
+                Text::new("[0] neutralne"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.78, 0.80, 0.84)),
+            ));
+            legend.spawn((
+                Text::new("[-] mniej FPS"),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.95, 0.34, 0.34)),
+            ));
+        });
+}
+
 pub fn spawn_video_panel(commands: &mut Commands) {
     use OptionId::*;
     spawn_mc_settings_panel(commands, McPanel::Video, "Ustawienia grafiki", |root| {
@@ -1025,6 +1070,7 @@ pub fn spawn_video_panel(commands: &mut Commands) {
         mc_row(root, MotionBlur, ChunkThreads);
         mc_setting_btn(root, DeferChunkUpdates, FULL, false, 0.0);
         settings_note(root, DynamicText::GraphicsChunkStatus);
+        mc_performance_legend(root);
 
         header(root, "Efekty zaawansowane");
         nav_row(root, ("Shadery i Post FX…", McNav::OpenShaders), ("Chmury…", McNav::OpenClouds));
@@ -1152,6 +1198,7 @@ pub fn spawn_shaders_panel(commands: &mut Commands) {
     use OptionId::*;
     use crate::settings::ShaderEffect as E;
     spawn_mc_settings_panel(commands, McPanel::Shaders, "Shadery i Post FX", |root| {
+        mc_performance_legend(root);
         mc_setting_btn(root, ShaderProfile, FULL, false, 0.0);
         header(root, "Materiały i oświetlenie");
         mc_row(root, ShaderEffect(E::Pbr), PbrFormat);
@@ -1181,6 +1228,7 @@ pub fn spawn_clouds_panel(commands: &mut Commands) {
     use OptionId::*;
     use crate::settings::ShaderEffect as E;
     spawn_mc_settings_panel(commands, McPanel::Clouds, "Chmury", |root| {
+        mc_performance_legend(root);
         mc_row(root, ShaderEffect(E::Clouds), ShaderEffect(E::CloudHaze));
         mc_row(root, CloudVoronoi, CloudDensity);
         mc_row(root, CloudThreshold, CloudPerlin);
@@ -1191,6 +1239,7 @@ pub fn spawn_clouds_panel(commands: &mut Commands) {
 fn spawn_raytracing_panel(commands: &mut Commands) {
     use OptionId::*;
     spawn_mc_settings_panel(commands, McPanel::RayTracing, "Śledzenie promieni — Solari RT / PT", |root| {
+        mc_performance_legend(root);
         settings_note(root, DynamicText::GraphicsSolariMode);
         root.spawn(mc_label("Auto używa ustawień danego trybu.", 16.0));
         mc_row(root, SolariPreset, SolariDenoiser);
@@ -1207,6 +1256,7 @@ pub fn spawn_water_panel(commands: &mut Commands) {
     use OptionId::*;
     use crate::settings::ShaderEffect as E;
     spawn_mc_settings_panel(commands, McPanel::Water, "Woda", |root| {
+        mc_performance_legend(root);
         mc_row(root, ShaderEffect(E::WaterWaves), ShaderEffect(E::IceNormals));
         mc_row(root, ShaderEffect(E::WaterSsr), ShaderEffect(E::WaterDepth));
         mc_row(root, ShaderEffect(E::WaterDisplacement), ShaderEffect(E::Underwater));

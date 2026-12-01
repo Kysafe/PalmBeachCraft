@@ -2271,6 +2271,8 @@ pub fn setup_ui(
                         });
                     }
                     spawn_stone_option_btn(grid, OptionId::ShadowBudget);
+                    // Legenda wydajności dla niedzielnych graczy
+                    spawn_performance_legend(grid);
                 });
 
                 spawn_underlined_header(
@@ -3473,6 +3475,7 @@ fn spawn_stone_option_btn(parent: &mut ChildSpawnerCommands, id: OptionId) {
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             overflow: Overflow::clip(),
+            column_gap: Val::Px(4.0),
             ..default()
         },
         BackgroundColor(rgb_u8(111, 111, 111)),
@@ -3493,11 +3496,26 @@ fn spawn_stone_option_btn(parent: &mut ChildSpawnerCommands, id: OptionId) {
             DynamicText::OptionValue(id),
             Text::new("..."),
             TextFont {
-                font_size: FontSize::Px(13.5),
+                font_size: FontSize::Px(13.0),
                 ..default()
             },
             TextLayout::no_wrap(),
             TextColor(Color::WHITE),
+        ));
+        // Odznaka wydajności dla niedzielnych graczy: [-] czerwone / [+] zielone / [0] szare
+        btn.spawn((
+            DynamicText::OptionImpact(id),
+            Text::new(""),
+            TextFont {
+                font_size: FontSize::Px(11.5),
+                ..default()
+            },
+            TextLayout::no_wrap(),
+            TextColor(Color::srgb(0.78, 0.80, 0.84)),
+            Node {
+                flex_shrink: 0.0,
+                ..default()
+            },
         ));
     });
 }
@@ -3563,6 +3581,61 @@ fn spawn_stone_bevel(btn: &mut ChildSpawnerCommands, owner: Entity) {
         },
         BackgroundColor(rgb_u8(50, 50, 50)),
     ));
+}
+
+fn spawn_performance_legend(parent: &mut ChildSpawnerCommands) {
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(14.0),
+            margin: UiRect::top(Val::Px(6.0)),
+            padding: UiRect::all(Val::Px(4.0)),
+            ..default()
+        })
+        .with_children(|legend| {
+            legend.spawn((
+                Text::new("Legenda wydajności:"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(rgb_u8(200, 200, 200)),
+            ));
+            legend.spawn((
+                Text::new("[+] więcej FPS"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.36, 0.88, 0.42)),
+            ));
+            legend.spawn((
+                Text::new("[0] neutralne"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.78, 0.80, 0.84)),
+            ));
+            legend.spawn((
+                Text::new("[-] mniej FPS"),
+                TextFont {
+                    font_size: FontSize::Px(11.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.95, 0.34, 0.34)),
+            ));
+            legend.spawn((
+                Text::new("— najedź po opis / hover for details"),
+                TextFont {
+                    font_size: FontSize::Px(10.0),
+                    ..default()
+                },
+                TextColor(rgb_u8(170, 170, 170)),
+            ));
+        });
 }
 
 fn spawn_world_card(parent: &mut ChildSpawnerCommands, slot: usize) {
@@ -5765,9 +5838,33 @@ fn option_impact_badge(
 ) -> Option<(&'static str, Color)> {
     const RED: Color = Color::srgb(0.95, 0.34, 0.34);
     const GREEN: Color = Color::srgb(0.36, 0.88, 0.42);
+    const GRAY: Color = Color::srgb(0.78, 0.80, 0.84);
     use crate::settings::{FsrMode, RenderEngineMode, ShadowBudget, ShaderEffect as E};
     let shaders_on = s.shaders_enabled && shader_state.enabled;
     let sq = s.solari_quality(s.render_engine_mode());
+
+    // Tylko opcje graficzne / wydajnościowe dostają odznakę.
+    // Audio, sterowanie, świat – nie pokazujemy badge, żeby nie mylić niedzielnego gracza.
+    let is_non_graphics = matches!(
+        id,
+        OptionId::Sound
+            | OptionId::MasterVolume
+            | OptionId::MusicEnabled
+            | OptionId::MusicVolume
+            | OptionId::SfxVolume
+            | OptionId::AmbientVolume
+            | OptionId::MusicAlbum
+            | OptionId::NextTrack
+            | OptionId::GameMode
+            | OptionId::Language
+            | OptionId::DaySpeed
+            | OptionId::ResourcePack
+            | OptionId::DeferChunkUpdates
+            | OptionId::ChunkThreads
+    );
+    if is_non_graphics {
+        return None;
+    }
 
     let score: i8 = match id {
         OptionId::RenderEngine => match s.render_engine_mode() {
@@ -5783,6 +5880,35 @@ fn option_impact_badge(
             FsrMode::Balanced => 2,
             FsrMode::Performance | FsrMode::UltraPerformance => 3,
         },
+        OptionId::FsrVersion => match s.fsr_version_enum() {
+            crate::settings::FsrVersion::V1 => 2,
+            crate::settings::FsrVersion::V2 => 0,
+            crate::settings::FsrVersion::V3 => -1,
+            crate::settings::FsrVersion::V4 => -2,
+        },
+        OptionId::GraphicsApi => 0,
+        OptionId::Resolution => {
+            // Mniejsza rozdzielczość = więcej FPS (lżejsze), większa = mniej FPS
+            let presets = crate::settings::RESOLUTION_PRESETS;
+            let baseline = presets.iter().position(|&r| r == (1920, 1080)).unwrap_or(3);
+            if let Some(idx) = presets.iter().position(|&r| r == (s.window_width, s.window_height)) {
+                if idx < baseline { 1 } else if idx == baseline { 0 } else { -1 }
+            } else {
+                // Niestandardowa rozdzielczość: porównaj piksele do 1920x1080
+                let pixels = s.window_width as u64 * s.window_height as u64;
+                let base_pixels = 1920u64 * 1080;
+                if pixels < base_pixels { 1 } else if pixels == base_pixels { 0 } else { -1 }
+            }
+        }
+        OptionId::DisplayMode => 0,
+        OptionId::ShaderProfile => {
+            match crate::shader_pack::ShaderProfile::from_str(&s.shader_profile) {
+                crate::shader_pack::ShaderProfile::Low => 2,
+                crate::shader_pack::ShaderProfile::Medium => 0,
+                crate::shader_pack::ShaderProfile::High => -1,
+                crate::shader_pack::ShaderProfile::Ultra => -2,
+            }
+        }
         OptionId::PostProcessPreset => match s.anti_aliasing.to_ascii_lowercase().as_str() {
             "off" => 1,
             "smaa" => -1,
@@ -5803,6 +5929,9 @@ fn option_impact_badge(
             _ => 0,
         },
         OptionId::TerrainLighting => if crate::render_engine::lightweight_terrain_for(s) { 2 } else { -1 },
+        OptionId::AmbientLight => 0,
+        OptionId::Gamma => 0,
+        OptionId::PbrFormat => 0,
         OptionId::ChunkUpdateLimit => match s.chunk_update_limit {
             1 => 1,
             2 => 0,
@@ -5840,6 +5969,22 @@ fn option_impact_badge(
                 0
             }
         }
+        OptionId::Fov => {
+            if s.fov <= 60.0 { 1 } else if s.fov <= 80.0 { 0 } else { -1 }
+        }
+        OptionId::SunshaftsSamples => match s.sunshafts_samples {
+            0..=4 => 1,
+            5..=8 => 0,
+            _ => -1,
+        },
+        OptionId::SunshaftsBlur => if s.sunshafts_blur == 0 { 1 } else { -1 },
+        OptionId::CloudVoronoi
+        | OptionId::CloudPerlin
+        | OptionId::CloudDensity
+        | OptionId::CloudThreshold
+        | OptionId::CausticsThreshold
+        | OptionId::CausticsBrightness
+        | OptionId::CausticsSpeed => 0,
         OptionId::SolariPrimary | OptionId::SolariSecondary => {
             let v = if id == OptionId::SolariPrimary { sq.primary } else { sq.secondary };
             match v {
@@ -5899,20 +6044,20 @@ fn option_impact_badge(
             E::SunShafts | E::DepthOfField | E::Pbr | E::WaterWaves | E::WaterDisplacement => -1,
             _ => 0,
         },
+        OptionId::ShaderEffect(_) => 0,
         OptionId::ShaderPack => if s.shaders_enabled { -2 } else { 2 },
         _ => 0,
     };
 
-    let badge = match score {
-        n if n <= -3 => "[---]",
-        -2 => "[--]",
-        -1 => "[-]",
-        0 => return None,
-        1 => "[+]",
-        2 => "[++]",
-        _ => "[+++]",
+    // Uproszczone oznaczenia dla niedzielnych graczy: tylko trzy stany.
+    // [-] czerwone = obciąża GPU / mniej FPS, [+] zielone = lżej / więcej FPS, [0] szare = neutralne
+    let (badge, color) = if score < 0 {
+        ("[-]", RED)
+    } else if score > 0 {
+        ("[+]", GREEN)
+    } else {
+        ("[0]", GRAY)
     };
-    let color = if score < 0 { RED } else { GREEN };
     Some((badge, color))
 }
 
