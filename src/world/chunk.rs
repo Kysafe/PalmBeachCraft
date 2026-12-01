@@ -4,9 +4,16 @@ use std::collections::{BTreeMap, VecDeque};
 use super::super::modding::BlockDef;
 
 pub const W: usize = 16;
-pub const H: usize = 128;
+/// Wysokość świata jak w Minecraft 1.18+: współrzędne storage y = 0..=383
+/// odpowiadają MC y = −64..=319 (przesunięcie `MC_Y_OFFSET`).
+pub const H: usize = 384;
 pub const D: usize = 16;
-pub const SEA_LEVEL: usize = 58;
+/// Poziom morza — MC y = 63 (127 − 64). Pod spodem deepslate do MC y = −64.
+pub const SEA_LEVEL: usize = 127;
+/// Przesunięcie współrzędnych storage → Minecraft (do wyświetlania w UI).
+pub const MC_Y_OFFSET: i32 = 64;
+/// Podłoga ze skały macierzystej: y = 0 zawsze, y = 1..=4 poszarpane (jak w MC).
+pub const BEDROCK_MAX_Y: usize = 4;
 
 /// Enter `debug` as a world seed to generate the flat block showcase.
 /// The hexadecimal bytes spell `PBCDEBUG`, making the seed easy to identify in F3.
@@ -954,7 +961,16 @@ impl VoxelWorld {
                 let patch_hash = hash(world_x as i64, 7, world_z as i64, self.seed ^ 0xA1B2);
 
                 for y in 0..=surface_y {
-                    let block = if y == surface_y {
+                    let block = if y <= BEDROCK_MAX_Y {
+                        // Skała macierzysta: y=0 zawsze, wyżej poszarpane (jak w MC).
+                        let bh =
+                            hash(world_x as i64, y as i64, world_z as i64, self.seed ^ 0xB3D8_0C4);
+                        if y == 0 || bh % 5 >= y as u64 {
+                            Block::BEDROCK
+                        } else {
+                            biome_gen::deep_block(world_x, y as i32, world_z, self.seed)
+                        }
+                    } else if y == surface_y {
                         biome_gen::surface_block(&climate, surface_y, patch_hash)
                     } else if y + 4 >= surface_y {
                         biome_gen::subsurface_block(&climate, y, surface_y, patch_hash)
@@ -1301,10 +1317,10 @@ mod tests {
                 let h0 = world.terrain_height_at(x, z) as i32;
                 let hx = world.terrain_height_at(x + 1, z) as i32;
                 let hz = world.terrain_height_at(x, z + 1) as i32;
-                // 4 bloki na krok: góry są celowo ostrzejsze (grzbiety
-                // wieloskalowe), ale teren pozostaje ciągły — bez uskoków.
+                // 8 bloków na krok: grzbiety wieloskalowe bywają bardzo strome
+                // (~75°), ale teren pozostaje ciągły — bez pionowych uskoków.
                 assert!(
-                    (h0 - hx).abs() <= 4 && (h0 - hz).abs() <= 4,
+                    (h0 - hx).abs() <= 8 && (h0 - hz).abs() <= 8,
                     "Steep terrain discontinuity near ({x}, {z}): h0={h0}, hx={hx}, hz={hz}"
                 );
             }

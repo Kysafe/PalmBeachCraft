@@ -34,6 +34,36 @@ const RED_SANDSTONE: Block = Block(836);
 const REDSTONE_ORE: Block = Block(850);
 const SNOW_BLOCK: Block = Block(900);
 const TUFF: Block = Block(987);
+// Rudy w warstwie deepslate (warianty tekstur z katalogu).
+const DEEPSLATE_COAL_ORE: Block = Block(355);
+const DEEPSLATE_COPPER_ORE: Block = Block(356);
+const DEEPSLATE_DIAMOND_ORE: Block = Block(357);
+const DEEPSLATE_GOLD_ORE: Block = Block(359);
+const DEEPSLATE_IRON_ORE: Block = Block(360);
+const DEEPSLATE_REDSTONE_ORE: Block = Block(362);
+const EMERALD_ORE: Block = Block(382);
+const LAPIS_ORE: Block = Block(507);
+
+// ── Progi wysokości (storage y; MC y = storage − 64) ──────────────────────
+/// Linia śniegu na szczytach — SNOW/CALCITE.
+const SNOW_LINE_Y: usize = SEA_LEVEL + 42;
+/// Goła skała w górach.
+const STONE_LINE_Y: usize = SEA_LEVEL + 26;
+/// Czapa SNOW_BLOCK w Snowy Mountains.
+const SNOWCAP_Y: usize = SEA_LEVEL + 24;
+/// Poniżej tej wysokości badlands mają piaskowe podnóża zamiast warstwic.
+const MESA_TOP_Y: usize = SEA_LEVEL + 11;
+/// Granica drzew w górach.
+const TREE_LINE_Y: usize = SEA_LEVEL + 22;
+/// Górną granicą jaskiń tunele; głębiej komory i lawa.
+const CAVE_TUNNEL_TOP_Y: usize = SEA_LEVEL + 6;
+const CAVE_CHEESE_TOP_Y: usize = SEA_LEVEL - 12;
+/// Kopalnie: poziomy 32..=104 (40–90 bloków pod typowym terenem).
+const MINE_TOP_Y: usize = 104;
+const MINE_BOTTOM_Y: usize = 32;
+/// Deepslate: do MC y = 0 (storage 64), z pasmem przejściowym do 72.
+const DEEPSLATE_TOP_Y: i32 = 64;
+const DEEP_TRANSITION_TOP_Y: i32 = 72;
 
 // ── Biomy ─────────────────────────────────────────────────────────────────
 
@@ -319,9 +349,13 @@ pub fn climate_at(seed: u64, world_x: i32, world_z: i32) -> Climate {
 
     let mtn = smooth_range(0.50, 0.92, ridge * (0.55 + 0.45 * ero));
     let basin = smooth_range(0.72, 0.88, basin_n) * (1.0 - mtn);
+    // Płaskowyże (mesa/badlands/canyon): suche, "dziwniejsze" obszary.
+    let mesa = smooth_range(0.58, 0.76, weird)
+        * (1.0 - smooth_range(0.42, 0.56, moist))
+        * (1.0 - mtn);
 
     let biome = pick_biome(temp, moist, cont, ero, ridge, weird, mtn, basin, river);
-    let height = terrain_height(world_x, world_z, seed, cont, mtn, ridge, basin, river, weird);
+    let height = terrain_height(world_x, world_z, seed, cont, mtn, ridge, basin, river, mesa);
 
     Climate {
         biome,
@@ -345,26 +379,27 @@ fn terrain_height(
     ridge: f32,
     basin: f32,
     river: f32,
-    weird: f32,
+    mesa: f32,
 ) -> usize {
     let hills = super::fbm(world_x, world_z, seed ^ 0x4111_5555); // -1..1
     let detail = value_noise(world_x, world_z, 22.0, seed ^ 0xDE7A_1101);
 
-    // Kontynenty: 37 (dno oceanu) .. 71 (wyżyny).
-    let base = 54.0 + (cont - 0.5) * 34.0;
+    // Kontynenty: dno oceanu ~101 .. wyżyny ~153 (MC y 37..89).
+    let base = SEA_LEVEL as f32 + (cont - 0.5) * 52.0;
     // Pargórki (im mniejsze mtn, tym więcej falowania).
-    let hills_amt = hills * 7.5 * (1.0 - mtn);
+    let hills_amt = hills * 12.0 * (1.0 - mtn);
     // Ostrzejsze góry: maska + izolowane szczyty (Valheim/Tectonic).
-    let peaks = smooth_range(0.72, 1.0, ridge) * 26.0;
-    let mtn_amt = mtn * 18.0 + peaks * mtn.max(0.25);
-    // Wgłębienia (niecki w stylu Dwarf Fortress) i doliny rzek.
-    let basin_amt = -basin * 11.0;
-    let river_amt = -river * 9.0 * (1.0 - mtn * 0.85);
+    let peaks = smooth_range(0.72, 1.0, ridge) * 36.0;
+    let mtn_amt = mtn * 28.0 + peaks * mtn.max(0.25);
+    // Płaskowyże badlands/canyon, wgłębienia (niecki) i doliny rzek.
+    let mesa_amt = mesa * 15.0;
+    let basin_amt = -basin * 13.0;
+    let river_amt = -river * 11.0 * (1.0 - mtn * 0.85);
     // Drobnicowy szum terenu.
-    let micro = (detail - 0.5) * 3.0 + (weird - 0.5) * 2.0;
+    let micro = (detail - 0.5) * 4.0;
 
-    let height = base + hills_amt + mtn_amt + basin_amt + river_amt + micro;
-    (height as usize).clamp(4, H - 10)
+    let height = base + hills_amt + mtn_amt + mesa_amt + basin_amt + river_amt + micro;
+    (height as usize).clamp(8, H - 24)
 }
 
 // ── Powierzchnie i podłoże ────────────────────────────────────────────────
@@ -391,7 +426,7 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
             }
         }
         Biome::Badlands => {
-            if surface_y >= 69 {
+            if surface_y >= MESA_TOP_Y {
                 strata_block(surface_y, patch_hash)
             } else {
                 Block::RED_SAND
@@ -403,7 +438,7 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
             2 | 3 => BLACKSTONE,
             4 => OBSIDIAN,
             _ => {
-                if surface_y < 60 {
+                if surface_y < SEA_LEVEL + 2 {
                     BLACKSTONE
                 } else {
                     Block::STONE
@@ -432,7 +467,7 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
             _ => Block::STONE,
         },
         Biome::SnowyMountains => {
-            if surface_y >= 72 {
+            if surface_y >= SNOWCAP_Y {
                 if patch_hash % 4 == 0 {
                     CALCITE
                 } else {
@@ -442,14 +477,14 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
                 Block::STONE
             }
         }
-        Biome::Mountains if surface_y >= 86 => {
+        Biome::Mountains if surface_y >= SNOW_LINE_Y => {
             if patch_hash % 5 == 0 {
                 CALCITE
             } else {
                 Block::SNOW
             }
         }
-        Biome::Mountains if surface_y >= 78 => {
+        Biome::Mountains if surface_y >= STONE_LINE_Y => {
             if patch_hash % 6 == 0 {
                 TUFF
             } else {
@@ -462,7 +497,7 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
             _ => Block::GRASS,
         },
         Biome::Swamp => {
-            if surface_y <= 58 {
+            if surface_y <= SEA_LEVEL {
                 if patch_hash % 4 == 0 {
                     Block::CLAY
                 } else {
@@ -495,7 +530,7 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
             }
         }
         Biome::Jungle | Biome::SparseJungle => {
-            if surface_y <= 59 {
+            if surface_y <= SEA_LEVEL + 1 {
                 Block::SAND
             } else if patch_hash % 11 == 0 {
                 Block::MOSS_BLOCK
@@ -518,7 +553,7 @@ pub fn surface_block(c: &Climate, surface_y: usize, patch_hash: u64) -> Block {
                 Block::GRASS
             }
         }
-        _ if surface_y <= 59 => Block::SAND,
+        _ if surface_y <= SEA_LEVEL + 1 => Block::SAND,
         _ => Block::GRASS,
     }
 }
@@ -543,7 +578,7 @@ pub fn subsurface_block(c: &Climate, y: usize, surface_y: usize, patch_hash: u64
             }
         }
         Biome::Badlands | Biome::Canyon => {
-            if y + 1 >= surface_y && surface_y < 69 && c.biome == Biome::Badlands {
+            if y + 1 >= surface_y && surface_y < MESA_TOP_Y && c.biome == Biome::Badlands {
                 Block::RED_SAND
             } else {
                 strata_block(y, patch_hash)
@@ -557,11 +592,11 @@ pub fn subsurface_block(c: &Climate, y: usize, surface_y: usize, patch_hash: u64
             }
         }
         Biome::Tundra | Biome::WindsweptHills if patch_hash % 3 == 0 => GRAVEL,
-        Biome::SnowyMountains if surface_y >= 72 => Block::STONE,
-        Biome::Mountains if surface_y >= 78 => Block::STONE,
+        Biome::SnowyMountains if surface_y >= SNOWCAP_Y => Block::STONE,
+        Biome::Mountains if surface_y >= STONE_LINE_Y => Block::STONE,
         Biome::StonyPeaks => Block::STONE,
         Biome::IceSpikes if y + 2 >= surface_y => Block::PACKED_ICE,
-        Biome::Swamp | Biome::Bog if surface_y <= 59 => {
+        Biome::Swamp | Biome::Bog if surface_y <= SEA_LEVEL + 1 => {
             if patch_hash % 3 == 0 {
                 Block::CLAY
             } else {
@@ -575,35 +610,60 @@ pub fn subsurface_block(c: &Climate, y: usize, surface_y: usize, patch_hash: u64
                 Block::DIRT
             }
         }
-        _ if surface_y <= 59 => Block::SAND,
+        _ if surface_y <= SEA_LEVEL + 1 => Block::SAND,
         _ => Block::DIRT,
     }
 }
 
-/// Głębsza skała: granit/dioryt/andezyt/łupek + deepslate i rudy.
+/// Głębsza skała: deepslate (MC y ≤ 0) z pasmem przejścia do kamienia,
+/// rudy wg głębokości (głębokie warianty w deepslate) i żyły skał.
 pub fn deep_block(world_x: i32, y: i32, world_z: i32, seed: u64) -> Block {
     let ore_hash = hash(world_x as i64, y as i64, world_z as i64, seed ^ 0x7777);
-    if y < 22 {
-        // Deepslate + najrzadsze rudy w głębi.
-        match ore_hash % 211 {
-            0 => Block::DIAMOND_ORE,
-            1 => REDSTONE_ORE,
-            2 => GOLD_ORE,
-            _ => DEEPSLATE,
+
+    if y < DEEP_TRANSITION_TOP_Y {
+        // Podłoże deepslate + pasmo przejściowe 64..72 (deepslate → kamień/łupek).
+        let base = if y < DEEPSLATE_TOP_Y {
+            DEEPSLATE
+        } else {
+            let stone_chance = ((y - DEEPSLATE_TOP_Y) * 100
+                / (DEEP_TRANSITION_TOP_Y - DEEPSLATE_TOP_Y)) as u64;
+            if ore_hash % 100 < stone_chance {
+                if ore_hash % 7 == 0 {
+                    TUFF
+                } else {
+                    Block::STONE
+                }
+            } else {
+                DEEPSLATE
+            }
+        };
+        // Głębokie rudy (warianty deepslate; redstone świeci).
+        match ore_hash % 421 {
+            0 | 1 if y < 48 => DEEPSLATE_DIAMOND_ORE,
+            2..=5 => DEEPSLATE_REDSTONE_ORE,
+            6..=8 => DEEPSLATE_GOLD_ORE,
+            9..=12 => DEEPSLATE_IRON_ORE,
+            13..=15 => DEEPSLATE_COPPER_ORE,
+            16 => DEEPSLATE_COAL_ORE,
+            17 if y < 64 => LAPIS_ORE,
+            _ => base,
         }
     } else {
+        // Strefa kamienia: rudy wg głębokości + żyły skał.
         match ore_hash % 241 {
-            0 => Block::DIAMOND_ORE,
-            1 => REDSTONE_ORE,
-            2 => GOLD_ORE,
-            3 => Block::IRON_ORE,
-            4 => Block::COAL_ORE,
-            5 => COPPER_ORE,
-            6 => GRANITE,
-            7 => DIORITE,
-            8 => ANDESITE,
-            9 => TUFF,
-            10 => GRAVEL,
+            0 if y < 80 => Block::DIAMOND_ORE,
+            1..=3 if y < 88 => REDSTONE_ORE,
+            4..=5 if y < 104 => GOLD_ORE,
+            6..=7 if y < 120 => LAPIS_ORE,
+            8..=11 if y < 160 => Block::IRON_ORE,
+            12..=13 if y < 170 => EMERALD_ORE,
+            14..=17 if y < 180 => COPPER_ORE,
+            18..=23 if y < 200 => Block::COAL_ORE,
+            24 => GRANITE,
+            25 => DIORITE,
+            26 => ANDESITE,
+            27 => TUFF,
+            28 => GRAVEL,
             _ => Block::STONE,
         }
     }
@@ -623,25 +683,25 @@ pub enum Carve {
 /// Jaskinie 3D + kopalnie. Tylko pod powierzchnią (z marginesem), żeby nie
 /// przebijać terenu i nie psuć gładkości wysokości.
 pub fn carve(seed: u64, world_x: i32, y: i32, world_z: i32, surface_y: usize) -> Carve {
-    if y < 6 || y + 3 > surface_y as i32 {
+    if y < 7 || y + 3 > surface_y as i32 {
         return Carve::None;
     }
     if let Some(block) = mineshaft_block(seed, world_x, y, world_z) {
         return block;
     }
-    if y <= 56 {
+    if y <= CAVE_TUNNEL_TOP_Y as i32 {
         // Tunele (wstęgi szumu 3D).
         let band = value_noise3(world_x as f32, y as f32, world_z as f32, 26.0, seed ^ 0xCA7E_0001);
         if (band - 0.5).abs() < 0.036 {
             return Carve::Air;
         }
     }
-    if y <= 46 {
+    if y <= CAVE_CHEESE_TOP_Y as i32 {
         // Serowe komory.
         let cheese = value_noise3(world_x as f32, y as f32, world_z as f32, 54.0, seed ^ 0xCA7E_0002);
         if cheese < 0.155 {
             // Dno komory głęboko = jeziorko lawy.
-            if y <= 13 {
+            if y <= 26 {
                 let floor_probe = value_noise3(
                     world_x as f32,
                     (y + 1) as f32,
@@ -657,7 +717,7 @@ pub fn carve(seed: u64, world_x: i32, y: i32, world_z: i32, surface_y: usize) ->
         }
     }
     // Rzadkie porosty na ścianach jaskiń (dekoracja podziemna).
-    if y <= 50 {
+    if y <= CAVE_CHEESE_TOP_Y as i32 {
         let lichen = hash(world_x as i64, y as i64, world_z as i64, seed ^ 0x11C4_0003);
         let air_neighbor = value_noise3(
             world_x as f32,
@@ -676,12 +736,12 @@ pub fn carve(seed: u64, world_x: i32, y: i32, world_z: i32, surface_y: usize) ->
 /// Kopalnie: siatka komór 44×44, poziomy 20..=46, tunele 3×3 z podłogą z
 /// bruku, drewnianymi słupami, belkami i latarkami; okazjonalna lawa.
 fn mineshaft_block(seed: u64, world_x: i32, y: i32, world_z: i32) -> Option<Carve> {
-    if y < 20 || y > 46 {
+    if y < MINE_BOTTOM_Y as i32 || y > MINE_TOP_Y as i32 {
         return None;
     }
     const CELL: i32 = 44;
     const BAND_H: i32 = 9;
-    let band = (y - 20) / BAND_H;
+    let band = (y - MINE_BOTTOM_Y as i32) / BAND_H;
     let cx = world_x.div_euclid(CELL);
     let cz = world_z.div_euclid(CELL);
     let hub = hash(cx as i64, band as i64, cz as i64, seed ^ 0x4D1E_5A54);
@@ -948,12 +1008,12 @@ fn place_tree(
             }
         }
         Biome::AlpineMeadow | Biome::WindsweptHills => {
-            if height < 76 && feat_hash % 127 == 0 && !crowded {
+            if height < TREE_LINE_Y && feat_hash % 127 == 0 && !crowded {
                 place_spruce_tree(chunk, x, height, z);
             }
         }
         Biome::Mountains | Biome::SnowyMountains => {
-            if height < 76 && feat_hash % 127 == 0 && !crowded {
+            if height < TREE_LINE_Y && feat_hash % 127 == 0 && !crowded {
                 place_spruce_tree(chunk, x, height, z);
             }
         }
@@ -1276,8 +1336,9 @@ mod tests {
 
     #[test]
     fn mineshaft_is_deterministic() {
-        let a = mineshaft_block(0xC0FFEE, 22, 25, 22);
-        let b = mineshaft_block(0xC0FFEE, 22, 25, 22);
+        // y=45 leży w paśmie kopalń (32..=104).
+        let a = mineshaft_block(0xC0FFEE, 45, 45, 45);
+        let b = mineshaft_block(0xC0FFEE, 45, 45, 45);
         match (a, b) {
             (Some(x), Some(y)) => assert_eq!(
                 std::mem::discriminant(&x),
@@ -1292,7 +1353,7 @@ mod tests {
     fn cave_carve_stays_underground() {
         // Nad powierzchnią nigdy nie drążymy.
         assert!(matches!(
-            carve(0xC0FFEE, 10, 61, 10, 60),
+            carve(0xC0FFEE, 10, 130, 10, 129),
             Carve::None
         ));
     }

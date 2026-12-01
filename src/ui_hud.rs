@@ -3831,7 +3831,8 @@ pub fn refresh_hud(
                         updating_chunks,
                         dirty_chunks,
                         transform.translation.x,
-                        transform.translation.y,
+                        // Współrzędne Y pokazujemy jak w Minecraft (storage − 64).
+                        transform.translation.y - crate::world::MC_Y_OFFSET as f32,
                         transform.translation.z,
                         wx.div_euclid(16),
                         wz.div_euclid(16),
