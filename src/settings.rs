@@ -674,7 +674,7 @@ impl SolariQuality {
     pub const BOUNCES: [u8; 7] = [0, 1, 2, 3, 4, 5, 7];
     pub const RESTIR: [u8; 3] = [0, 1, 2];
     pub const WORLD_CACHE: [u8; 6] = [0, 1, 2, 3, 4, 5];
-    pub const GI_DISTANCE: [u8; 6] = [0, 48, 96, 144, 192, 256];
+    pub const GI_DISTANCE: [u8; 6] = [0, 48, 96, 144, 192, 255]; // 256m clamp do u8::MAX — praktycznie Overdrive 256m
     pub const DENOISER: [u8; 4] = [0, 1, 2, 3];
 
     pub fn apply_preset(&mut self, pathtracing: bool, preset: u8) {

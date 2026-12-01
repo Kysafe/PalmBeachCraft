@@ -131,7 +131,7 @@ pub fn solari_lighting_for(
         _ => {}
     }
     if quality.gi_distance > 0 {
-        let max_dist = if use_overdrive { 256 } else { 192 };
+        let max_dist = if use_overdrive { 255 } else { 192 }; // 256m → u8::MAX 255 (Overdrive)
         lighting.world_cache_max_gi_ray_distance = f32::from(quality.gi_distance.clamp(24, max_dist));
     }
     if !quality.rt_shadows {
