@@ -903,6 +903,7 @@ mod imp {
             }
         }
 
+        #[allow(unused_assignments)]
         fn create_view_context(
             &mut self,
             active_render_size: UVec2,
@@ -914,6 +915,7 @@ mod imp {
 
             let max_render_size = upscale_size;
             unsafe {
+                #[allow(unused_assignments)]
                 let mut version_desc = FfxCreateContextDescUpscaleVersion {
                     header: FfxApiHeader {
                         type_: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,

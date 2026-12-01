@@ -5797,13 +5797,12 @@ fn option_impact_badge(
         OptionId::Shadows => if s.shadows_enabled { -1 } else { 2 },
         OptionId::Bloom => if s.bloom_enabled { -1 } else { 1 },
         OptionId::MotionBlur => if s.motion_blur_mode() != crate::settings::MotionBlurMode::Off { -1 } else { 1 },
-        OptionId::FrameLimit => match s.frame_limit_enum() {
+        OptionId::FrameLimit => match s.frame_limit_mode() {
             crate::settings::FrameLimit::VSync => -1,
             crate::settings::FrameLimit::Unlimited => 1,
             _ => 0,
         },
         OptionId::TerrainLighting => if crate::render_engine::lightweight_terrain_for(s) { 2 } else { -1 },
-        OptionId::PostProcessPreset => if s.post_process_preset.camera_aa() { -1 } else { 1 },
         OptionId::ChunkUpdateLimit => match s.chunk_update_limit {
             1 => 1,
             2 => 0,

@@ -16,7 +16,6 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::ui_widgets::Button;
 use bevy::window::PrimaryWindow;
 
-use crate::settings::ShaderEffect;
 use crate::ui_hud::{DynamicText, MainMenuBtn, OptionAction, OptionId, PauseBtn};
 use crate::{AppScreen, GameSession, MenuState, RuntimeSettings};
 

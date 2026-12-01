@@ -25,6 +25,7 @@ pub(crate) use mesh::{build_emissive_block_mesh, build_stream_chunk_mesh};
 pub use visuals::{
     BlockTextureLayout, GeneratedBlockTexturePaths, LAVA_TEXTURE_SLOT, LEGACY_TEXTURE_COUNT,
 };
+#[allow(unused_imports)]
 pub use structures::{
     structure_at, structure_name, village_clan, village_level, village_name, village_type,
     StructureInstance, StructureKind, StructureOwner, StructureOwnership,
