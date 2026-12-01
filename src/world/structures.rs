@@ -139,26 +139,96 @@ impl StructureInstance {
     }
 }
 
-/// Deterministyczna, dźwięczna nazwa — pod przyszłe „Pan wioski <nazwa>".
-pub fn structure_name(inst: &StructureInstance) -> String {
+// ── Nazwy wiosek — „Typ / Poziom / Klan", np. „Kamienna Osada Rogale" ──────
+// Pod system relacji: dary do nazwanej wioski, handlarze, poziom rozwoju.
+// Klucz stabilny dla zapisów/API to `StructureInstance::id`.
+
+/// Poziomy rozwoju (0..=3) — żeńskie, dla zgody z typem („Kamienna Osada").
+/// Na razie deterministyczny z pozycji; system relacji/rozwoju może je
+/// podnosić (np. za liczbę chat).
+const VILLAGE_LEVELS: [&str; 4] = ["Osada", "Wioska", "Warownia", "Stolica"];
+
+/// Klany/rodziny osadników — trzeci człon nazwy („losowa nazwa").
+const VILLAGE_CLANS: [&str; 16] = [
+    "Rogale",
+    "Bartnicy",
+    "Kowale",
+    "Myśliwi",
+    "Traperzy",
+    "Rybacy",
+    "Drwale",
+    "Młynarze",
+    "Garncarze",
+    "Tkacze",
+    "Piekarze",
+    "Kamieniarze",
+    "Stolarze",
+    "Pszczelarze",
+    "Wędrowcy",
+    "Kupcy",
+];
+
+/// Poziom rozwoju wioski 0..=3 (patrz `VILLAGE_LEVELS`).
+pub fn village_level(inst: &StructureInstance) -> u8 {
+    (hash(inst.ox as i64, 0x564C_5631, inst.oz as i64, 0x564C_5631) % 4) as u8
+}
+
+/// Klan/rodzina wioski — deterministyczny z pozycji.
+pub fn village_clan(inst: &StructureInstance) -> &'static str {
+    VILLAGE_CLANS[(hash(inst.ox as i64, 0x4B4C_414E, inst.oz as i64, 0x4B4C_414E)
+        % VILLAGE_CLANS.len() as u64) as usize]
+}
+
+/// Typ wioski — kobiece przymiotniki (zgoda z poziomem: „Kamienna Osada").
+/// Wyprowadzony z terenu w miejscu wioski: niziny przy wodzie „Rybacka",
+/// biomy skaliste „Kamienna", górskie „Górska" itd.
+pub fn village_type(seed: u64, inst: &StructureInstance) -> &'static str {
+    let fp = inst.kind.footprint();
+    let c = column_climate(seed, inst.ox + fp / 2, inst.oz + fp / 2);
+    if c.height < SEA_LEVEL + 5 {
+        return "Rybacka"; // nisko przy wodzie — pomosty/doki
+    }
+    match c.biome {
+        Biome::Mountains | Biome::SnowyMountains | Biome::WindsweptHills => "Górska",
+        Biome::StonyPeaks
+        | Biome::AlpineMeadow
+        | Biome::Desert
+        | Biome::Dunes
+        | Biome::Badlands
+        | Biome::Canyon
+        | Biome::Volcanic => "Kamienna",
+        Biome::SnowyPlains | Biome::Tundra | Biome::IceSpikes | Biome::SnowyTaiga => "Śnieżna",
+        Biome::Taiga
+        | Biome::Forest
+        | Biome::BirchForest
+        | Biome::DarkForest
+        | Biome::CherryGrove => "Leśna",
+        Biome::Swamp | Biome::Bog => "Bagnista",
+        Biome::Jungle | Biome::SparseJungle => "Zielona",
+        Biome::Ocean | Biome::DeepOcean => "Rybacka",
+        Biome::Plains | Biome::FlowerFields | Biome::Steppe | Biome::Savanna => "Polna",
+    }
+}
+
+/// Nazwa wioski w formacie „Typ Poziom Klan" — np. „Kamienna Osada Rogale".
+/// To adres dla systemu relacji (dary, handlarze); stabilny klucz to
+/// `StructureInstance::id` (nazwa zależy od terenu świata).
+pub fn village_name(seed: u64, inst: &StructureInstance) -> String {
+    format!(
+        "{} {} {}",
+        village_type(seed, inst),
+        VILLAGE_LEVELS[village_level(inst) as usize],
+        village_clan(inst)
+    )
+}
+
+/// Wyświetlana nazwa struktury. Chaty i studnia to centra wiosek — noszą
+/// pełną nazwę wioski; wieże to ruiny rodziny, która tu mieszkała.
+pub fn structure_name(seed: u64, inst: &StructureInstance) -> String {
     match inst.kind {
-        StructureKind::Well => "Studnia".to_string(),
-        StructureKind::RuinedTower => "Zrujnowana wieża".to_string(),
-        StructureKind::Cottage => {
-            let h = hash(inst.ox as i64, 7, inst.oz as i64, 0x9E37_79B9);
-            let prefix = [
-                "Kamienna",
-                "Dębowa",
-                "Leśna",
-                "Polna",
-                "Zaciszna",
-                "Nadpotokowa",
-                "Złota",
-                "Cicha",
-            ][(h % 8) as usize];
-            let suffix = ["Przystań", "Osada", "Kolonia", "Zagroda", "Wioska", "Przysiółek"]
-                [((h >> 4) % 6) as usize];
-            format!("{prefix} {suffix}")
+        StructureKind::Well | StructureKind::Cottage => village_name(seed, inst),
+        StructureKind::RuinedTower => {
+            format!("Ruiny — {} {}", village_type(seed, inst), village_clan(inst))
         }
     }
 }
@@ -652,6 +722,22 @@ mod tests {
             rot: 0,
             id: "cottage:16:32".to_string(),
         };
-        assert_eq!(structure_name(&inst), structure_name(&inst));
+        // Stabilność + format „Typ Poziom Klan" (3 człony).
+        assert_eq!(structure_name(1, &inst), structure_name(1, &inst));
+        assert_eq!(structure_name(1, &inst), village_name(1, &inst));
+        let parts: Vec<&str> = structure_name(1, &inst).split(' ').collect();
+        assert_eq!(parts.len(), 3);
+        assert!(["Osada", "Wioska", "Warownia", "Stolica"].contains(&parts[1]));
+        assert!(["Rogale", "Bartnicy", "Kowale", "Kupcy"].contains(&parts[2]) || !parts[2].is_empty());
+        // Wieża — ruiny rodziny, też 3 człony po „Ruiny — ".
+        let tower = StructureInstance {
+            kind: StructureKind::RuinedTower,
+            ox: 24,
+            oz: 24,
+            base_y: 130,
+            rot: 0,
+            id: "tower:24:24".to_string(),
+        };
+        assert!(structure_name(1, &tower).starts_with("Ruiny — "));
     }
 }

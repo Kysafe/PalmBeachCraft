@@ -3887,7 +3887,7 @@ pub fn refresh_hud(
                 let label = match crate::world::structure_at(world.0.seed, wx, wz) {
                     Some(inst) => {
                         let owner = world.0.structure_owner(&inst);
-                        let name = crate::world::structure_name(&inst);
+                        let name = crate::world::structure_name(world.0.seed, &inst);
                         if owner == crate::world::StructureOwner::Player {
                             format!("{name} • Pan wioski: {}", owner.name())
                         } else {
