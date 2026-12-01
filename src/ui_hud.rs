@@ -2550,9 +2550,8 @@ pub fn setup_ui(
                                             width: Val::Percent(100.0),
                                             max_width: Val::Px(900.0),
                                             height: Val::Auto,
-                                            // 1383×288 = połączone PALMBEACHCRAFT + RUST EDITION (placeholder).
-                                            // Jeśli podmienisz mainscreen.webp na własną grafikę, dopasuj aspect_ratio lub usuń linię — Auto i tak zachowa proporcje.
-                                            aspect_ratio: Some(1383.0 / 288.0),
+                                            // 2021×361 = aktualny mainscreen.webp z main (2021×361, 124KB).
+                                            aspect_ratio: Some(2021.0 / 361.0),
                                             ..default()
                                         },
                                     ));
