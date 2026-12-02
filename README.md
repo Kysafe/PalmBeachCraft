@@ -218,3 +218,42 @@ The version catalog is `versions.json`, separate from the UI. It supports local
 folders now; future server/GitHub downloading requires a new source provider,
 not a hardcoded UI rewrite. Details and Windows smoke-test checklist:
 [`launcher/README.md`](launcher/README.md).
+
+### Test launcher: GitHub resources and local/Drive executables
+
+Run `launcher/Launcher.cmd` after building both release EXEs; Python packaging
+is no longer required for this mode. Both **0.1** and **latest** currently fetch
+resources and vendor DLLs from GitHub `main`. They install separately into `010`
+and `latest`; Play works offline, while **Aktualizuj** explicitly fetches again.
+Executables default to local `target/release`; a direct HTTPS ZIP with SHA256
+can be configured for Google Drive releases. No release URL is configured yet.
+See [setup and limitations](launcher/docs/github-sources.md). This supersedes
+the local-only launcher instructions above. Windows runtime testing is pending.
+
+### Native Rust launcher (new primary UI)
+
+Build independently with `cargo build --release --manifest-path launcher/Cargo.toml`.
+Run `launcher/target/release/pbc-launcher.exe` (Windows) or `pbc-launcher` (Linux),
+not Launcher.cmd. Local/Cloud installation, CPU profiling, a local player display
+name, and a toggleable game stdout/stderr panel are implemented in this crate.
+The UI embeds the game's title logo and uses earth/grass/pink colors. Windows
+launches without a console. Native builds/platform smoke tests are pending.
+The packager includes the native executable when it has already been built.
+See [native launcher instructions and limits](launcher/README.md). Legacy PowerShell
+scripts remain available but do not implement these new native UI controls.
+
+### Mapa lokalizacji plików (dla rozwoju i diagnostyki)
+
+Zobacz [`docs/file-locations.md`](docs/file-locations.md): źródła zasobów,
+katalogi instalacji i danych użytkownika, pliki launchera, różnice klient/serwer
+oraz checklistę aktualizacji pakowania po dodaniu nowych plików.
+
+### Windows: build everything and install the launcher
+
+Run `Build-All.bat` from the repository (double-click, or `Build-All.bat --no-pause`
+for automation). It builds the game/server and then the independent native launcher,
+stopping on the first error. On Windows the native launcher installs its own EXE
+into `%APPDATA%/PalmbeachCraft/Launcher` on first start, creates a Desktop shortcut
+and relaunches the installed copy. After successful installation, its downloaded
+EXE is no longer needed. See `launcher/README.md` for upgrade/catalog handling
+and bootstrap limitations; Windows runtime verification remains pending.

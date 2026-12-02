@@ -2523,6 +2523,11 @@ pub fn setup_ui(
                     UiTransform::IDENTITY,
                 ))
                 .with_children(|stack| {
+                    stack.spawn((
+                        Text::new(format!("Gracz: {}", crate::player_identity::display_name())),
+                        TextFont { font_size: FontSize::Px(18.0), ..default() },
+                        TextColor(rgb_u8(220, 220, 220)),
+                    ));
                     // Logo artwork with a randomly selected splash line.
                     stack
                         .spawn(Node {
