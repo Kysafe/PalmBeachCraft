@@ -364,6 +364,7 @@ pub fn move_player(
     mut audio: ResMut<crate::audio::AudioState>,
     mut query: Query<(&mut Transform, &mut Player, &mut PlayerInput)>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("move_player");
     let Ok((mut transform, mut player, mut input)) = query.single_mut() else {
         return;
     };
@@ -606,6 +607,7 @@ pub fn block_interaction(
     mut player_query: Query<(&Transform, &mut Player)>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("block_interaction");
     let Ok((transform, mut player)) = player_query.single_mut() else {
         return;
     };
@@ -994,6 +996,48 @@ pub fn block_interaction(
     }
 }
 
+fn clear_unsupported_above(
+    pos: IVec3,
+    world: &mut crate::world::VoxelWorld,
+    creative: bool,
+    inventory: &mut crate::inventory_crafting::Inventory,
+) {
+    let mut y = pos.y + 1;
+    while y < crate::world::H as i32 {
+        let above = world.block_at_world(pos.x, y, pos.z);
+        let fragile = above == crate::world::Block::TORCH
+            || above == crate::world::Block::CACTUS
+            || above.is_decoration();
+        if !fragile {
+            break;
+        }
+        if world.set_block_world(pos.x, y, pos.z, crate::world::Block::AIR) && !creative {
+            if let Some(drop) = above.drop_item() {
+                inventory.insert(drop, 1);
+            }
+        }
+        if above != crate::world::Block::CACTUS {
+            break;
+        }
+        y += 1;
+    }
+}
+
+fn block_intersects_player(block_pos: IVec3, eye_pos: Vec3) -> bool {
+    let body_center = eye_pos - Vec3::Y * 0.9;
+    let half = Vec3::new(0.3, 0.9, 0.3);
+    let p_min = body_center - half;
+    let p_max = body_center + half;
+    let b_min = block_pos.as_vec3();
+    let b_max = b_min + Vec3::ONE;
+    p_min.x < b_max.x
+        && p_max.x > b_min.x
+        && p_min.y < b_max.y
+        && p_max.y > b_min.y
+        && p_min.z < b_max.z
+        && p_max.z > b_min.z
+}
+
 fn refresh_after_block_edit(
     pos: IVec3,
     world: &mut crate::world::VoxelWorld,
@@ -1199,5 +1243,35 @@ pub fn sync_block_crack_overlay(
 
     if *vis != Visibility::Inherited {
         *vis = Visibility::Inherited;
+    }
+}
+
+#[cfg(test)]
+mod block_edit_regression_tests {
+    use super::*;
+
+    #[test]
+    fn placement_rejects_body_overlap_but_allows_adjacent_blocks() {
+        let eye = Vec3::new(0.5, 2.8, 0.5);
+        assert!(block_intersects_player(IVec3::new(0, 1, 0), eye));
+        assert!(block_intersects_player(IVec3::new(0, 2, 0), eye));
+        assert!(!block_intersects_player(IVec3::new(1, 1, 0), eye));
+        assert!(!block_intersects_player(IVec3::new(0, 3, 0), eye));
+    }
+
+    #[test]
+    fn removing_support_clears_cactus_column_but_stops_at_solid_block() {
+        use crate::world::{Block, ChunkData, VoxelWorld};
+        let mut world = VoxelWorld::new(0, Default::default());
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(1, 2, 1, Block::CACTUS);
+        chunk.set(1, 3, 1, Block::CACTUS);
+        chunk.set(1, 4, 1, Block::STONE);
+        world.loaded.insert((0, 0), chunk);
+        let mut inventory = crate::inventory_crafting::Inventory::default();
+        clear_unsupported_above(IVec3::new(1, 1, 1), &mut world, true, &mut inventory);
+        assert!(world.block_at_world(1, 2, 1) == Block::AIR);
+        assert!(world.block_at_world(1, 3, 1) == Block::AIR);
+        assert!(world.block_at_world(1, 4, 1) == Block::STONE);
     }
 }

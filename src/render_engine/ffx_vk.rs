@@ -886,6 +886,7 @@ mod imp {
         /// Drains all in-flight `wgpu` submissions under `wgpu-core`'s internal queue lock before
         /// waiting for Vulkan device idle, upholding `VUID-vkDeviceWaitIdle-device-06448`.
         fn wait_gpu_idle(&self) {
+            let _cpu_span = crate::cpu_profile::span("wait_gpu_idle");
             let _ = self.wgpu_device.poll(wgpu::PollType::wait_indefinitely());
             unsafe {
                 if let Some(hal_dev) = self.wgpu_device.as_hal::<Vulkan>() {
@@ -1423,6 +1424,7 @@ mod imp {
             desired_views: &[(Entity, UVec2, UVec2, u32)],
             live_cameras: &EntityHashSet,
         ) {
+            let _cpu_span = crate::cpu_profile::span("sync_views");
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
@@ -1606,6 +1608,7 @@ mod imp {
             render_adapter: &RenderAdapter,
             inputs: FfxDispatchInputs<'_>,
         ) -> bool {
+            let _cpu_span = crate::cpu_profile::span("dispatch_upscale");
             if !inputs
                 .output_texture
                 .usage()

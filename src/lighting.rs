@@ -322,6 +322,7 @@ pub fn compute_chunk_light(chunk: &mut ChunkData) {
 
 /// Full propagation across all currently loaded chunks (used for initial 3x3 spawn area).
 pub fn propagate_world(loaded: &mut HashMap<(i32, i32), ChunkData>) {
+    let _cpu_span = crate::cpu_profile::span("propagate_world");
     let mut sky_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(1024);
     let mut blk_q: VecDeque<(GlobalPos, u8)> = VecDeque::with_capacity(512);
     let keys: Vec<(i32, i32)> = loaded.keys().copied().collect();
@@ -413,6 +414,7 @@ pub fn propagate_local(
     center_cx: i32,
     center_cz: i32,
 ) -> Vec<(i32, i32)> {
+    let _cpu_span = crate::cpu_profile::span("propagate_local");
     let mut region_keys = Vec::with_capacity(9);
     let mut region_set = HashSet::new();
     for dz in -1..=1 {

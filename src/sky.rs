@@ -144,6 +144,7 @@ pub fn update_sky_dome(
     mut storm_level: Local<f32>,
     mut update_accumulator: Local<f32>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("update_sky_dome");
     *update_accumulator += time.delta_secs();
     if *update_accumulator < 1.0 / 30.0 {
         return;

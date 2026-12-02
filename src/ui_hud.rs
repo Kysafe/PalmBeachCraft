@@ -3185,7 +3185,7 @@ pub fn setup_ui(
                     .with_children(|card| {
                         card.spawn((
                             Text::new(
-                                "Runs a fixed 5-second warm-up and 60-second route through the built-in block showcase. Results are saved under benchmark-results/ as a text report. GPU utilization and total dedicated VRAM may be unavailable on this backend.",
+                                "Two stages: the unchanged GPU showcase, then a fast CPU/streaming flight through newly generated terrain. Each stage has a 5-second warm-up and 60-second measurement. Separate reports are saved under benchmark-results/. Esc stops the test. GPU telemetry may be unavailable on this backend.",
                             ),
                             TextFont {
                                 font_size: FontSize::Px(15.0),
@@ -4900,6 +4900,7 @@ pub fn refresh_hud(
     mut panels: HudPanels,
     mut slots: HudSlots,
 ) {
+    let _cpu_span = crate::cpu_profile::span("refresh_hud");
     let HudReadContext {
         settings,
         session,

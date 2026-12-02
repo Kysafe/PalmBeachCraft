@@ -78,6 +78,7 @@ fn update_rain_volume(
     mut rain_entities: Query<&mut Visibility, With<RainVolumeEntity>>,
     mut mesh_elapsed: Local<f32>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("update_rain_volume");
     let density = settings.0.rain_density.min(200);
     let active = session.screen == AppScreen::Playing
         && weather.intensity > 0.005
@@ -87,12 +88,12 @@ fn update_rain_volume(
     };
     if !active {
         *mesh_elapsed = 0.0;
-        *visibility = Visibility::Hidden;
+        visibility.set_if_neq(Visibility::Hidden);
         return;
     }
     let Ok(camera) = cameras.single() else {
         *mesh_elapsed = 0.0;
-        *visibility = Visibility::Hidden;
+        visibility.set_if_neq(Visibility::Hidden);
         return;
     };
 
@@ -116,7 +117,7 @@ fn update_rain_volume(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
-    *visibility = Visibility::Visible;
+    visibility.set_if_neq(Visibility::Visible);
 }
 
 fn build_rain_mesh(

@@ -260,6 +260,7 @@ fn mip_bias_for_sizes(render_size: UVec2, target_size: UVec2, temporal_ffx: bool
 }
 
 fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
+    let _cpu_span = crate::cpu_profile::span("extract_fsr");
     let ffx_available = ffx_active();
     let mut cameras = main_world
         .query_filtered::<(RenderEntity, &Camera, Option<&mut FsrUpscale>), With<Camera3d>>();
@@ -310,6 +311,7 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
 /// contexts and drains in-flight GPU work safely before any multi-threaded `Render` systems run.
 #[cfg(target_os = "windows")]
 fn sync_ffx_contexts(world: &mut World) {
+    let _cpu_span = crate::cpu_profile::span("sync_ffx_contexts");
     let Some(runtime) = world.get_resource::<FfxVulkanRuntime>().cloned() else {
         return;
     };
@@ -350,6 +352,7 @@ fn prepare_fsr_view(
         Option<&mut FsrGpuUniform>,
     )>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("prepare_fsr_view");
     #[cfg(not(target_os = "windows"))]
     let ffx_enabled = false;
     #[cfg(target_os = "windows")]
@@ -451,6 +454,7 @@ fn prepare_fsr_pipeline(
     mut pipeline: ResMut<FsrPipeline>,
     views: Query<(Entity, &ExtractedView), With<FsrUpscale>>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("prepare_fsr_pipeline");
     for (entity, view) in &views {
         let format = view.target_format;
         let id = if let Some(&id) = pipeline.formats.get(&format) {

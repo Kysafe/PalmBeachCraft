@@ -2,6 +2,7 @@ use crate::settings::ShaderEffect;
 use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod benchmark;
+mod cpu_profile;
 mod gpu_telemetry;
 mod inventory_crafting;
 mod item_debug;
@@ -924,6 +925,7 @@ fn main() {
                 sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks
+                    .after(benchmark::finish_requested)
                     .after(player::block_interaction)
                     .after(render_engine::RenderEngineSyncSet)
                     .after(ui_hud::toggle_pause)
@@ -942,6 +944,7 @@ fn main() {
                 .after(simulate_fluids)
                 .before(stream_chunks),
         )
+        .add_systems(First, profile_frame_interval)
         .add_systems(Last, pace_frame_rate)
         .run();
 }
@@ -2300,6 +2303,7 @@ fn update_shader_uniforms(
     mut last_wet: Local<f32>,
     mut last_rain: Local<f32>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("update_shader_uniforms");
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
@@ -2465,6 +2469,7 @@ fn update_object_shadow_and_lod(
         (With<Mesh3d>, With<player::PhotoModeAvatar>),
     >,
 ) {
+    let _cpu_span = crate::cpu_profile::span("update_object_shadow_and_lod");
     let Ok(cam_tf) = cameras.single() else {
         return;
     };
@@ -2523,6 +2528,7 @@ fn update_day_night(
     player_query: Query<&Transform, (With<Player>, Without<FogVolume>)>,
     mut fog_volumes: Query<(&mut FogVolume, &mut Transform), Without<Player>>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("update_day_night");
     *update_accumulator += time.delta_secs();
     if *update_accumulator < 1.0 / 30.0 {
         return;
@@ -2680,6 +2686,7 @@ fn sync_quality_profile(
     cameras: Query<Entity, With<Camera3d>>,
     mut suns: Query<(Entity, &mut DirectionalLight)>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("sync_quality_profile");
     if !shader_state.is_changed() && !settings.is_changed() {
         return;
     }
@@ -2765,6 +2772,7 @@ fn sync_window_settings(
     mut last_applied: Local<Option<(u32, u32, bool, FrameLimit)>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("sync_window_settings");
     let want = (
         settings.0.window_width.clamp(640, 7680),
         settings.0.window_height.clamp(480, 4320),
@@ -2798,10 +2806,26 @@ fn sync_window_settings(
     if window.present_mode != target_present {
         window.present_mode = target_present;
     }
+    if cpu_profile::enabled() {
+        eprintln!("[cpu-profile] frame_limit={limit:?} present_mode={:?}", window.present_mode);
+    }
     *last_applied = Some(want);
 }
 
+// Start-to-start wall time includes rendering/presentation waits and pacing;
+// individual system spans below measure bodies, not scheduler queue time.
+fn profile_frame_interval(mut previous: Local<Option<Instant>>) {
+    if !cpu_profile::enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if let Some(start) = previous.replace(now) {
+        cpu_profile::record("frame_interval", now.duration_since(start).as_secs_f64() * 1000.0);
+    }
+}
+
 fn pace_frame_rate(settings: Res<RuntimeSettings>, mut next_deadline: Local<Option<Instant>>) {
+    let _cpu_span = crate::cpu_profile::span("pace_frame_rate");
     let FrameLimit::Fps(target_fps) = settings.0.frame_limit_mode() else {
         *next_deadline = None;
         return;
@@ -2847,6 +2871,7 @@ fn simulate_fluids(
     session: Res<GameSession>,
     menu: Res<MenuState>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("simulate_fluids");
     if session.screen != AppScreen::Playing || menu.open || menu.options_open {
         return;
     }
@@ -3032,7 +3057,8 @@ fn stream_chunks(
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
     non_casters: Query<(), With<NotShadowCaster>>,
 ) {
-    if benchmark.is_active() {
+    let _cpu_span = crate::cpu_profile::span("stream_chunks");
+    if benchmark.pauses_streaming() {
         return;
     }
     let rt_mesh_sig = (render_engine::rt_active(), render_engine::rt_bvh_active());
@@ -3068,7 +3094,7 @@ fn stream_chunks(
         return;
     };
     let frame_start = Instant::now();
-    let paused = menu.open || menu.options_open;
+    let paused = (menu.open || menu.options_open) && !benchmark.streaming_active();
     let stream_budget = if paused {
         Duration::from_millis(8)
     } else {
@@ -3778,6 +3804,7 @@ fn sync_multiplayer_block_edits(
     mut mirror: ResMut<MultiplayerBlockMirror>,
     player: Query<&Transform, With<Player>>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("sync_multiplayer_block_edits");
     let Some(address) = session.connected_server.as_ref() else {
         mirror.server_address = None;
         mirror.snapshots.clear();
@@ -3929,6 +3956,7 @@ fn draw_chunk_wireframe(
     >,
     mut gizmos: Gizmos<ChunkWireframeGizmos>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("draw_chunk_wireframe");
     use bevy::mesh::VertexAttributeValues;
 
     if keys.just_pressed(KeyCode::F12) {
