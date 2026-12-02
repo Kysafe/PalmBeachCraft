@@ -1018,7 +1018,9 @@ fn build_report(
          Render engine requested: {}\n\
          Render engine active: {}\n\
          Graphics API: {}\n\
-         FSR: {} ({})\n\
+         FSR preset: {}\n\
+         FSR selected version: {}\n\
+         FSR active backend (last encoded path at report time): {}\n\
          Render distance setting: {} chunks\n\
          Terrain LOD and streaming: {streaming_description}\n\
          Shader profile: {}\n\
@@ -1053,7 +1055,12 @@ fn build_report(
         render_engine::active_mode().as_str(),
         settings.graphics_api_enum().as_str(),
         settings.fsr_mode_enum().short_label(),
-        render_engine::fsr::active_backend_label(),
+        settings.fsr_version_enum().label(),
+        if render_engine::fsr_active_for(settings) {
+            render_engine::fsr::selection_backend_label(settings.fsr_version_enum())
+        } else {
+            "Off (no active upscaler)".to_string()
+        },
         settings.render_distance,
         settings.shader_profile,
         if render_engine::lightweight_terrain_for(settings) {
