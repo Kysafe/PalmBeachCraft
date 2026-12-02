@@ -147,3 +147,13 @@ Windows bootstrap checks still required: fresh launch from Downloads; Unicode/sp
 paths; redirected Desktop; delete download then start shortcut; preserve installed
 settings/catalog on upgrade; upgrading while old EXE is running; blocked PowerShell;
 read-only AppData; missing desktop shortcut on next launch.
+
+### Explorer EXE icon
+
+`launcher/build.rs` embeds `launcher/Icon.ico` in the Windows executable, separately
+from the runtime window icon. Cargo automatically runs this build script. It uses
+Windows SDK `rc.exe` (MSVC) or `windres` (GNU); `PBC_RC` overrides the compiler path.
+Rebuild the launcher after changing the icon. Explorer can cache the old icon:
+first verify a newly named copy of the rebuilt EXE before clearing any OS caches.
+Close the installed launcher before running the newly built download to update
+the AppData copy. Non-Windows builds skip Windows resources.

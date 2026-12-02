@@ -150,8 +150,9 @@ usuwać dopiero po upewnieniu się, że instalator/gra nie pracują.
 7. **Zasoby wbudowane w build:** `include_bytes!` / `include_str!`, `build.rs`,
    `launcher/src/main.rs`, `src/resource_pack.rs`.
 8. **Katalog wersji:** `launcher/versions.json` i katalog generowany przez packager.
-9. **Bootstrap samego launchera Windows:** `launcher/src/bootstrap.rs`.
-10. **Ta mapa** oraz odpowiednie instrukcje w `launcher/README.md`.
+9. **Ikona EXE launchera Windows:** `launcher/build.rs` + `launcher/Icon.ico` (nie tylko ikona okna ustawiana w GUI).
+10. **Bootstrap samego launchera Windows:** `launcher/src/bootstrap.rs`.
+11. **Ta mapa** oraz odpowiednie instrukcje w `launcher/README.md`.
 
 ### Checklista nowego pliku/katalogu
 
