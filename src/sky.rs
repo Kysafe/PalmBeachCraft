@@ -4,7 +4,10 @@ use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{AsBindGroup, Face, ShaderType};
 use bevy::shader::ShaderRef;
 
-use crate::{lighting, player::Player, shader_pack::ShaderPackState, DayTime, RuntimeSettings};
+use crate::{
+    lighting, player::Player, shader_pack::ShaderPackState, weather::WeatherState, AppScreen,
+    DayTime, GameSession, RuntimeSettings,
+};
 
 #[derive(Component)]
 pub struct SkyDome;
@@ -17,6 +20,7 @@ pub struct SkyUniform {
     pub zenith_color: Vec4,
     pub time: f32,
     pub sun_factor: f32,
+    pub storm: f32,
     pub enabled: u32,
     pub profile_level: u32,
     pub effects: u32,
@@ -34,6 +38,7 @@ impl Default for SkyUniform {
             zenith_color: Vec4::new(0.24, 0.48, 0.86, 1.0),
             time: 0.0,
             sun_factor: 1.0,
+            storm: 0.0,
             enabled: 1,
             profile_level: 2,
             effects: u32::MAX,
@@ -129,29 +134,56 @@ pub fn spawn_sky_dome(
 pub fn update_sky_dome(
     time: Res<Time>,
     day_time: Res<DayTime>,
+    weather: Res<WeatherState>,
+    session: Res<GameSession>,
     shader_state: Res<ShaderPackState>,
     settings: Res<RuntimeSettings>,
     mut player_query: Query<(&Transform, &mut SkyUniform), (With<Player>, Without<SkyDome>)>,
     mut sky_query: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>,
     mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut storm_level: Local<f32>,
+    mut update_accumulator: Local<f32>,
 ) {
+    *update_accumulator += time.delta_secs();
+    if *update_accumulator < 1.0 / 30.0 {
+        return;
+    }
+    let update_dt = std::mem::take(&mut *update_accumulator).min(0.1);
     let Ok((mut sky_tf, mat_handle)) = sky_query.single_mut() else {
         return;
     };
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
     let sun_dir = sun_direction(day_time.0);
 
+    let target_storm = if session.screen == AppScreen::Playing {
+        weather.intensity.clamp(0.0, 1.0)
+            * f32::from(settings.0.storm_darkening.min(100))
+            / 100.0
+    } else {
+        0.0
+    };
+    *storm_level += (target_storm - *storm_level) * (1.0 - (-1.6 * update_dt).exp());
+    let storm = *storm_level;
     let (horizon, zenith) = sky_colors(sun_factor);
     let h_lin = horizon.to_linear();
     let z_lin = zenith.to_linear();
+    let h = Vec3::new(h_lin.red, h_lin.green, h_lin.blue).lerp(
+        Vec3::new(0.105, 0.125, 0.16),
+        storm * 0.68,
+    );
+    let z = Vec3::new(z_lin.red, z_lin.green, z_lin.blue).lerp(
+        Vec3::new(0.075, 0.09, 0.12),
+        storm * 0.76,
+    );
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
     let effects = settings.0.active_shader_effects();
     let uniform = SkyUniform {
         sun_dir: sun_dir.extend(0.0),
-        horizon_color: Vec4::new(h_lin.red, h_lin.green, h_lin.blue, 1.0),
-        zenith_color: Vec4::new(z_lin.red, z_lin.green, z_lin.blue, 1.0),
+        horizon_color: Vec4::new(h.x, h.y, h.z, 1.0),
+        zenith_color: Vec4::new(z.x, z.y, z.z, 1.0),
         time: time.elapsed_secs(),
         sun_factor,
+        storm,
         enabled: u32::from(effects != 0),
         profile_level,
         effects,
@@ -161,8 +193,12 @@ pub fn update_sky_dome(
         cloud_shape: Vec4::new(
             f32::from(settings.0.cloud_voronoi.min(100)) / 100.0,
             f32::from(settings.0.cloud_perlin.min(100)) / 100.0,
-            f32::from(settings.0.cloud_density.clamp(25, 200)) / 100.0,
-            f32::from(settings.0.cloud_density_threshold.clamp(20, 80)) / 100.0,
+            (f32::from(settings.0.cloud_density.clamp(25, 200)) / 100.0
+                * (1.0 + storm * 0.55))
+                .clamp(0.25, 2.0),
+            (f32::from(settings.0.cloud_density_threshold.clamp(20, 80)) / 100.0
+                - storm * 0.12)
+                .clamp(0.20, 0.80),
         ),
     };
 

@@ -334,6 +334,7 @@ fn fragment(
     var block_light = 0.0;
     var is_vegetation = false;
     var is_ice = false;
+    var is_glass = false;
     var touches_water = false;
     var water_depth = 1.0;
     @if(VERTEX_UVS_B) {
@@ -341,7 +342,10 @@ fn fragment(
         sky_light = clamp(in.uv_b.x - band, 0.0, 1.0);
         touches_water = band >= 1.5 && band < 3.0;
         if band >= 3.5 { water_depth = max(band * 0.5 - 1.0, 1.0); }
-        if in.uv_b.y > 7.5 {
+        if in.uv_b.y > 11.5 {
+            is_glass = true;
+            block_light = clamp(in.uv_b.y - 12.0, 0.0, 1.0);
+        } else if in.uv_b.y > 7.5 {
             is_ice = true;
             block_light = clamp(in.uv_b.y - 8.0, 0.0, 1.0);
         } else if in.uv_b.y > 3.5 {
@@ -354,6 +358,10 @@ fn fragment(
             block_light = clamp(in.uv_b.y, 0.0, 1.0);
         }
     }
+
+    // Glass and ice share the blended chunk/material with water. The material
+    // flag alone cannot distinguish them: keep their own surface shading path.
+    let is_water_surface = shader_cfg.is_water != 0u && !is_glass && !is_ice;
 
     // Only enabled on the forward Ultra Performance path. The mesh already
     // supplies face shading and AO in its vertex colors; keep the same atlas
@@ -400,13 +408,15 @@ fn fragment(
     var contact_ao = 1.0;
     var water_reflection = vec3<f32>(0.0);
     var surface_emissive = vec3<f32>(0.0);
+    var glass_reflection = vec3<f32>(0.0);
+    var glass_fresnel = 0.0;
     var overdrive_puddle = 0.0;
     var overdrive_puddle_n = pbr_input.N;
 
     if shader_cfg.enabled != 0u {
         let t = view_bindings::globals.time;
 
-        if shader_cfg.is_water != 0u {
+        if is_water_surface {
             var perturbed_n = normalize(pbr_input.N);
             if effect_enabled(8u) {
                 perturbed_n = water_normal_map(wp, pbr_input.N, t);
@@ -568,7 +578,7 @@ fn fragment(
     } else {
         out.color = pbr_input.material.base_color;
     }
-    if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && !is_vegetation && effect_enabled(7u) {
+    if shader_cfg.enabled != 0u && !is_water_surface && !is_vegetation && effect_enabled(7u) {
         let roughness = pbr_input.material.perceptual_roughness;
         let ndotv = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
         let f0 = mix(
@@ -582,7 +592,7 @@ fn fragment(
         out.color = vec4<f32>(out.color.rgb + env * fresnel * clarity * pbr_input.specular_occlusion, out.color.a);
     }
     // Kałuże Overdrive: SSR odbicia mokrej nawierzchni jak w Cyberpunk Overdrive — gracz, pochodnia, budynki w tafli
-    if shader_cfg.overdrive_wetness > 0.01 && overdrive_puddle > 0.03 && shader_cfg.is_water == 0u {
+    if shader_cfg.overdrive_wetness > 0.01 && overdrive_puddle > 0.03 && !is_water_surface {
         let ndotv_p = clamp(dot(overdrive_puddle_n, pbr_input.V), 0.0, 1.0);
         let fresnel_p = 0.04 + 0.96 * pow(1.0 - ndotv_p, 5.0);
         let reflect_dir_p = reflect(-pbr_input.V, overdrive_puddle_n);
@@ -595,7 +605,7 @@ fn fragment(
     // Szkło i szyby: przeźroczyste bloki raytracing źle łapał, teraz kolorowe szkło jest farbowane kolorem obramówki
     // i daje odbicie RT (gracz, pochodnia, diamenty). Wykrywamy szkło po alfa < 0.98 (stained/clear glass, tinted_glass, pane).
     // SSR dla szkła używa tej samej trasy co woda, żeby odbijać obiekty w kadrze.
-    if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && !is_vegetation && voxel_color.a < 0.98 {
+    if shader_cfg.enabled != 0u && (shader_cfg.is_water == 0u || is_glass) && !is_vegetation && (is_glass || voxel_color.a < 0.98) {
         let ndotv_g = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
         // Niska chropowatość szkła — szkło ma być gładkie i częściowo odbijające
         let glass_rough = 0.08;
@@ -609,13 +619,15 @@ fn fragment(
         // Barwienie odbicia kolorem szkła (ramka) + lekka poświata dla kolorowego szkła
         let tint = mix(vec3<f32>(1.0), albedo, 0.22);
         let glass_alpha = clamp(1.0 - voxel_color.a, 0.15, 0.65);
+        glass_reflection = env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * 0.55 * pbr_input.specular_occlusion;
+        glass_fresnel = fresnel_g;
         out.color = vec4<f32>(out.color.rgb + env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * 0.55 * pbr_input.specular_occlusion, out.color.a);
         // Delikatne podbicie emisyjności dla powierzchni szkła przy świetle pochodni — diamenty/pochodnie lepiej się odbijają
         if torch_glow > 0.001 {
             out.color = vec4<f32>(out.color.rgb + tint * torch_glow * 0.06, out.color.a);
         }
     }
-    if shader_cfg.enabled != 0u && shader_cfg.is_water == 0u && touches_water && effect_enabled(11u) {
+    if shader_cfg.enabled != 0u && !is_water_surface && touches_water && effect_enabled(11u) {
         let shadow = clamp(pbr_input.directional_shadow_factor, 0.18, 1.0);
         let sun = (0.14 + 0.86 * shader_cfg.sun_factor) * sky_curve * shadow;
         out.color = vec4<f32>(out.color.rgb + albedo * caustics(wp, in.world_normal, view_bindings::globals.time) * sun, out.color.a);
@@ -641,7 +653,7 @@ fn fragment(
 
         let surf_albedo = albedo * contact_ao;
         var torch_contrib = surf_albedo * torch_tint * (torch_glow * 0.44 * ambient_mask * relief);
-        if shader_cfg.is_water != 0u {
+        if is_water_surface {
             torch_contrib *= 0.65;
         }
         out.color = vec4<f32>(out.color.rgb + torch_contrib, out.color.a);
@@ -653,6 +665,31 @@ fn fragment(
         var rgb = adjust_saturation(out.color.rgb, shader_cfg.saturation);
         rgb = color_grade(rgb, shader_cfg.warmth, shader_cfg.sun_factor, shader_cfg.shadow_boost);
         out.color = vec4<f32>(max(rgb, vec3<f32>(0.0)), out.color.a);
+    }
+
+    // Solari 0.20 shades TLAS hits as opaque BRDF surfaces. For RT scenes,
+    // composite the stained-glass tint over its screen-space transmitted HDR
+    // background while the ray-traced lighting supplies that background.
+    if is_glass && shader_cfg.rt_colored_glass != 0u {
+        @if(VIEW_TRANSMISSION_TEXTURE) {
+            let viewport = view_bindings::view.main_pass_viewport;
+            let tx_dims = max(vec2<f32>(textureDimensions(view_bindings::view_transmission_texture)), vec2<f32>(1.0));
+            let uv = (in.position.xy - viewport.xy) / max(viewport.zw, vec2<f32>(1.0));
+            let transmitted = textureSampleLevel(
+                view_bindings::view_transmission_texture,
+                view_bindings::view_transmission_sampler,
+                (viewport.xy + uv * viewport.zw) / tx_dims,
+                0.0,
+            ).rgb;
+            // Stained glass should visibly tint transmitted light instead of
+            // washing it toward white. Keep a little neutral floor for detail.
+            let glass_tint = mix(
+                vec3<f32>(0.35),
+                pow(max(albedo, vec3<f32>(0.003)), vec3<f32>(0.72)),
+                0.88,
+            );
+            out.color = vec4<f32>(transmitted * glass_tint * (1.0 - glass_fresnel) + glass_reflection, 1.0);
+        }
     }
 
     if shader_cfg.is_water == 0u {

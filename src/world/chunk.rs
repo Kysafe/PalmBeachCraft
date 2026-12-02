@@ -359,8 +359,13 @@ impl Block {
     }
 
     pub fn is_translucent(self) -> bool {
-        // Lava uses the opaque voxel material; water and ice use the blended mesh/material.
-        self.is_water() || self == Self::ICE
+        // Lava uses the opaque voxel material; water, ice, and glass use the blended path.
+        self.is_water() || self == Self::ICE || self.is_glass()
+    }
+
+    pub fn is_glass(self) -> bool {
+        self.generated_info()
+            .is_some_and(|info| info.item_id.contains("glass"))
     }
 
     pub fn targetable(self) -> bool {

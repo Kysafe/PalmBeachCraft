@@ -61,7 +61,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
     let sway = shader_cfg.freeze_geometry < 0.5 && (shader_cfg.effects & (1u << 12u)) != 0u;
 
     @if(VERTEX_UVS_B) {
-        if sway && vertex.uv_b.y > 3.5 {
+        if sway && vertex.uv_b.y > 3.5 && vertex.uv_b.y < 7.5 {
             swayed_pos = sway_leaves_pos(world_pos, prepass_globals.time);
         } else if sway && vertex.uv_b.y > 1.5 {
             swayed_pos = sway_plant_pos(world_pos, vertex.position.y, prepass_globals.time);
@@ -113,7 +113,7 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
             vec4<f32>(vertex.position, 1.0),
         );
         @if(VERTEX_UVS_B) {
-            if sway && vertex.uv_b.y > 3.5 {
+            if sway && vertex.uv_b.y > 3.5 && vertex.uv_b.y < 7.5 {
                 prev_world = sway_leaves_pos(
                     prev_world,
                     prepass_globals.time - prepass_globals.delta_time,

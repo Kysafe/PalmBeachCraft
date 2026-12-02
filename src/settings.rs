@@ -799,6 +799,10 @@ pub struct GameSettings {
     pub cloud_perlin: u8,
     pub cloud_density: u8,
     pub cloud_density_threshold: u8,
+    /// Rain particle density as a percentage of the default amount; 0 disables visible rain.
+    pub rain_density: u8,
+    /// Maximum storm cloud darkening at full rain intensity, in percent.
+    pub storm_darkening: u8,
     pub caustics_threshold: u8,
     pub caustics_brightness: u8,
     pub caustics_speed: u16,
@@ -875,6 +879,8 @@ impl Default for GameSettings {
             cloud_perlin: 28,
             cloud_density: 100,
             cloud_density_threshold: 48,
+            rain_density: 150,
+            storm_darkening: 85,
             caustics_threshold: 40,
             caustics_brightness: 48,
             caustics_speed: 200,

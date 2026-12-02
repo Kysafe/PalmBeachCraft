@@ -6,6 +6,7 @@ struct SkyUniform {
     zenith_color: vec4<f32>,
     time: f32,
     sun_factor: f32,
+    storm: f32,
     enabled: u32,
     profile_level: u32,
 }

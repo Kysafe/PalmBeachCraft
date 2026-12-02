@@ -7,6 +7,7 @@ struct SkyUniform {
     zenith_color: vec4<f32>,
     time: f32,
     sun_factor: f32,
+    storm: f32,
     enabled: u32,
     profile_level: u32,
     effects: u32,
@@ -39,22 +40,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let sun_dot = max(dot(ray, sun_dir), 0.0);
 
     // 2. Golden-hour horizon glow near the sun
+    let weather_sun = sky.sun_factor * (1.0 - sky.storm * 0.82);
     let golden = clamp(1.0 - abs(sky.sun_factor - 0.55) * 3.5, 0.0, 1.0);
     let glow_tint = mix(vec3<f32>(1.0, 0.85, 0.65), vec3<f32>(1.0, 0.52, 0.22), golden);
     if (sky.effects & 4u) != 0u {
-    col += glow_tint * pow(sun_dot, 8.0) * (0.28 + 0.35 * golden) * sky.sun_factor;
+    col += glow_tint * pow(sun_dot, 8.0) * (0.28 + 0.35 * golden) * weather_sun;
 
     // 3. Sun disc + corona (bright enough for Bloom to catch!)
     let sun_disc = smoothstep(0.9985, 0.9994, sun_dot);
     let sun_corona = pow(sun_dot, 96.0) * 0.85;
-    let sun_vis = smoothstep(-0.08, 0.08, sun_dir.y);
+    let sun_vis = smoothstep(-0.08, 0.08, sun_dir.y) * (1.0 - sky.storm * 0.92);
     col += vec3<f32>(2.4, 2.1, 1.6) * sun_disc * sun_vis;
     col += glow_tint * sun_corona * sun_vis;
 
     }
 
     // 4. Moon & Stars at night
-    let night_vis = clamp(1.0 - sky.sun_factor * 2.2, 0.0, 1.0);
+    let night_vis = clamp(1.0 - sky.sun_factor * 2.2, 0.0, 1.0) * (1.0 - sky.storm * 0.48);
     if night_vis > 0.01 && up > -0.05 {
         if (sky.effects & 4u) != 0u {
         let moon_dir = -sun_dir;

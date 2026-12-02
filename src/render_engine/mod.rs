@@ -316,9 +316,67 @@ fn sync_post_settings(
         RtCameraQueryData,
     )>,
     mut last_applied_rt: Local<Option<RenderEngineMode>>,
+    #[cfg(feature = "solari")] mut mode_transition: Local<Option<(RenderEngineMode, u8)>>,
+    #[cfg(feature = "solari")] mut prepass_layout_locked: Local<bool>,
 ) {
-    let eff_mode = sync_atomics_from_settings(&settings.0);
+    let requested_mode = effective_engine_mode(settings.0.render_engine_mode(), rt_hardware_supported());
+    #[cfg(feature = "solari")]
+    let mut hold_prepasses = false;
+    #[cfg(feature = "solari")]
+    let mut release_prepasses = false;
+    #[cfg(feature = "solari")]
+    if requested_mode.uses_solari_gi() || active_mode().uses_solari_gi() {
+        // Keep the camera view layout stable after Solari has initialized it. Bevy may
+        // retain specialized deferred pipelines across engine switches, and removing
+        // these components makes their bind-group layout invalid during the transition.
+        *prepass_layout_locked = true;
+    }
+    #[cfg(feature = "solari")]
+    if requested_mode != active_mode()
+        && (requested_mode.uses_solari_gi() || active_mode().uses_solari_gi())
+    {
+        let stage = match *mode_transition {
+            Some((target, stage)) if target == requested_mode => stage,
+            _ => {
+                *mode_transition = Some((requested_mode, 0));
+                0
+            }
+        };
+        if stage == 0 {
+            // Let Bevy create the depth/deferred/motion-vector view textures and bind group
+            // before a Solari pipeline starts requesting those bindings.
+            for entity in cameras.iter().map(|camera| camera.0) {
+                commands.entity(entity).insert((
+                    DepthPrepass,
+                    MotionVectorPrepass,
+                    bevy::core_pipeline::prepass::DeferredPrepass,
+                ));
+            }
+            *mode_transition = Some((requested_mode, 1));
+            return;
+        }
+        if stage == 1 {
+            ACTIVE_ENGINE_MODE.store(encode_mode(requested_mode), Ordering::Relaxed);
+            hold_prepasses = true;
+            *mode_transition = Some((requested_mode, 2));
+        } else {
+            *mode_transition = None;
+            release_prepasses = true;
+        }
+    }
+    #[cfg(feature = "solari")]
+    if requested_mode != active_mode()
+        && !requested_mode.uses_solari_gi()
+        && !active_mode().uses_solari_gi()
+    {
+        ACTIVE_ENGINE_MODE.store(encode_mode(requested_mode), Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "solari"))]
+    let _ = sync_atomics_from_settings(&settings.0);
+    let eff_mode = active_mode();
     let rt_changed = *last_applied_rt != Some(eff_mode);
+    #[cfg(feature = "solari")]
+    let rt_changed = rt_changed || release_prepasses;
     if !state.is_changed() && !settings.is_changed() && !rt_changed {
         return;
     }
@@ -409,7 +467,6 @@ fn sync_post_settings(
             } else if solari_opt.is_some() {
                 ec.remove::<(
                     bevy::solari::prelude::SolariLighting,
-                    bevy::core_pipeline::prepass::DeferredPrepass,
                     bevy::anti_alias::taa::TemporalAntiAliasing,
                 )>();
             }
@@ -444,16 +501,22 @@ fn sync_post_settings(
             ec.remove::<(fsr::FsrUpscale, MipBias)>();
         }
 
-        if need_depth_prepass {
+        if need_depth_prepass || hold_prepasses || *prepass_layout_locked {
             ec.insert(DepthPrepass);
         } else {
             ec.remove::<DepthPrepass>();
         }
 
-        if need_mv_prepass {
+        if need_mv_prepass || hold_prepasses || *prepass_layout_locked {
             ec.insert(MotionVectorPrepass);
         } else {
             ec.remove::<MotionVectorPrepass>();
+        }
+        #[cfg(feature = "solari")]
+        if hold_prepasses || *prepass_layout_locked {
+            ec.insert(bevy::core_pipeline::prepass::DeferredPrepass);
+        } else if !eff_mode.uses_solari_gi() {
+            ec.remove::<bevy::core_pipeline::prepass::DeferredPrepass>();
         }
 
         if ffx_temporal || want_taa {

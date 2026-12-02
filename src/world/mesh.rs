@@ -57,11 +57,8 @@ impl BuiltMesh {
 
     pub(crate) fn prepare_opaque_for(self, solari: bool, rt_bvh: bool) -> PreparedChunkMesh {
         if solari {
-            // Szkło jest przeźroczyste ale musi być w BVH dla Solari:
-            // - farbowanie światłem przechodzącym przez kolorowe szkło (rt_colored_glass)
-            // - częściowe odbicia RT na szybach/taflach (gracz, pochodnia, diamenty)
-            // Dlatego domyślnie szkło NIE jest już ukrywane przed ray-query;
-            // Solari samo zajmuje się transmisją/barwieniem zamiast blokowania GI.
+            // Stained glass uses the blended mesh path and screen-space transmission;
+            // this opaque mesh stays fully represented in Solari's TLAS.
             let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(false));
             PreparedChunkMesh {
                 primary: self.to_solari_mesh(false),
@@ -87,7 +84,10 @@ impl BuiltMesh {
 
     pub(crate) fn prepare_water_for(self, rt_bvh: bool) -> PreparedChunkMesh {
         let rt_proxy = if rt_bvh && !self.is_empty() {
-            Some(self.to_solari_mesh(false))
+            // Stained glass is composited by the voxel transmission shader. Keep its
+            // surfaces out of Solari's opaque TLAS so they don't stop GI/light rays.
+            let proxy = self.to_solari_mesh(true);
+            proxy.enable_raytracing.then_some(proxy)
         } else {
             None
         };
@@ -212,14 +212,15 @@ impl BuiltMesh {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        let has_raytracing_geometry = !indices.is_empty();
         mesh.insert_indices(Indices::U32(indices));
-        if self.is_empty() {
+        if !has_raytracing_geometry {
             mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, Vec::<[f32; 4]>::new());
         } else {
             mesh.generate_tangents()
                 .expect("voxel quads must have non-degenerate atlas UVs");
         }
-        mesh.enable_raytracing = !self.is_empty();
+        mesh.enable_raytracing = has_raytracing_geometry;
         mesh
     }
 
@@ -299,6 +300,7 @@ fn empty_built() -> BuiltMesh {
 struct MaskCell {
     slot: u16,
     is_translucent: bool,
+    is_glass: bool,
     is_leaves: bool,
     is_ice: bool,
     rt_hidden: bool,
@@ -323,6 +325,7 @@ impl MaskCell {
     fn can_extend(self, other: Self, corners: [usize; 4], du: usize, dv: usize) -> bool {
         if self.slot != other.slot
             || self.is_translucent != other.is_translucent
+            || self.is_glass != other.is_glass
             || self.is_leaves != other.is_leaves
             || self.is_ice != other.is_ice
             || self.rt_hidden != other.rt_hidden
@@ -1338,6 +1341,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     mask[v * u_len + u] = Some(MaskCell {
                         slot: texture_slot(block, face, texture_layout) as u16,
                         is_translucent: is_trans,
+                        is_glass: block.is_glass(),
                         is_leaves,
                         is_ice: matches!(block, Block::ICE | Block::PACKED_ICE | Block::BLUE_ICE),
                         rt_hidden: !block.casts_ray_shadow(),
@@ -1444,7 +1448,15 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                     target.colors.extend(face_colors_ao(face, cell.ao));
                     target.uvs.extend(greedy_uv_quad(cell.slot as usize));
                     // UV1.y bands: block light [0, 1], foliage +4, ice +8.
-                    let material_offset = if cell.is_ice { 8.0 } else if cell.is_leaves { 4.0 } else { 0.0 };
+                    let material_offset = if cell.is_glass {
+                        12.0
+                    } else if cell.is_ice {
+                        8.0
+                    } else if cell.is_leaves {
+                        4.0
+                    } else {
+                        0.0
+                    };
                     let water_offset = if cell.water_depth > 0 {
                         2.0 + 2.0 * f32::from(cell.water_depth)
                     } else if cell.touches_water {
@@ -3197,6 +3209,7 @@ mod rt_tests {
         let start = MaskCell {
             slot: 1,
             is_translucent: false,
+            is_glass: false,
             is_leaves: false,
             is_ice: false,
             rt_hidden: false,

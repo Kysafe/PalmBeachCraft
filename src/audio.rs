@@ -99,7 +99,7 @@ pub struct AudioChannel {
 pub struct MusicTrackEntity;
 
 #[derive(Component)]
-struct RainLoopEntity;
+pub(crate) struct RainLoopEntity;
 
 #[derive(Clone, Debug)]
 pub struct MusicTrackEntry {

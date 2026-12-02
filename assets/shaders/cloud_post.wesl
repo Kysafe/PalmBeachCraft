@@ -7,6 +7,7 @@ struct SkyUniform {
     zenith_color: vec4<f32>,
     time: f32,
     sun_factor: f32,
+    storm: f32,
     enabled: u32,
     profile_level: u32,
     effects: u32,
@@ -77,8 +78,11 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
                     // Estimate local extinction with one probe toward the sun.
                     let sun_density = cloud_density(p + sun_dir * 17.0, sky.time, sky.cloud_shape);
                     let direct = exp(-(density * 0.7 + sun_density) * 2.1);
-                    let lighting = mix(vec3<f32>(0.025, 0.035, 0.065),
-                        vec3<f32>(0.35, 0.43, 0.55) + glow_tint * direct * (0.8 + pow(sun_dot, 8.0)), sky.sun_factor);
+                    let overcast_sun = sky.sun_factor * (1.0 - sky.storm * 0.84);
+                    let storm_cloud = mix(vec3<f32>(0.035, 0.045, 0.060),
+                        vec3<f32>(0.14, 0.17, 0.21), overcast_sun);
+                    let lighting = mix(storm_cloud,
+                        vec3<f32>(0.35, 0.43, 0.55) + glow_tint * direct * (0.8 + pow(sun_dot, 8.0)), overcast_sun);
                     let alpha = 1.0 - exp(-density * step_size * 0.065);
                     // Haze between the camera and this part of the cloud.
                     let travel = entry + (f32(i) + 0.5) * step_size;

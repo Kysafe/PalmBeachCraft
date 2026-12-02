@@ -19,6 +19,7 @@ struct VoxelShaderUniform {
     lightweight: u32,
     overdrive_wetness: f32,
     rain_intensity: f32,
+    rt_colored_glass: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(105)

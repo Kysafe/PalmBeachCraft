@@ -8,7 +8,7 @@ use bevy::prelude::*;
 /// - gdy zacznie padać, losujemy długość burzy 45–180s,
 /// - `rain_intensity` to bieżąca intensywność 0..1 (szybkie narastanie/zanikanie),
 /// - `wetness` to zawilgocenie gruntu 0..1 (powolne schnięcie — kałuże zostają chwilę po deszczu).
-/// BSL post-process rysuje smugi deszczu w każdym trybie, a materiał terenu
+/// `rain::RainPlugin` tworzy przestrzenne krople wokół kamery, a materiał terenu
 /// używa `overdrive_wetness` i `rain_intensity` dla kałuż w presetach Overdrive.
 #[derive(Resource, Debug)]
 pub struct WeatherState {

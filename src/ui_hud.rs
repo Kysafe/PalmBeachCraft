@@ -950,6 +950,8 @@ pub enum OptionId {
     CloudPerlin,
     CloudDensity,
     CloudThreshold,
+    RainDensity,
+    StormDarkening,
     CausticsThreshold,
     CausticsBrightness,
     CausticsSpeed,
@@ -2257,6 +2259,7 @@ pub fn setup_ui(
                         (OptionId::ShaderProfile, OptionId::PbrFormat),
                         (OptionId::AmbientLight, OptionId::Gamma),
                         (OptionId::TerrainLighting, OptionId::PostProcessPreset),
+                        (OptionId::RainDensity, OptionId::StormDarkening),
                     ];
                     for &(left, right) in g_rows {
                         grid.spawn(Node {
@@ -5936,6 +5939,13 @@ fn option_impact_badge(
             _ => 0,
         },
         OptionId::TerrainLighting => if crate::render_engine::lightweight_terrain_for(s) { 2 } else { -1 },
+        OptionId::RainDensity => match s.rain_density {
+            0 | 50 => 2,
+            100 => 1,
+            150 => 0,
+            _ => -1,
+        },
+        OptionId::StormDarkening => 0,
         OptionId::AmbientLight => 0,
         OptionId::Gamma => 0,
         OptionId::PbrFormat => 0,
@@ -6350,6 +6360,18 @@ fn format_option_label(
             "{}: {}%",
             tr(lang, "Cloud density", "Gestosc chmur"),
             s.cloud_density
+        ),
+        OptionId::RainDensity => {
+            let value = match s.rain_density {
+                0 => tr(lang, "Off", "Wył."),
+                n => return format!("{}: {n}%", tr(lang, "Rain density", "Gęstość deszczu")),
+            };
+            format!("{}: {value}", tr(lang, "Rain density", "Gęstość deszczu"))
+        }
+        OptionId::StormDarkening => format!(
+            "{}: {}%",
+            tr(lang, "Storm darkness", "Mrok burzowy"),
+            s.storm_darkening
         ),
         OptionId::CloudThreshold => format!(
             "{}: {}%",
@@ -7046,6 +7068,24 @@ pub fn options_actions(
                             .position(|&n| n == draft.cloud_density)
                             .unwrap_or(3);
                         draft.cloud_density = levels
+                            [(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::RainDensity => {
+                        let levels = [0, 50, 100, 150, 200];
+                        let index = levels
+                            .iter()
+                            .position(|&n| n == draft.rain_density)
+                            .unwrap_or(3);
+                        draft.rain_density = levels
+                            [(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
+                    }
+                    OptionId::StormDarkening => {
+                        let levels = [0, 25, 50, 75, 100];
+                        let index = levels
+                            .iter()
+                            .position(|&n| n == draft.storm_darkening)
+                            .unwrap_or(3);
+                        draft.storm_darkening = levels
                             [(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
                     }
                     OptionId::CloudThreshold => {
@@ -8110,8 +8150,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Odbicia RT na wodzie i szkle (Wł. [--] / Wył. [++]). Wyłączenie pomija obiekty odbić RT dla wody i szkła.",
         ),
         OptionId::SolariColoredGlass => tr(lang,
-            "Colored light transmission & attenuation through glass/water in RT/PT (On [-] / Off [+]).",
-            "Prześwitywanie i barwienie światła przechodzącego przez kolorowe szkło/wodę w RT/PT (Wł. [-] / Wył. [+]).",
+            "Screen-space color transmission through stained glass over the RT/PT image (On [-] / Off [+]).",
+            "Ekranowe barwienie obrazu RT/PT przez kolorowe szkło (Wł. [-] / Wył. [+]).",
         ),
         OptionId::SolariDenoiser => tr(lang,
             "RT/PT denoising & temporal accumulation (Auto [0] / Temporal [-] / Strong [--] / Off [+]). Strong smooths noise at low samples.",
@@ -8230,6 +8270,14 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "0% — drobny szum nie wpływa na kształt chmur.\n14 / 28 / 50 / 75 / 100% — coraz więcej nieregularności. Shader pobiera próbki szumu także przy 0%, więc to nie jest bezpośrednia regulacja kosztu GPU.",
         ),
         OptionId::CloudDensity => tr(lang, "25–200%: low makes clouds thinner, high makes them more opaque. 100% is the default. Cost can vary with coverage; it is not a quality preset.", "25–200%: niskie wartości dają cieńsze chmury, wysokie zwiększają ich nieprzezroczystość. 100% to domyślna gęstość. Koszt może zależeć od pokrycia, to nie preset jakości."),
+        OptionId::RainDensity => tr(lang,
+            "0% — disables rain. 50 / 100 / 150 / 200% — adjusts the number of spatial rain drops around the camera. Higher density costs more GPU time.",
+            "0% — wyłącza deszcz. 50 / 100 / 150 / 200% — zmienia liczbę przestrzennych kropli wokół kamery. Większa gęstość bardziej obciąża GPU.",
+        ),
+        OptionId::StormDarkening => tr(lang,
+            "Sets how strongly rain darkens daylight, ambient light, fog and cloud cover. 0% keeps the clear-weather lighting; 100% gives the strongest overcast storm.",
+            "Ustawia siłę przyciemnienia światła dziennego, otoczenia, mgły i pokrywy chmur podczas deszczu. 0% zachowuje oświetlenie pogodne; 100% daje najmocniejszy mrok burzowy.",
+        ),
         OptionId::CloudThreshold => tr(lang, "25–75%: low allows more cloud coverage; high leaves more clear sky. Cost can vary with the scene.", "25–75%: niższy próg daje więcej chmur, wyższy odsłania więcej nieba. Koszt może się zmieniać zależnie od sceny."),
         OptionId::CausticsThreshold => tr(lang, "12–70%: higher values keep only the strongest underwater light patterns. Does not change the number of samples.", "12–70%: wyższy próg zostawia tylko najsilniejsze wzory światła pod wodą. Nie zmienia liczby próbek."),
         OptionId::CausticsBrightness => tr(lang, "15–100%: intensity of underwater light patterns. Lower values don't disable the effect.", "15–100%: siła świetlnych wzorów pod wodą. Niższa wartość nie wyłącza efektu."),

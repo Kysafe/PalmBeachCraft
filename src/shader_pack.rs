@@ -283,6 +283,7 @@ pub struct VoxelShaderUniform {
     // --- Overdrive puddles ---
     pub overdrive_wetness: f32,
     pub rain_intensity: f32,
+    pub rt_colored_glass: u32,
 }
 
 impl Default for VoxelShaderUniform {
@@ -307,6 +308,7 @@ impl Default for VoxelShaderUniform {
             lightweight: 0,
             overdrive_wetness: 0.0,
             rain_intensity: 0.0,
+            rt_colored_glass: 0,
         }
     }
 }

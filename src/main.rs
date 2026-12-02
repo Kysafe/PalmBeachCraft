@@ -9,6 +9,7 @@ mod lighting;
 mod modding;
 mod physics;
 mod player;
+mod rain;
 mod render_engine;
 mod resource_pack;
 mod save_load;
@@ -104,6 +105,9 @@ pub struct MenuMicroscene {
     pub focus: Vec3,
     pub base_offset: Vec3,
 }
+
+#[derive(Component, Clone, Copy)]
+struct MenuShowcaseLight;
 
 impl Default for MenuMicroscene {
     fn default() -> Self {
@@ -775,6 +779,7 @@ fn main() {
             draw_chunk_wireframe.after(VisibilitySystems::CheckVisibility),
         )
         .add_plugins(render_engine::RenderEnginePlugin)
+        .add_plugins(rain::RainPlugin)
         .add_plugins(MaterialPlugin::<shader_pack::VoxelMaterial>::default())
         .add_plugins(MaterialPlugin::<sky::SkyMaterial>::default())
         .add_plugins((
@@ -878,6 +883,7 @@ fn main() {
             Update,
             (
                 update_menu_microscene_camera,
+                sync_menu_showcase_lights,
                 player::photo_mode_controls
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::sync_menu_visibility),
@@ -912,9 +918,6 @@ fn main() {
             (
                 sky::update_sky_dome,
                 update_shader_uniforms.after(weather::update_weather),
-                update_rain_post_settings
-                    .after(weather::update_weather)
-                    .after(update_day_night),
                 sync_quality_profile,
                 sync_window_settings,
                 quick_save_shortcut,
@@ -1014,6 +1017,29 @@ fn setup(
 
     let microscene = setup_menu_microscene_chunks(&mut world.0);
     commands.insert_resource(microscene);
+    let glowstone = world::Block::from_item_id("glowstone").unwrap_or(world::Block::TORCH);
+    for (x, color) in [
+        (3, Color::srgb(1.0, 0.66, 0.34)),
+        (14, Color::srgb(0.52, 0.76, 1.0)),
+    ] {
+        let lamp_y = (48..=100)
+            .rev()
+            .find(|&y| world.0.block_at_world(x, y, 11) == glowstone)
+            .unwrap_or(71);
+        commands.spawn((
+            MenuShowcaseLight,
+            PointLight {
+                color,
+                intensity: 2_400.0,
+                range: 18.0,
+                radius: 0.35,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_xyz(x as f32 + 0.5, lamp_y as f32 + 0.5, 11.5),
+            Visibility::Visible,
+        ));
+    }
 
     let (wave, warmth, sat, shadow, bloom_intensity) = shader_state.profile.params();
     let (ao_strength, hemisphere_intensity, _fog_density, profile_level) =
@@ -1201,6 +1227,11 @@ fn setup(
     let caustics_threshold = f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0;
     let caustics_speed = f32::from(settings.0.caustics_speed.clamp(50, 400)) / 100.0;
     let caustics_brightness = f32::from(settings.0.caustics_brightness.min(100)) / 100.0;
+    let rt_colored_glass = render_engine::rt_active()
+        && settings
+            .0
+            .solari_quality(render_engine::active_mode())
+            .rt_colored_glass;
     let material = materials.add(shader_pack::VoxelMaterial {
         base: StandardMaterial {
             base_color: Color::WHITE,
@@ -1232,6 +1263,7 @@ fn setup(
                 // Start sucho — deszcz przyjdzie losowo via WeatherState
                 overdrive_wetness: 0.0,
                 rain_intensity: 0.0,
+                rt_colored_glass: u32::from(rt_colored_glass),
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
@@ -1281,6 +1313,7 @@ fn setup(
                 lightweight: u32::from(render_engine::lightweight_terrain_for(&settings.0)),
                 overdrive_wetness: 0.0,
                 rain_intensity: 0.0,
+                rt_colored_glass: u32::from(rt_colored_glass),
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
@@ -1337,22 +1370,10 @@ fn setup(
 }
 
 fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
-    const MENU_SCENE_SEEDS: [u64; 8] = [
-        0xC0FFEE,
-        0xFACE_CAFE,
-        0xB10C_5EED,
-        0x51A7_2025,
-        0xA11C_E123,
-        0xF09E_57A1,
-        0x71A1_5C0E,
-        0xD15C_0FFE,
-    ];
-    let scene_entropy = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-        ^ std::process::id() as u128;
-    let scene_index = (scene_entropy % MENU_SCENE_SEEDS.len() as u128) as usize;
+    // Keep the title scene composition stable between launches; randomized seeds
+    // were shifting the camera and making the glass lamps appear to move or vanish.
+    let scene_index = 0;
+    const MENU_SCENE_SEEDS: [u64; 1] = [0xC0FFEE];
 
     world.loaded.clear();
     world.dirty_chunks.clear();
@@ -1430,6 +1451,52 @@ fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
         world.set_block_world(10, base_y + 1, 10, world::Block::TALL_GRASS);
     }
 
+    // Two glass lanterns frame the menu panorama and give Solari clear, nearby
+    // emissive surfaces to reflect. Their point lights are spawned separately.
+    let glowstone = world::Block::from_item_id("glowstone").unwrap_or(world::Block::TORCH);
+    let bricks = world::Block::from_item_id("polished_diorite")
+        .unwrap_or(world::Block::COBBLESTONE);
+    let lanterns = [
+        (3i32, 11i32, world::Block::from_item_id("orange_stained_glass").unwrap_or(world::Block::ICE)),
+        (14i32, 11i32, world::Block::from_item_id("cyan_stained_glass").unwrap_or(world::Block::ICE)),
+    ];
+    for (x, z, glass) in lanterns {
+        let mut ground = base_y;
+        for y in (48..=90).rev() {
+            let block = world.block_at_world(x, y, z);
+            if block.solid() && block != world::Block::LEAVES && block != world::Block::SPRUCE_LEAVES {
+                ground = y;
+                break;
+            }
+        }
+        // A broad, pale plinth gives the colored glass a clear silhouette against
+        // the dark terrain and keeps the showcase readable from the title camera.
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                world.set_block_world(x + dx, ground + 1, z + dz, bricks);
+            }
+        }
+        for y in ground + 2..=ground + 4 {
+            for dz in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let block = if dx == 0 && dz == 0 && y == ground + 3 {
+                        glowstone
+                    } else if dx.abs() == 1 || dz.abs() == 1 {
+                        glass
+                    } else {
+                        world::Block::AIR
+                    };
+                    world.set_block_world(x + dx, y, z + dz, block);
+                }
+            }
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                world.set_block_world(x + dx, ground + 5, z + dz, bricks);
+            }
+        }
+    }
+
     // Anchor a few dark forest silhouettes on the background hills (z = 26..48) in fog.
     for &(tx, tz, height) in &[
         (4i32, 27i32, 7i32),
@@ -1485,6 +1552,21 @@ fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
             2 => Vec3::new(7.8, 7.0, -11.5),
             _ => Vec3::new(11.5, 8.0, -7.8),
         },
+    }
+}
+
+fn sync_menu_showcase_lights(
+    session: Res<GameSession>,
+    mut lights: Query<&mut Visibility, With<MenuShowcaseLight>>,
+    mut last_show: Local<Option<bool>>,
+) {
+    let show = session.screen != AppScreen::Playing;
+    if *last_show == Some(show) {
+        return;
+    }
+    *last_show = Some(show);
+    for mut visibility in &mut lights {
+        *visibility = if show { Visibility::Visible } else { Visibility::Hidden };
     }
 }
 
@@ -2198,34 +2280,7 @@ fn overdrive_preset_selected(settings: &GameSettings) -> bool {
             && settings.solari_quality(mode).preset == 3)
 }
 
-// The BSL post pass always draws the screen-space streaks; the extra scene-color
-// tint is reserved for the selected Pathtracing Overdrive quality preset.
-fn update_rain_post_settings(
-    time: Res<Time>,
-    settings: Res<RuntimeSettings>,
-    weather: Res<weather::WeatherState>,
-    session: Res<GameSession>,
-    mut cameras: Query<&mut render_engine::bsl_post::BslPostSettings, With<Camera3d>>,
-) {
-    let in_game = session.screen == AppScreen::Playing;
-    let rain_intensity = if in_game {
-        weather.intensity.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let overdrive = if in_game && overdrive_preset_selected(&settings.0) {
-        1.0
-    } else {
-        0.0
-    };
-
-    for mut post in &mut cameras {
-        post.rain_intensity = rain_intensity * (1.0 - post.underwater.clamp(0.0, 1.0));
-        post.rain_overdrive = overdrive;
-        post.rain_time = time.elapsed_secs();
-    }
-}
-
+// Only the selected Pathtracing Overdrive quality preset enables rain puddles.
 fn update_shader_uniforms(
     mut commands: Commands,
     day_time: Res<DayTime>,
@@ -2238,6 +2293,7 @@ fn update_shader_uniforms(
     cameras: Query<(Entity, Has<bevy::pbr::ScreenSpaceTransmission>), With<Camera3d>>,
     mut last_sun: Local<f32>,
     mut last_water_ssr: Local<Option<bool>>,
+    mut last_rt_colored_glass: Local<Option<bool>>,
     mut last_wet: Local<f32>,
     mut last_rain: Local<f32>,
 ) {
@@ -2251,6 +2307,12 @@ fn update_shader_uniforms(
     let use_water_ssr = shader_state.enabled
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
         && !render_engine::fsr_active_for(&settings.0);
+    let rt_colored_glass = render_engine::rt_active()
+        && settings
+            .0
+            .solari_quality(render_engine::active_mode())
+            .rt_colored_glass;
+    let use_screen_transmission = use_water_ssr || rt_colored_glass;
 
     // Kałuże: tylko gdy Solari RT preset = Pathtracing Overdrive (Max) + losowy deszcz.
     // Legacy Overdrive engine też zaliczamy dla migracji.
@@ -2262,24 +2324,25 @@ fn update_shader_uniforms(
 
     if shader_state.is_changed()
         || settings.is_changed()
-        || weather.is_changed()
         || wet_changed
         || rain_changed
         || *last_water_ssr != Some(use_water_ssr)
+        || *last_rt_colored_glass != Some(rt_colored_glass)
         || (sun_factor - *last_sun).abs() >= 0.002
     {
         *last_sun = sun_factor;
         *last_water_ssr = Some(use_water_ssr);
+        *last_rt_colored_glass = Some(rt_colored_glass);
         *last_wet = wet_raw;
         *last_rain = rain_raw;
         // Water SSR samples the screen-space transmission texture, which Bevy only
         // populates (and binds as `view_transmission_texture`) when the camera has
         // `ScreenSpaceTransmission`.
         for (cam_entity, has_transmission) in &cameras {
-            if use_water_ssr == has_transmission {
+            if use_screen_transmission == has_transmission {
                 continue;
             }
-            if use_water_ssr {
+            if use_screen_transmission {
                 commands
                     .entity(cam_entity)
                     .insert(bevy::pbr::ScreenSpaceTransmission::default());
@@ -2316,12 +2379,14 @@ fn update_shader_uniforms(
                     f32::from(settings.0.caustics_brightness.min(100)) / 100.0;
                 mat.extension.settings.caustics_speed =
                     f32::from(settings.0.caustics_speed.clamp(50, 400)) / 100.0;
-                if mat.extension.settings.is_water != 0 {
-                    mat.base.specular_transmission = if use_water_ssr { 0.01 } else { 0.0 };
-                }
                 mat.extension.settings.ambient_light = ambient_light;
                 mat.extension.settings.overdrive_wetness = wet;
                 mat.extension.settings.rain_intensity = rain;
+                mat.extension.settings.rt_colored_glass = u32::from(rt_colored_glass);
+                if mat.extension.settings.is_water != 0 {
+                    mat.base.specular_transmission =
+                        if use_screen_transmission { 0.01 } else { 0.0 };
+                }
             }
         }
     }
@@ -2437,10 +2502,13 @@ fn update_object_shadow_and_lod(
 fn update_day_night(
     time: Res<Time>,
     settings: Res<RuntimeSettings>,
+    weather: Res<weather::WeatherState>,
     menu: Res<MenuState>,
     session: Res<GameSession>,
     shader_state: Res<shader_pack::ShaderPackState>,
     mut day_time: ResMut<DayTime>,
+    mut storm_level: Local<f32>,
+    mut update_accumulator: Local<f32>,
     mut clear_color: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut suns: Query<(&mut DirectionalLight, &mut Transform), (Without<Player>, Without<FogVolume>)>,
@@ -2452,9 +2520,24 @@ fn update_day_night(
     player_query: Query<&Transform, (With<Player>, Without<FogVolume>)>,
     mut fog_volumes: Query<(&mut FogVolume, &mut Transform), Without<Player>>,
 ) {
+    *update_accumulator += time.delta_secs();
+    if *update_accumulator < 1.0 / 30.0 {
+        return;
+    }
+    let update_dt = std::mem::take(&mut *update_accumulator).min(0.1);
+
     let in_menu_scene = session.screen != AppScreen::Playing;
+    let target_storm = if in_menu_scene {
+        0.0
+    } else {
+        weather.intensity.clamp(0.0, 1.0)
+            * f32::from(settings.0.storm_darkening.min(100))
+            / 100.0
+    };
+    *storm_level += (target_storm - *storm_level) * (1.0 - (-1.6 * update_dt).exp());
+    let storm = *storm_level;
     if !in_menu_scene && !session.photo_mode_active && !menu.open && !menu.options_open {
-        day_time.0 += time.delta_secs() * settings.0.day_speed;
+        day_time.0 += update_dt * settings.0.day_speed;
     } else if in_menu_scene {
         // Keep the main menu backdrop atmospheric at midnight.
         day_time.0 = 1080.0;
@@ -2466,12 +2549,15 @@ fn update_day_night(
     if in_menu_scene {
         horizon = Color::srgb(0.022, 0.032, 0.072);
     }
-    clear_color.0 = horizon;
+    let horizon_linear = horizon.to_linear();
+    let storm_sky = Vec3::new(horizon_linear.red, horizon_linear.green, horizon_linear.blue)
+        .lerp(Vec3::new(0.09, 0.105, 0.13), storm * 0.62);
+    clear_color.0 = Color::linear_rgb(storm_sky.x, storm_sky.y, storm_sky.z);
     let ambient_mul = settings.0.ambient_light.clamp(0.0, 2.0);
     ambient.brightness = if in_menu_scene {
         220.0 * ambient_mul
     } else {
-        (14.0 + 186.0 * factor) * ambient_mul
+        (14.0 + 186.0 * factor) * ambient_mul * (1.0 - storm * 0.55)
     };
 
     let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
@@ -2510,8 +2596,9 @@ fn update_day_night(
             }
         } else if sun_dir.y > 0.0 {
             (2000.0 * factor * factor + 6000.0 * factor) * horizon_fade
+                * (1.0 - storm * 0.78)
         } else {
-            95.0 * moon_fade
+            95.0 * moon_fade * (1.0 - storm * 0.28)
         };
         light.color = if in_menu_scene || sun_dir.y <= 0.0 {
             Color::srgb(0.55, 0.68, 0.96)
@@ -2539,9 +2626,11 @@ fn update_day_night(
         });
     if let Ok((mut fog, mut post)) = fogs.single_mut() {
         let target = if underwater { 1.0 } else { 0.0 };
-        post.underwater += (target - post.underwater) * (1.0 - (-12.0 * time.delta_secs()).exp());
+        post.underwater += (target - post.underwater) * (1.0 - (-12.0 * update_dt).exp());
         fog.color = if settings.0.shader_effect(ShaderEffect::DistanceFog) {
-            horizon
+            let fog_horizon = Vec3::new(horizon_linear.red, horizon_linear.green, horizon_linear.blue)
+                .lerp(Vec3::new(0.105, 0.12, 0.145), storm * 0.58);
+            Color::linear_rgb(fog_horizon.x, fog_horizon.y, fog_horizon.z)
         } else {
             Color::NONE
         };
@@ -2556,7 +2645,9 @@ fn update_day_night(
             };
         } else {
             let end = (f32::from(settings.0.render_distance.clamp(2, 32)) * 16.0 * 0.96).max(48.0);
-            fog.falloff = FogFalloff::ExponentialSquared { density: 1.8 / end };
+            fog.falloff = FogFalloff::ExponentialSquared {
+                density: (1.8 / end) * (1.0 + storm * 0.65),
+            };
         }
     }
     if let Ok((mut vol, mut vol_tf)) = fog_volumes.single_mut() {
