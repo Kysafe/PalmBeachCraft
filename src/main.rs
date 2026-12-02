@@ -265,6 +265,18 @@ pub struct InventoryState {
     pub recipes: Vec<inventory_crafting::Recipe>,
 }
 
+impl InventoryState {
+    /// Survival death destroys carried items, including temporary UI slots.
+    /// Do not use Default here: it grants the initial starter kit.
+    pub fn clear_on_death(&mut self) {
+        self.inventory.slots.fill(None);
+        self.crafting_grid.fill(None);
+        self.equipment.fill(None);
+        self.held = None;
+        self.open = false;
+    }
+}
+
 impl Default for InventoryState {
     fn default() -> Self {
         Self {

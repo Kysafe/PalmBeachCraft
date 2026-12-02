@@ -850,8 +850,10 @@ impl VoxelWorld {
     }
 
     pub fn block_at_world(&self, x: i32, y: i32, z: i32) -> Block {
+        // Outside the stored world is void, not an implicit collision floor.
+        // Normal terrain is protected by actual generated bedrock blocks.
         if y < 0 {
-            return Block::STONE;
+            return Block::AIR;
         }
         if y >= H as i32 {
             return Block::AIR;
@@ -1419,6 +1421,24 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn world_bounds_are_void_and_bedrock_is_real_terrain_only() {
+        for seed in [SKYBLOCK_SEED, SUPERFLAT_SEED, 1] {
+            let mut world = VoxelWorld::new(seed, Default::default());
+            let chunk = world.generate_chunk(0, 0);
+            if seed == SKYBLOCK_SEED {
+                assert!(!chunk.blocks.iter().any(|block| *block == Block::BEDROCK));
+                assert_eq!(chunk.get(8, 0, 8), Block::AIR);
+            } else {
+                assert_eq!(chunk.get(8, 0, 8), Block::BEDROCK);
+            }
+            world.loaded.insert((0, 0), chunk);
+            assert_eq!(world.block_at_world(8, -1, 8), Block::AIR);
+            assert!(!world.block_at_world(8, -16, 8).solid());
+            assert!(!world.set_block_world(8, -1, 8, Block::STONE));
+        }
+    }
 
     #[test]
     fn spruce_trunk_does_not_replace_existing_leaves() {

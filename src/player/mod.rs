@@ -358,7 +358,7 @@ pub fn move_player(
     world: Res<crate::WorldState>,
     settings: Res<crate::RuntimeSettings>,
     menu: Res<crate::MenuState>,
-    inventory_ui: Res<crate::InventoryState>,
+    mut inventory_ui: ResMut<crate::InventoryState>,
     item_debug: Res<crate::item_debug::ItemDebugState>,
     session: Res<crate::GameSession>,
     mut audio: ResMut<crate::audio::AudioState>,
@@ -545,6 +545,7 @@ pub fn move_player(
     }
 
     if player.health <= 0.0 || transform.translation.y < -16.0 {
+        inventory_ui.clear_on_death();
         let mut rx = transform.translation.x.floor() as i32;
         let mut rz = transform.translation.z.floor() as i32;
         if world.0.seed == crate::world::SKYBLOCK_SEED {
@@ -566,7 +567,9 @@ pub fn move_player(
                 }
             }
         }
-        transform.translation.y = spawn_y;
+        transform.translation = Vec3::new(rx as f32 + 0.5, spawn_y, rz as f32 + 0.5);
+        player.on_ground = false;
+        player.was_in_water = false;
         player.velocity = Vec3::ZERO;
         player.health = 20.0;
         player.hunger = 20.0;
@@ -1249,6 +1252,24 @@ pub fn sync_block_crack_overlay(
 #[cfg(test)]
 mod block_edit_regression_tests {
     use super::*;
+
+    #[test]
+    fn survival_death_clears_every_carried_slot_without_a_new_starter_kit() {
+        let mut state = crate::InventoryState::default();
+        let item = crate::inventory_crafting::ItemStack { id: "diamond".into(), count: 3 };
+        state.crafting_grid[0] = Some(item.clone());
+        state.equipment[0] = Some(item.clone());
+        state.held = Some(item);
+        state.open = true;
+        let recipe_count = state.recipes.len();
+        state.clear_on_death();
+        assert!(state.inventory.slots.iter().all(Option::is_none));
+        assert!(state.crafting_grid.iter().all(Option::is_none));
+        assert!(state.equipment.iter().all(Option::is_none));
+        assert!(state.held.is_none());
+        assert!(!state.open);
+        assert_eq!(state.recipes.len(), recipe_count);
+    }
 
     #[test]
     fn placement_rejects_body_overlap_but_allows_adjacent_blocks() {

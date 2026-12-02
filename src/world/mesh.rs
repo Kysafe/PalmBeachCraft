@@ -497,7 +497,7 @@ impl MeshVoxelSource for ChunkBorders {
     #[inline]
     fn block_at(&self, chunk: &ChunkData, x: i32, y: i32, z: i32) -> Option<Block> {
         if y < 0 {
-            return Some(Block::STONE);
+            return Some(Block::AIR);
         }
         if y >= H as i32 {
             return None;
@@ -607,7 +607,7 @@ impl MeshVoxelSource for ChunkBorders {
 #[inline]
 fn solid_for_ao<S: MeshVoxelSource>(chunk: &ChunkData, source: &S, x: i32, y: i32, z: i32) -> bool {
     if y < 0 {
-        return true;
+        return false;
     }
     if y >= H as i32 {
         return false;
@@ -1799,7 +1799,7 @@ fn block_for_mesh(
     z: i32,
 ) -> Option<Block> {
     if y < 0 {
-        return Some(Block::STONE);
+        return Some(Block::AIR);
     }
     if y >= H as i32 {
         return None;
@@ -3306,6 +3306,23 @@ mod rt_tests {
             1,
             0,
         ));
+    }
+
+    #[test]
+    fn bottom_faces_are_not_hidden_by_an_implicit_stone_floor() {
+        let mut world = super::super::chunk::VoxelWorld::new(0, Default::default());
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(8, 0, 8, Block::STONE);
+        world.loaded.insert((0, 0), chunk);
+        let chunk = world.loaded.get(&(0, 0)).unwrap();
+        let layout = BlockTextureLayout::default();
+        let mesh = build_chunk_mesh(chunk, &world, 64, &layout);
+        let borders = ChunkBorders::from_world(&world, 0, 0);
+        let worker_mesh = build_chunk_mesh_with_borders(chunk, &borders, 64, &layout, false);
+        assert_eq!(mesh.opaque.indices.len(), 36);
+        assert_eq!(mesh.opaque.positions, worker_mesh.opaque.positions);
+        assert!(!solid_for_ao(chunk, &world, 8, -1, 8));
+        assert!(!solid_for_ao(chunk, &borders, 8, -1, 8));
     }
 
     #[test]
