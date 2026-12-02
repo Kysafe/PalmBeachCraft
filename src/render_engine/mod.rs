@@ -319,6 +319,7 @@ fn sync_post_settings(
     #[cfg(feature = "solari")] mut mode_transition: Local<Option<(RenderEngineMode, u8)>>,
     #[cfg(feature = "solari")] mut prepass_layout_locked: Local<bool>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("sync_post_settings");
     let requested_mode = effective_engine_mode(settings.0.render_engine_mode(), rt_hardware_supported());
     #[cfg(feature = "solari")]
     let mut hold_prepasses = false;

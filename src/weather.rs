@@ -130,6 +130,7 @@ pub fn update_weather(
     mut weather: ResMut<WeatherState>,
     keyboard: Res<ButtonInput<KeyCode>>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("update_weather");
     let dt = time.delta_secs();
 
     // Debug toggle: Alt+R = wymuś deszcz / przerwij (tylko w grze, nie koliduje z F6 Dawn)

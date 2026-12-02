@@ -4900,6 +4900,7 @@ pub fn refresh_hud(
     mut panels: HudPanels,
     mut slots: HudSlots,
 ) {
+    let _cpu_span = crate::cpu_profile::span("refresh_hud");
     let HudReadContext {
         settings,
         session,
