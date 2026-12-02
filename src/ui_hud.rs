@@ -3358,7 +3358,7 @@ pub fn setup_ui(
                         Text::new(
                             "PALMBEACH ENGINE CAPABILITIES\n\
                              - Hardware RT & PT (Solari RT/PT + RT Shadows Shader + Exp. RT Reflections)\n\
-                             - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Auto-Recommended for RT/PT)\n\
+                             - AMD FidelityFX FSR 4.1.2 / FSR 4 Lite / 3.1.6 (Optional for RT/PT)\n\
                              - Physically Based Rendering (64x Albedo, Normal/Height & ORM Atlas)\n\
                              - Atmospheric Post Pipeline (BSL Filmic Tonemap, Motion Blur, Bloom, SMAA)\n\
                              - 29-Biome Procedural World & Multithreaded Chunk Mesh Streaming",
@@ -5305,7 +5305,7 @@ pub fn refresh_hud(
                                 .map(|engine| format!(" {engine}"))
                                 .unwrap_or_default();
                             let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
-                            format!("{pct}%{engine} ({source}) | {ms:.2} ms timestamped spans")
+                            format!("{pct}%{engine} ({source}) | {ms:.2} ms GPU span sum (not frame)")
                         }
                         (Some(pct), None) => {
                             let engine = gpu_metrics
@@ -5317,7 +5317,7 @@ pub fn refresh_hud(
                             format!("{pct}%{engine} ({source})")
                         }
                         (None, Some(ms)) => {
-                            format!("utilization N/A | {ms:.2} ms timestamped spans")
+                            format!("utilization N/A | {ms:.2} ms GPU span sum (not frame)")
                         }
                         (None, None) => "N/A".to_string(),
                     };
@@ -5792,14 +5792,14 @@ pub fn refresh_hud(
                 } else if rt_wanted && fsr_off {
                     tr(
                         opt_lang,
-                        "Recommended: Turn ON PalmBeachFSR (Quality/Balanced) for smooth Raytracing / Pathtracing FPS!",
-                        "Zalecane: Wlacz PalmBeachFSR (Quality/Balanced) dla plynnego dzialania Raytracingu / Pathtracingu!",
+                        "RT/PT: native resolution, FSR Off. Upscaling is optional; compare frame times.",
+                        "RT/PT: natywna rozdzielczosc, FSR Off. Upscaling jest opcjonalny; porownaj czasy klatek.",
                     )
                 } else if rt_wanted {
                     tr(
                         opt_lang,
-                        "RT/PT Ready: PalmBeachFSR active (recommended for RT).",
-                        "RT/PT Gotowe: PalmBeachFSR aktywne (zalecane dla RT).",
+                        "RT/PT: PalmBeachFSR active (optional).",
+                        "RT/PT: PalmBeachFSR aktywne (opcjonalne).",
                     )
                 } else if fsr_off && is_4k_output {
                     tr(

@@ -1,3 +1,8 @@
+> Aktualizacja 2026-12-02: opisane poniżej klamry harmonogramów są teraz osobnym
+> opt-in: `PBC_PROFILE_RENDER_BARRIERS=1` razem z profilowaniem CPU. Zwykłe
+> `--profile-cpu` nie dodaje barier render-setów. Audyt FSR i nowe logi:
+> [rt-fsr-sync-audit.md](rt-fsr-sync-audit.md).
+
 # Audyt stałego kosztu klatki CPU
 
 ## Naprawa błędu kompilacji

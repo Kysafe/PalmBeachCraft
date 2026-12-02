@@ -1,5 +1,5 @@
 //! Opt-in schedule boundary probes. Enabled only by PBC_CPU_PROFILE=1.
-//! Render set brackets add profiling barriers: compare with an unprofiled run.
+//! Render set brackets are separately opt-in: they add scheduling barriers.
 use bevy::{
     app::{MainScheduleOrder, SubApp},
     ecs::schedule::ScheduleLabel,
@@ -49,6 +49,13 @@ impl Plugin for FrameProfilePlugin {
         if !crate::cpu_profile::enabled() {
             return;
         }
+        app.add_systems(Last, log_sync_audit);
+        // Do not serialize render sets merely by enabling ordinary CPU profiling.
+        // This matters when diagnosing missing CPU/GPU overlap.
+        if std::env::var("PBC_PROFILE_RENDER_BARRIERS").as_deref() != Ok("1") {
+            crate::cpu_profile::write_line("[sync-audit] Render schedule barriers OFF. Set PBC_PROFILE_RENDER_BARRIERS=1 only for a separate bracketed comparison.");
+            return;
+        }
         {
             let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
             order.insert_before(PostUpdate, BeforePost);
@@ -93,5 +100,32 @@ impl Plugin for FrameProfilePlugin {
         );
         bracket::<10>(render, RenderSystems::Cleanup, "render.Cleanup");
         crate::cpu_profile::write_line("[cpu-profile] Schedule probes enabled: wall-clock windows, not GPU timestamps. Render probes add barriers; acquire/present are included, not measured separately. ExtractCommands is NOT ExtractSchedule.");
+    }
+}
+
+/// Low-frequency diagnostics without introducing any new render-set ordering.
+fn log_sync_audit(
+    diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
+    settings: Res<crate::RuntimeSettings>,
+    mut last: Local<Option<Instant>>,
+) {
+    let now = Instant::now();
+    if last.is_some_and(|t| now.duration_since(t).as_secs_f32() < 2.0) { return; }
+    *last = Some(now);
+    crate::cpu_profile::write_line(&format!(
+        "[sync-audit] engine={} frame_limit={} fsr_mode={} fsr_version={} backend={}; GPU scopes below may overlap, are delayed and are NOT total GPU frame duration",
+        settings.0.render_engine, settings.0.frame_limit_label(), settings.0.fsr_mode,
+        settings.0.fsr_version, crate::render_engine::fsr::active_backend_label()
+    ));
+    let mut entries: Vec<_> = diagnostics.iter().filter(|d| {
+        let p = d.path().as_str();
+        p.starts_with("render/") && p.ends_with("/elapsed_gpu")
+    }).collect();
+    entries.sort_by(|a, b| a.path().as_str().cmp(b.path().as_str()));
+    for d in entries {
+        crate::cpu_profile::write_line(&format!(
+            "[gpu-scope] path={} latest_ms={:?} smoothed_ms={:?}",
+            d.path().as_str(), d.value(), d.smoothed()
+        ));
     }
 }

@@ -5,6 +5,7 @@
 //! - Multi-Bounce Pathtracing (`Solari PT` 5-bounce ReSTIR GI + DI)
 //! - AMD FidelityFX SDK v2.4.0 (`FSR 4.1.2` / `3.1.6`) + Spatial EASU/RCAS upscaling
 
+mod fsr_context_policy;
 pub mod bsl_post;
 pub mod cloud_post;
 pub mod environment_textures;
@@ -118,6 +119,8 @@ pub fn fsr_active_for(settings: &GameSettings) -> bool {
     }
 }
 
+// This is a sum of reported, smoothed scopes, NOT a frame duration. Parent/child
+// scopes can overlap and raw SDK commands may not have an independent timestamp.
 pub(crate) fn timestamped_gpu_span_ms(diagnostics: &bevy::diagnostic::DiagnosticsStore) -> f64 {
     diagnostics
         .iter()
