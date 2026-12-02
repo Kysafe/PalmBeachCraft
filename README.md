@@ -33,7 +33,7 @@ cargo test
 
 The renderer uses Vulkan by default. To override the saved graphics backend for a launch, set `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session.
 
-For development, run from the repository root. Portable builds resolve `assets/`, `mods/`, and `resourcepacks/` beside the executable (see Portable release below). Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
+For development, run from the repository root. On Windows, resources are installed into the versioned AppData folder on launch (see Portable release below). Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
 
 ### Controls
 - **WASD**: Move | **Space**: Jump / Swim up / Creative ascend | **Shift**: Sprint / Creative descend
@@ -158,13 +158,28 @@ subsequent package. Custom Cargo target directories use `--binary-dir <path>`.
 Third-party content retains its original licensing; do not redistribute bundled
 music/packs without the required permission.
 
-The game now resolves loose files beside the executable first, then in the
-working directory, then in a development checkout above `target/`. All relative
-settings/save/pack paths use that selected root. `PBC_DATA_DIR` explicitly
-selects another complete game-data root. Bevy's asset path is set to the same
-absolute `assets/` directory. Missing core shader assets fail startup with a
-clear message rather than silently running with missing resources. The standalone
-server path retains its existing working-directory behavior.
+On Windows the game installs resources into
+`%APPDATA%\PalmbeachCraft\<version-without-dots>\` before starting Bevy.
+The version comes from Cargo.toml: `0.1` → `01`, `0.11` → `011`, and the current
+`0.1.0` → `010`. A version marker prevents accidentally mixing distinct versions
+whose names become identical after removing dots (for example 0.11 and 0.1.1).
+
+The initial source is the complete package beside the executable, the working
+directory, or a development checkout above target/. Built-in assets are checked
+by content and updated from that source; this adds disk reads at startup, not
+in the frame loop. Local packs/mods/settings are copied only when missing, never
+overwritten. Existing saves are not migrated automatically; copy the desired
+worlds manually into the version's saves/ folder while the game is closed.
+Subsequent launches can use already installed assets even without a source tree.
+The first launch still needs the package: assets are not embedded in the EXE.
+
+Settings, saves, screenshots, benchmark results and diagnostic logs now belong
+to that versioned AppData folder. DLLs and the server executable remain beside
+the game executable. `PBC_DATA_DIR` is an explicit developer override that bypasses
+installation and uses the supplied complete data root directly. Non-Windows
+systems retain the previous package/working-directory resolution. The standalone
+server retains its working-directory behavior; a server launched by the game
+inherits the selected data directory.
 
 ### Automatic CPU/chunk diagnostic logs
 
@@ -176,9 +191,10 @@ No PowerShell redirection is necessary:
 
 Or double-click `Profile-CPU.cmd` in a Windows portable package. The existing
 `PBC_CPU_PROFILE=1` environment variable also works. At startup the app creates
-`debug_reports/chunk-apply-<timestamp>-<pid>.log` in the selected game-data root
+`%APPDATA%\PalmbeachCraft\010\debug_reports\chunk-apply-<timestamp>-<pid>.log`
+for the current Windows version (or `debug_reports/` in an overridden/non-Windows data root)
 and prints its absolute path. If that folder is not writable, it tries the OS
 temporary directory under `PalmBeachCraft-debug`. Logs contain CPU/schedule,
 chunk-apply and FSR audit diagnostics, **not all Bevy/application output**.
-Use a writable portable folder so settings and saves can also be written.
+The selected AppData or overridden data folder must be writable.
 Normal runs without profiling do not create these files.
