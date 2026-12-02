@@ -472,9 +472,14 @@ pub struct ChunkStreamer {
     pub generation: u64,
     active_generation: Arc<AtomicU64>,
     pub worker_count: usize,
+    activity: streaming_policy::WorkerActivity,
 }
 
 impl ChunkStreamer {
+    pub fn active_workers(&self) -> usize {
+        self.activity.active()
+    }
+
     pub fn ready_count(&self) -> usize {
         self.ready.len()
     }
@@ -511,7 +516,9 @@ impl ChunkStreamer {
         let shared_jobs = Arc::new(Mutex::new(job_rx));
         let active_generation = Arc::new(AtomicU64::new(0));
         let worker_count = worker_count.max(1);
+        let activity = streaming_policy::WorkerActivity::default();
         for index in 0..worker_count {
+            let activity = activity.clone();
             let jobs = Arc::clone(&shared_jobs);
             let results = result_tx.clone();
             let current_generation = Arc::clone(&active_generation);
@@ -527,6 +534,7 @@ impl ChunkStreamer {
                     if job_generation != current_generation.load(Ordering::Relaxed) {
                         continue;
                     }
+                    let _active_job = activity.enter();
                     let out = match job {
                         ChunkJob::Generate {
                             cx,
@@ -628,6 +636,7 @@ impl ChunkStreamer {
             generation: 0,
             active_generation,
             worker_count,
+            activity,
         }
     }
 }
@@ -3109,7 +3118,7 @@ fn stream_chunks(
         worker_count,
         if paused { base_pending.max(10) } else { base_pending },
     );
-    let rebuild_limit = if paused { worker_count.clamp(4, 12) } else { base_rebuild };
+    let rebuild_limit = streaming_policy::rebuild_dispatch_limit(worker_count, base_rebuild);
     let view_fwd = player_transform.forward();
     let fwd_len = (view_fwd.x * view_fwd.x + view_fwd.z * view_fwd.z).sqrt();
     let (fx, fz) = if fwd_len > 1e-4 {
@@ -3557,8 +3566,11 @@ fn stream_chunks(
         && (!streamer.pending.is_empty() || !streamer.ready.is_empty());
     let mut dispatched = 0usize;
     let mut dispatched_urgent = false;
-    let max_attempts = if paused { 24 } else { 8 };
-    for _ in 0..entity_map.rebuild_queue.len().min(max_attempts) {
+    // A fixed eight attempts can all hit snapshots already in flight and
+    // leave useful jobs behind them untouched on larger worker pools.
+    let max_attempts =
+        streaming_policy::rebuild_scan_limit(worker_count, entity_map.rebuild_queue.len());
+    for _ in 0..max_attempts {
         let Some(&key) = entity_map.rebuild_queue.front() else {
             break;
         };

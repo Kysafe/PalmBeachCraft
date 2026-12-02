@@ -86,6 +86,9 @@ struct Measurements {
     pending_chunks: Vec<f64>,
     ready_chunks: Vec<f64>,
     loaded_chunks: Vec<f64>,
+    active_workers: Vec<f64>,
+    queued_rebuilds: Vec<f64>,
+    deferred_rebuilds: Vec<f64>,
     process_cpu_percent: Vec<f64>,
     system_cpu_percent: Vec<f64>,
     process_ram_gib: Vec<f64>,
@@ -454,6 +457,7 @@ pub(super) fn tick(
     mut player: Query<(&mut Transform, &mut Player), With<Player>>,
     telemetry: TelemetryParams,
     streamer: Res<ChunkStreamer>,
+    entity_map: Res<ChunkEntityMap>,
     world: Res<WorldState>,
     mut benchmark: ResMut<BenchmarkState>,
 ) {
@@ -549,6 +553,18 @@ pub(super) fn tick(
         if benchmark.streaming_active() {
             benchmark
                 .measurements
+                .active_workers
+                .push(streamer.active_workers() as f64);
+            benchmark
+                .measurements
+                .queued_rebuilds
+                .push(entity_map.rebuild_queue.len() as f64);
+            benchmark
+                .measurements
+                .deferred_rebuilds
+                .push(entity_map.deferred_rebuilds.len() as f64);
+            benchmark
+                .measurements
                 .pending_chunks
                 .push((streamer.pending.len() + streamer.rebuilding.len()) as f64);
             benchmark
@@ -609,6 +625,15 @@ pub(super) fn finish_requested(
         optional(maximum(&benchmark.measurements.ready_chunks)),
         optional(average(&benchmark.measurements.loaded_chunks)),
         optional(maximum(&benchmark.measurements.loaded_chunks)),
+    ));
+    report.push_str(&format!(
+        "Executing workers sampled average / peak: {} / {} (occupancy, includes IO waits)\nQueued rebuild keys average / peak: {} / {}\nDeferred rebuild keys average / peak: {} / {}\n",
+        optional(average(&benchmark.measurements.active_workers)),
+        optional(maximum(&benchmark.measurements.active_workers)),
+        optional(average(&benchmark.measurements.queued_rebuilds)),
+        optional(maximum(&benchmark.measurements.queued_rebuilds)),
+        optional(average(&benchmark.measurements.deferred_rebuilds)),
+        optional(maximum(&benchmark.measurements.deferred_rebuilds)),
     ));
     let write_result =
         fs::create_dir_all(directory).and_then(|()| fs::write(&report_path, report.as_bytes()));
