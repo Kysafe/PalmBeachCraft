@@ -66,7 +66,7 @@ podczas naprawy jego instalacji.
 | `ASSETS/sounds/` | Efekty dźwiękowe | Całe drzewo |
 | `ASSETS/video/` | Splash, klatki/wideo, `logo_audio.ogg`; `src/ui_mc.rs` | Całe drzewo, nie tylko MP4 |
 | `ASSETS/creative_item_icons.zip` | Ikony przedmiotów; `src/resource_pack.rs` | Osadzane w EXE przez include_bytes; plik potrzebny przy kompilacji, pakowanie kopiuje również assets |
-| `ASSETS/branding/` | Źródłowe JPG i ICO gry/serwera | ICO używane przez build Windows; JPG ikony osadzany w launcherze |
+| `ASSETS/branding/` | Źródłowe JPG, przezroczyste PNG i ICO gry/serwera | ICO używane przez build Windows; PNG ikony osadzany w launcherze |
 | `DATA/licenses/`, `DATA/LICENSE`, `DATA/README.md` | Informacje dystrybucyjne | Dołączać właściwe licencje; samo pakowanie nie daje prawa do redystrybucji |
 
 FidelityFX szuka DLL kolejno przy EXE, w `EXE_DIR/vendor/amd_fidelityfx`,
@@ -150,9 +150,10 @@ usuwać dopiero po upewnieniu się, że instalator/gra nie pracują.
 7. **Zasoby wbudowane w build:** `include_bytes!` / `include_str!`, `build.rs`,
    `launcher/src/main.rs`, `src/resource_pack.rs`.
 8. **Katalog wersji:** `launcher/versions.json` i katalog generowany przez packager.
-9. **Ikona EXE launchera Windows:** `launcher/build.rs` + `launcher/Icon.ico` (nie tylko ikona okna ustawiana w GUI).
-10. **Bootstrap samego launchera Windows:** `launcher/src/bootstrap.rs`.
-11. **Ta mapa** oraz odpowiednie instrukcje w `launcher/README.md`.
+9. **Usuwanie tła / regeneracja PNG i ICO:** `tools/prepare_icons.py` (oryginalne JPG pozostają bez zmian).
+10. **Ikona EXE launchera Windows:** `launcher/build.rs` + `launcher/Icon.ico` (nie tylko ikona okna ustawiana w GUI).
+11. **Bootstrap samego launchera Windows:** `launcher/src/bootstrap.rs`.
+12. **Ta mapa** oraz odpowiednie instrukcje w `launcher/README.md`.
 
 ### Checklista nowego pliku/katalogu
 
