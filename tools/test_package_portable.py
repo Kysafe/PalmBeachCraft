@@ -1,4 +1,5 @@
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +49,25 @@ class PortableTests(unittest.TestCase):
                 p.package(binary, local, True)
                 self.assertTrue((local / 'resourcepacks/custom.zip').is_file())
                 self.assertTrue((local / 'settings.json').is_file())
+                self.assertTrue((local / 'Install-Game.ps1').is_file())
+                manifest = json.loads((local / 'game-build.json').read_text())
+                self.assertEqual(manifest['schemaVersion'], 1)
+                entries = {entry['path']: entry for entry in manifest['files']}
+                self.assertEqual(len(entries), len(manifest['files']))
+                for name, entry in entries.items():
+                    data = (local / name).read_bytes()
+                    self.assertEqual(entry['size'], len(data))
+                    self.assertEqual(entry['sha256'], hashlib.sha256(data).hexdigest())
+                    self.assertEqual(entry['seedOnly'], name == 'settings.json' or
+                                     name.split('/')[0] in ('resourcepacks', 'mods', 'inactive-shaderpacks'))
+                for required in ('palmbeachcraft.exe', 'pbc-server.exe',
+                                 'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll',
+                                 'assets/shaders/voxel_shader.wesl', 'licenses/AMD-FidelityFX.txt'):
+                    self.assertIn(required, entries)
+                    self.assertFalse(entries[required]['seedOnly'])
+                self.assertNotIn('saves/private.dat', entries)
+                self.assertNotIn('game-build.json', entries)
+                self.assertNotIn('Launcher.ps1', entries)
                 self.assertFalse((local / 'saves').exists())
                 (root / 'Cargo.toml').write_text('[package]\nversion = "0.2.0"\n')
                 next_build = root / 'next'

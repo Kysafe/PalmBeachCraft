@@ -18,7 +18,7 @@ python tools/package_portable.py --include-local-content
 ```
 
 The packager generates `game-build.json` and a matching `versions.json` from
-Cargo.toml, and includes Launcher.cmd/Launcher.ps1. Use a new `--output` folder
+Cargo.toml, and includes Launcher.cmd/Launcher.ps1/Install-Game.ps1. Use a new `--output` folder
 when repackaging; existing installations are not overwritten. Always build
 before packaging: game-build.json describes the source manifest, not a binary
 signature or a verified executable version.
@@ -32,14 +32,30 @@ A raw target/release folder without assets and game-build.json is not a package.
 - Version dropdown: currently **0.1 — Early Access** only. It represents the
   real build 0.1.0; there are no fake downloadable/playable releases.
 - Local source directory picker, remembered per version.
-- **GRAJ**, with basic required-file and declared-version checks.
+- **ZAINSTALUJ → GRAJ**, installation progress, and **Napraw**.
 - CPU profiling checkbox (passes `--profile-cpu`).
 - Open version data folder and diagnostic log folder.
 - Running/exit status; duplicate clicks in this launcher are blocked while its
   child game process is running. Closing the launcher does not terminate the game.
 
-The game itself installs resources to `%APPDATA%\PalmbeachCraft\010\` for build
-0.1.0, preserves user settings, and creates logs there. Launcher preferences
+The launcher installs both EXEs, AMD DLLs, assets, licenses and bundled packs to `%APPDATA%\PalmbeachCraft\010\` for build
+0.1.0. The installed EXE runs with this folder as its working directory.
+The launcher copies itself to `%APPDATA%\PalmbeachCraft\Launcher` and creates
+**Menu Start → PalmBeachCraft**. You can then remove the source package and play
+from the shortcut. If shortcut creation fails, the UI reports it; retain the
+original launcher until resolved. Repair still requires a complete external package.
+
+The manifest records relative paths, sizes and SHA256 hashes. The worker verifies
+all files in staging before changing the installation, checks available space,
+and replaces changed managed files individually. Existing settings, mods and
+packs are seed-only (never overwritten); saves/logs are never imported or deleted.
+There is no whole-install transaction rollback: interruption during replacement
+leaves `.install-incomplete`, blocking Play until a successful reinstall/repair.
+Reinstall does not delete obsolete managed files. Normal Play checks readiness,
+not every file hash; use Napraw for corruption checks. The UI remains responsive
+while a separate worker installs, but closing is blocked until it exits.
+Packages with the old version-only manifest must be regenerated. Checksums are
+not signatures: only install trusted local packages. Launcher preferences
 are separate: `%APPDATA%\PalmbeachCraft\Launcher\settings.json`.
 The launcher removes inherited PBC_DATA_DIR/PBC_CPU_PROFILE only for launching
 its child (then restores them) so a development shell does not silently redirect
@@ -84,3 +100,11 @@ build remains subject to its existing dependency availability constraints.
 Windows checklist: launch from an unrelated CWD and a path containing spaces;
 select a valid/invalid source; enable/disable profiling; start/exit/restart the
 game; reopen the launcher to verify preferences; check AppData/log-folder buttons.
+
+Additional Windows installation checks (not run in the Linux sandbox):
+1. Install from a path containing spaces/Unicode; verify both EXEs/DLLs under 010.
+2. Rename the source folder; launch from Menu Start and verify installed process path/CWD.
+3. Alter an installed asset and settings, create a save, then repair: asset restored, user data unchanged.
+4. Corrupt a source file: verification must fail before installation changes.
+5. Interrupt the worker during file replacement: Play blocked; retry repairs installation.
+6. Run two launchers: same-version install/play cannot overlap. Close a running game before repair.

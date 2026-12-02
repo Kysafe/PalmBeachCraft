@@ -174,8 +174,8 @@ Subsequent launches can use already installed assets even without a source tree.
 The first launch still needs the package: assets are not embedded in the EXE.
 
 Settings, saves, screenshots, benchmark results and diagnostic logs now belong
-to that versioned AppData folder. DLLs and the server executable remain beside
-the game executable. `PBC_DATA_DIR` is an explicit developer override that bypasses
+to that versioned AppData folder. The launcher also installs both EXEs and AMD
+DLLs there; direct EXE startup only installs resources. `PBC_DATA_DIR` is an explicit developer override that bypasses
 installation and uses the supplied complete data root directly. Non-Windows
 systems retain the previous package/working-directory resolution. The standalone
 server retains its working-directory behavior; a server launched by the game
@@ -203,9 +203,16 @@ Normal runs without profiling do not create these files.
 
 The portable package now includes **Launcher.cmd**: a small Windows Forms
 launcher with a version selector (currently 0.1), local package folder selection,
-**GRAJ**, CPU profiling, and buttons for version data/logs. Start it after creating
+**ZAINSTALUJ → GRAJ**, **Napraw**, installation progress, CPU profiling, and
+buttons for version data/logs. Start it after creating
 the package with the commands above. No Python is needed to run the packaged
-launcher; Python is only used by the packaging tool.
+launcher; Python is only used by the packaging tool. Installation verifies SHA256
+and sizes from the package manifest, preserves existing settings/packs/saves,
+and runs the installed EXE with the version directory as its working directory.
+The launcher is copied to `%APPDATA%\PalmbeachCraft\Launcher` and a Menu Start
+shortcut is created. Once installed, the original package is not required to play
+(keep a copy if you want to repair). Older packages must be rebuilt to include
+the new checksummed manifest. Hashes detect corruption, not publisher authenticity.
 
 The version catalog is `versions.json`, separate from the UI. It supports local
 folders now; future server/GitHub downloading requires a new source provider,

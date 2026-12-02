@@ -179,6 +179,10 @@ pub fn initialize() -> io::Result<PathBuf> {
             select_root(&exe, &cwd, None)?
         }
     };
+    if root.join(".install-incomplete").exists() {
+        return Err(io::Error::new(io::ErrorKind::Other,
+            "Installation is incomplete. Use Install/Repair in the launcher before starting the game."));
+    }
     std::env::set_current_dir(&root)?;
     eprintln!("PalmBeachCraft data directory: {}", root.display());
     Ok(root.join("assets"))

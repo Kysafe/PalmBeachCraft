@@ -98,17 +98,24 @@ $form.Controls.Add($sourceText)
 $browse = Button-Control 'Zmien folder' 590 250 135 34
 $profileCheck = New-Object Windows.Forms.CheckBox
 $profileCheck.Text = 'Profilowanie CPU / log chunkow'
-$profileCheck.SetBounds(35, 300, 355, 27)
+$profileCheck.SetBounds(35, 300, 290, 27)
 $form.Controls.Add($profileCheck)
+$repair = Button-Control 'Napraw' 335 296 90 34
 $openData = Button-Control 'Folder danych' 435 296 140 34
 $openLogs = Button-Control 'Logi' 590 296 135 34
 $status = Label-Control '' 35 344 690 62 10 $muted
+$progressBar = New-Object Windows.Forms.ProgressBar
+$progressBar.SetBounds(35, 405, 690, 6)
+$form.Controls.Add($progressBar)
 $play = Button-Control 'GRAJ' 35 415 690 60
 $play.BackColor = $accent
 $play.ForeColor = $bg
 $play.Font = New-Object Drawing.Font('Segoe UI', 16, [Drawing.FontStyle]::Bold)
 $null = Label-Control 'LOCAL PREVIEW  /  jedna dostepna wersja  /  bez pobierania z sieci' 35 487 690 22 9 $muted
 $script:gameProcess = $null
+$script:installProcess = $null
+$script:installRequest = $null
+$script:gameLock = $null
 
 function Selected-Version { return $versions[$versionBox.SelectedIndex] }
 function Source-Path($version) {
@@ -123,11 +130,70 @@ function Save-Settings {
     $data | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporary -Encoding UTF8
     Move-Item -LiteralPath $temporary -Destination $configFile -Force
 }
+function Is-Installed($version) {
+    $target = Data-Path $version
+    if (Test-Path -LiteralPath (Join-Path $target '.install-incomplete')) { return $false }
+    try {
+        $receipt = Get-Content -LiteralPath (Join-Path $target '.installed.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($receipt.version -ne $version.id) { return $false }
+        foreach ($file in @('palmbeachcraft.exe','pbc-server.exe','amd_fidelityfx_loader_vk.dll','amd_fidelityfx_upscaler_vk.dll','assets\shaders\voxel_shader.wesl','game-build.json')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $target $file) -PathType Leaf)) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+function Set-Busy($busy) {
+    $play.Enabled = -not $busy
+    $browse.Enabled = -not $busy
+    $repair.Enabled = -not $busy
+    $versionBox.Enabled = -not $busy
+}
 function Update-Selection {
     $version = Selected-Version
-    $source = Source-Path $version
-    $sourceText.Text = $source
-    $status.Text = "Dane: $(Data-Path $version)`r`nGra skopiuje zasoby przy uruchomieniu. Pierwszy start moze potrwac dluzej."
+    $sourceText.Text = Source-Path $version
+    $installed = Is-Installed $version
+    if ($installed) {
+        $play.Text = 'GRAJ'
+        $status.Text = "Zainstalowano: $(Data-Path $version)`r`nFolder zrodlowy nie jest potrzebny do gry. Napraw wymaga paczki zrodlowej."
+    } else {
+        $play.Text = 'ZAINSTALUJ'
+        $status.Text = "Cel instalacji: $(Data-Path $version)`r`nEXE, serwer, DLL i zasoby zostana skopiowane do AppData."
+    }
+}
+function Install-LauncherShortcut {
+    foreach ($file in @('Launcher.cmd','Launcher.ps1','Install-Game.ps1')) {
+        $from = Join-Path $PSScriptRoot $file
+        $to = Join-Path $launcherData $file
+        if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) { Copy-Item -LiteralPath $from -Destination $to -Force }
+    }
+    $catalogEntries = @()
+    foreach ($entry in $versions) {
+        $catalogEntries += @{ id = $entry.id; label = $entry.label; source = @{ type = 'local'; path = (Source-Path $entry) } }
+    }
+    @{ schemaVersion = 1; versions = $catalogEntries } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $launcherData 'versions.json') -Encoding UTF8
+    $programs = [Environment]::GetFolderPath('Programs')
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut((Join-Path $programs 'PalmBeachCraft.lnk'))
+    $shortcut.TargetPath = Join-Path $launcherData 'Launcher.cmd'
+    $shortcut.WorkingDirectory = $launcherData
+    $shortcut.Description = 'PalmBeachCraft Launcher'
+    $shortcut.Save()
+    [Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) | Out-Null
+    [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null
+}
+function Begin-Install {
+    Save-Settings
+    $script:installRequest = Join-Path $launcherData ('install-' + [Guid]::NewGuid().ToString('N') + '.json')
+    @{ version = (Selected-Version).id; source = (Source-Path (Selected-Version)) } | ConvertTo-Json | Set-Content -LiteralPath $script:installRequest -Encoding UTF8
+    $installer = (Join-Path $PSScriptRoot 'Install-Game.ps1').Replace("'", "''")
+    $requestArg = $script:installRequest.Replace("'", "''")
+    $command = "& '$installer' -RequestPath '$requestArg'"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $script:installProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -WindowStyle Hidden -PassThru
+    Set-Busy $true
+    $progressBar.Value = 0
+    $play.Text = 'INSTALOWANIE...'
+    $status.Text = 'Sprawdzanie paczki i miejsca na dysku...'
 }
 function Show-Error($errorObject) {
     $status.Text = [string]$errorObject
@@ -165,21 +231,23 @@ $openLogs.add_Click({
         Start-Process -FilePath $path
     } catch { Show-Error $_.Exception.Message }
 })
+$repair.add_Click({
+    try { Begin-Install } catch { Set-Busy $false; Show-Error $_.Exception.Message }
+})
 $play.add_Click({
     try {
         $version = Selected-Version
-        $source = Source-Path $version
-        foreach ($file in @('palmbeachcraft.exe', 'pbc-server.exe', 'assets\shaders\voxel_shader.wesl', 'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $source $file) -PathType Leaf)) { throw "Brak pliku: $file`r`nWybierz kompletna paczke utworzona przez tools/package_portable.py." }
-        }
-        $buildInfo = Join-Path $source 'game-build.json'
-        if (-not (Test-Path -LiteralPath $buildInfo)) { throw 'Brak game-build.json. Utworz nowa paczke narzedziem package_portable.py.' }
-        $build = Get-Content -LiteralPath $buildInfo -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($build.version -ne $version.id) { throw "Wybrano $($version.id), lecz paczka deklaruje $($build.version)." }
+        if (-not (Is-Installed $version)) { Begin-Install; return }
+        $target = Data-Path $version
+        $script:gameLock = New-Object Threading.Mutex($false, ('Local\PalmbeachCraft-install-' + $version.id.Replace('.', '')))
+        $acquired = $false
+        try { $acquired = $script:gameLock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (-not $acquired) { $script:gameLock.Dispose(); $script:gameLock = $null; throw 'Ta wersja jest juz uruchomiona lub instalowana.' }
+        if (-not (Is-Installed $version)) { throw 'Instalacja nie jest kompletna. Uzyj Napraw.' }
+        if (@(Get-Process -Name palmbeachcraft,pbc-server -ErrorAction SilentlyContinue).Count -gt 0) { throw 'Zamknij poprzednia gre/serwer przed uruchomieniem kolejnej instancji.' }
         Save-Settings
-        $options = @{ FilePath = (Join-Path $source 'palmbeachcraft.exe'); WorkingDirectory = $source; PassThru = $true }
+        $options = @{ FilePath = (Join-Path $target 'palmbeachcraft.exe'); WorkingDirectory = $target; PassThru = $true }
         if ($profileCheck.Checked) { $options.ArgumentList = '--profile-cpu' }
-        # Avoid inherited development overrides redirecting this version's saves.
         $oldRoot = $env:PBC_DATA_DIR
         $oldProfile = $env:PBC_CPU_PROFILE
         try {
@@ -190,28 +258,64 @@ $play.add_Click({
             $env:PBC_DATA_DIR = $oldRoot
             $env:PBC_CPU_PROFILE = $oldProfile
         }
-        $play.Enabled = $false
-        $browse.Enabled = $false
-        $versionBox.Enabled = $false
+        Set-Busy $true
         $play.Text = 'GRA URUCHOMIONA'
-        $status.Text = 'Gra dziala. Zasoby i zapisy sa w katalogu wersji w AppData.'
-    } catch { Show-Error $_.Exception.Message }
+        $status.Text = "Gra uruchomiona z: $target"
+    } catch {
+        if ($null -ne $script:gameLock) { $script:gameLock.ReleaseMutex(); $script:gameLock.Dispose(); $script:gameLock = $null }
+        Show-Error $_.Exception.Message
+    }
 })
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.add_Tick({
+    if ($null -ne $script:installProcess) {
+        $result = $null
+        try {
+            $result = Get-Content -LiteralPath ($script:installRequest + '.progress.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $progressBar.Value = [Math]::Max(0, [Math]::Min(100, [int]$result.percent))
+            $status.Text = [string]$result.message
+        } catch { } # Status file may briefly be renamed/replaced by the installer.
+        if ($script:installProcess.HasExited) {
+            $code = $script:installProcess.ExitCode
+            $script:installProcess.Dispose()
+            $script:installProcess = $null
+            Set-Busy $false
+            Update-Selection
+            if ($code -ne 0 -or -not (Is-Installed (Selected-Version))) {
+                if ($null -ne $result -and $result.state -eq 'error') { Show-Error $result.message }
+                else { Show-Error "Instalacja przerwana (kod $code). Wybierz poprawna paczke i ponow instalacje." }
+            } else {
+                try {
+                    Install-LauncherShortcut
+                    $status.Text = 'Zainstalowano gre i launcher w AppData. Skrot: Menu Start / PalmBeachCraft.'
+                } catch {
+                    $status.Text = "Gra zainstalowana, ale skrot/launcher nie zostal zapisany: $($_.Exception.Message)"
+                }
+            }
+            foreach ($suffix in @('', '.progress.json', '.progress.json.tmp')) {
+                Remove-Item -LiteralPath ($script:installRequest + $suffix) -Force -ErrorAction SilentlyContinue
+            }
+            $script:installRequest = $null
+        }
+    }
     if ($null -ne $script:gameProcess -and $script:gameProcess.HasExited) {
         $code = $script:gameProcess.ExitCode
         $script:gameProcess.Dispose()
         $script:gameProcess = $null
-        $play.Enabled = $true
-        $browse.Enabled = $true
-        $versionBox.Enabled = $true
-        $play.Text = 'GRAJ'
+        if ($null -ne $script:gameLock) { $script:gameLock.ReleaseMutex(); $script:gameLock.Dispose(); $script:gameLock = $null }
+        Set-Busy $false
+        Update-Selection
         $status.Text = "Gra zakonczona (kod $code). Mozesz uruchomic ja ponownie."
     }
 })
 $timer.Start()
+$form.add_FormClosing({ param($sender, $eventArgs)
+    if ($null -ne $script:installProcess) {
+        $eventArgs.Cancel = $true
+        $status.Text = 'Poczekaj na zakonczenie instalacji. Nie zamykaj procesu podczas kopiowania.'
+    }
+})
 $form.add_FormClosed({ $timer.Stop(); $timer.Dispose() })
 [Windows.Forms.Application]::Run($form)
 $form.Dispose()
