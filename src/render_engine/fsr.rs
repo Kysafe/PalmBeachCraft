@@ -36,17 +36,37 @@ use bevy::{ecs::entity::EntityHashSet, render::renderer::RenderAdapter};
 use super::ffx_vk::{FfxDispatchInputs, FfxVulkanRuntime};
 
 static FSR_FFX_ACTIVE: AtomicBool = AtomicBool::new(false);
-static FSR_PROVIDER_LABEL: OnceLock<RwLock<String>> = OnceLock::new();
+// Last successfully encoded path, paired with the setting that produced it.
+// Never present an installed/default provider as proof that it rendered a frame.
+static FSR_PROVIDER_LABEL: OnceLock<RwLock<Option<(crate::settings::FsrVersion, String)>>> = OnceLock::new();
 
-fn provider_lock() -> &'static RwLock<String> {
-    FSR_PROVIDER_LABEL.get_or_init(|| RwLock::new(String::from("Spatial EASU+RCAS")))
+fn provider_lock() -> &'static RwLock<Option<(crate::settings::FsrVersion, String)>> {
+    FSR_PROVIDER_LABEL.get_or_init(|| RwLock::new(None))
 }
 
-fn set_provider_label(label: String) {
+fn set_provider_label(requested: crate::settings::FsrVersion, label: String) {
     if let Ok(mut guard) = provider_lock().write() {
-        if *guard != label {
-            *guard = label;
+        if !guard.as_ref().is_some_and(|(version, current)| *version == requested && *current == label) {
+            *guard = Some((requested, label));
         }
+    }
+}
+
+/// Selected version versus the last encoded path for that selection. A change
+/// in the main world must not be paired with a stale render-world provider.
+pub fn selection_backend_label(requested: crate::settings::FsrVersion) -> String {
+    let guard = provider_lock().read().ok();
+    let recorded = guard.as_ref().and_then(|g| g.as_ref());
+    backend_for_selection(requested, recorded)
+}
+
+fn backend_for_selection(
+    requested: crate::settings::FsrVersion,
+    recorded: Option<&(crate::settings::FsrVersion, String)>,
+) -> String {
+    match recorded {
+        Some((selection, backend)) if *selection == requested => backend.clone(),
+        _ => "pending frame".into(),
     }
 }
 
@@ -59,10 +79,9 @@ pub fn ffx_active() -> bool {
 /// Human-readable active upscaler backend name for the Video Settings footer and F3 HUD
 /// (e.g. `"AMD FSR 4.1.2 (VK)"`, `"AMD FSR 3.1.6 (VK)"`, or `"Spatial EASU+RCAS"`).
 pub fn active_backend_label() -> String {
-    provider_lock()
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_else(|_| String::from("Spatial EASU+RCAS"))
+    provider_lock().read().ok()
+        .and_then(|g| g.as_ref().map(|(_, label)| label.clone()))
+        .unwrap_or_else(|| "pending frame".into())
 }
 
 #[derive(Component, Clone, Copy, Debug)]
@@ -181,8 +200,7 @@ impl Plugin for FsrUpscalePlugin {
                 }
             };
 
-            if let Some((runtime, label)) = init_result {
-                set_provider_label(label);
+            if let Some((runtime, _label)) = init_result {
                 FSR_FFX_ACTIVE.store(true, Ordering::Relaxed);
                 render_app.insert_resource(runtime);
                 return;
@@ -198,7 +216,6 @@ impl Plugin for FsrUpscalePlugin {
             "PalmBeachFSR using cross-platform spatial EASU+RCAS fallback (backend: {})",
             backend_dbg
         );
-        set_provider_label(String::from("Spatial EASU+RCAS"));
         FSR_FFX_ACTIVE.store(false, Ordering::Relaxed);
     }
 }
@@ -395,10 +412,9 @@ fn prepare_fsr_view(
         #[cfg(target_os = "windows")]
         if use_temporal_ffx {
             if let Some(runtime) = ffx_runtime.as_deref() {
-                if let Some((jitter, provider_name)) =
+                if let Some((jitter, _provider_name)) =
                     runtime.prepare_view_jitter(entity, render_size, target_size)
                 {
-                    set_provider_label(format!("AMD FSR {provider_name} (VK)"));
                     if let Some(mut tj) = temporal_jitter {
                         tj.offset = jitter;
                     } else {
@@ -408,8 +424,6 @@ fn prepare_fsr_view(
                     }
                 }
             }
-        } else {
-            set_provider_label(String::from("Spatial EASU+RCAS"));
         }
         #[cfg(not(target_os = "windows"))]
         let _ = temporal_jitter;
@@ -588,6 +602,14 @@ fn fsr_upscale(
                         force_reset: fsr.reset,
                     },
                 ) {
+                    let provider = runtime.view_provider_name(view_entity)
+                        .unwrap_or_else(|| "unknown provider".into());
+                    let mismatch = fsr.version.ffx_provider()
+                        .is_some_and(|wanted| provider.trim() != wanted);
+                    set_provider_label(fsr.version, format!(
+                        "SDK {provider} (VK){}",
+                        if mismatch { " [provider differs from selection]" } else { "" }
+                    ));
                     report_fsr_path(
                         &mut last_path,
                         render_size,
@@ -645,6 +667,12 @@ fn fsr_upscale(
         }
         pass.draw(0..3, 0..1);
     }
+
+    set_provider_label(fsr.version, if fsr.version == crate::settings::FsrVersion::V1 {
+        "Spatial EASU+RCAS".into()
+    } else {
+        "Spatial EASU+RCAS [temporal fallback]".into()
+    });
 
     // FSR 3/4 bez SDK: drugi pass wyostrzający (refine) na już powiększonym obrazie.
     if fsr.version.refine_taps() > 0 {
@@ -725,5 +753,27 @@ mod dimension_tests {
                 assert!(actual >= 64 && actual <= size);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod backend_label_tests {
+    use super::*;
+    use crate::settings::FsrVersion;
+
+    #[test]
+    fn version_change_does_not_reuse_old_provider_label() {
+        let old = (FsrVersion::V4, "SDK 4.1.2 (VK)".to_string());
+        assert_eq!(backend_for_selection(FsrVersion::V2, Some(&old)), "pending frame");
+        assert_eq!(backend_for_selection(FsrVersion::V4, Some(&old)), old.1);
+        assert_eq!(backend_for_selection(FsrVersion::V1, None), "pending frame");
+    }
+
+    #[test]
+    fn fallback_is_not_renamed_to_requested_version() {
+        let fallback = (FsrVersion::V2, "SDK 4.1.2 (VK) [provider differs from selection]".to_string());
+        assert_eq!(backend_for_selection(FsrVersion::V2, Some(&fallback)), fallback.1);
+        let spatial = (FsrVersion::V3, "Spatial EASU+RCAS [temporal fallback]".to_string());
+        assert_eq!(backend_for_selection(FsrVersion::V3, Some(&spatial)), spatial.1);
     }
 }
