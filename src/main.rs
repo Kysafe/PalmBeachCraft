@@ -3,6 +3,7 @@ use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod benchmark;
 mod cpu_profile;
+mod chunk_apply_profile;
 mod frame_profile;
 mod gpu_telemetry;
 mod inventory_crafting;
@@ -429,6 +430,7 @@ impl PreparedStreamMeshes {
 }
 
 struct GeneratedChunk {
+    ready_since: Option<Instant>,
     cx: i32,
     cz: i32,
     data: ChunkData,
@@ -436,6 +438,7 @@ struct GeneratedChunk {
 }
 
 struct RebuiltChunk {
+    ready_since: Option<Instant>,
     cx: i32,
     cz: i32,
     revision: u64,
@@ -3067,6 +3070,7 @@ fn stream_chunks(
     chunk_entities: Query<(Entity, &ChunkMesh), Without<ChunkWaterMesh>>,
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
     non_casters: Query<(), With<NotShadowCaster>>,
+    mut apply_profile: Local<chunk_apply_profile::ApplyProfile>,
 ) {
     let _cpu_span = crate::cpu_profile::span("stream_chunks");
     if benchmark.pauses_streaming() {
@@ -3105,6 +3109,8 @@ fn stream_chunks(
         return;
     };
     let frame_start = Instant::now();
+    let before_apply = chunk_apply_profile::start();
+    apply_profile.count("frames", 1);
     let paused = (menu.open || menu.options_open) && !benchmark.streaming_active();
     let stream_budget = if paused {
         Duration::from_millis(8)
@@ -3341,7 +3347,7 @@ fn stream_chunks(
                     {
                         streamer_mut
                             .ready
-                            .push(GeneratedChunk { cx, cz, data, mesh });
+                            .push(GeneratedChunk { cx, cz, data, mesh, ready_since: chunk_apply_profile::start() });
                     }
                 }
                 ChunkResult::Rebuilt {
@@ -3359,6 +3365,7 @@ fn stream_chunks(
                     let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
                     if revision == cur_rev && world.0.loaded.contains_key(&key) {
                         streamer_mut.ready_rebuilds.push(RebuiltChunk {
+                            ready_since: chunk_apply_profile::start(),
                             cx,
                             cz,
                             revision,
@@ -3399,23 +3406,33 @@ fn stream_chunks(
         });
     }
 
+    apply_profile.elapsed("before_generated_apply", before_apply);
+    let mut generated_attempts = 0;
     let mut border_rebuilds = HashSet::new();
     for _ in 0..spawn_limit {
         if frame_start.elapsed() >= stream_budget {
+            if !streamer.ready.is_empty() {
+                apply_profile.count("generated_budget_stops", 1);
+            }
             break;
         }
         let Some(result) = streamer.ready.pop() else {
             break;
         };
+        generated_attempts += 1;
         let key = (result.cx, result.cz);
+        apply_profile.elapsed("generated_ready_wait", result.ready_since);
         streamer.ready_set.remove(&key);
         if world.0.loaded.contains_key(&key) {
+            apply_profile.count("generated_duplicate_drops", 1);
             continue;
         }
+        let chunk_started = chunk_apply_profile::start();
         let dx = result.cx - player_cx;
         let dz = result.cz - player_cz;
         let dist_sq = dx * dx + dz * dz;
         let GeneratedChunk {
+            ready_since: _,
             cx,
             cz,
             data,
@@ -3428,10 +3445,16 @@ fn stream_chunks(
         if wants_simplified_mesh(dist_sq, lod_radius, built.simplified) != built.simplified {
             entity_map.queue_rebuild(key);
         }
+        let phase_started = chunk_apply_profile::start();
         world.0.loaded.insert(key, data);
         world.0.activate_fluid_updates_in_chunk(cx, cz);
+        apply_profile.elapsed("insert_and_fluid_activation", phase_started);
 
+        let phase_started = chunk_apply_profile::start();
         let lit_dirty = lighting::propagate_border_for_chunk(&mut world.0.loaded, cx, cz);
+        apply_profile.elapsed("border_lighting", phase_started);
+        apply_profile.count("lighting_changed_chunks", lit_dirty.len());
+        let phase_started = chunk_apply_profile::start();
         for (lx, lz) in lit_dirty {
             // Corner light also samples adjacent chunks, so changing one light
             // array can invalidate a neighbour's already prepared mesh.
@@ -3445,6 +3468,8 @@ fn stream_chunks(
             }
         }
 
+        apply_profile.elapsed("light_invalidation_collect", phase_started);
+        let phase_started = chunk_apply_profile::start();
         if let Some(prep) = built.opaque {
             let mesh_handle = meshes.add(prep.primary);
             let mut ec = commands.spawn((
@@ -3476,6 +3501,8 @@ fn stream_chunks(
             entity_map.water.insert(key, ec.id());
         }
 
+        apply_profile.elapsed("generated_assets_and_commands", phase_started);
+        let phase_started = chunk_apply_profile::start();
         let near_border = dist_sq <= 12 * 12;
         let mut any_important_neighbour = false;
         for (ndx, ndz) in [
@@ -3503,7 +3530,17 @@ fn stream_chunks(
         if any_important_neighbour {
             border_rebuilds.insert(key);
         }
+        apply_profile.elapsed("neighbor_invalidation_collect", phase_started);
+        apply_profile.elapsed("generated_apply_total", chunk_started);
+        apply_profile.count("generated_applied", 1);
+        if frame_start.elapsed() > stream_budget {
+            apply_profile.count("generated_over_budget_finishes", 1);
+        }
     }
+    if generated_attempts == spawn_limit && !streamer.ready.is_empty() {
+        apply_profile.count("generated_count_cap_stops", 1);
+    }
+    apply_profile.count("rebuild_keys_invalidated", border_rebuilds.len());
     for key in border_rebuilds {
         entity_map.invalidate_rebuild(key);
     }
@@ -3564,6 +3601,7 @@ fn stream_chunks(
     // upgrades. In pause, allow the rest of the rebuild queue to catch up.
     let defer_active = !paused && settings.0.defer_chunk_updates
         && (!streamer.pending.is_empty() || !streamer.ready.is_empty());
+    let dispatch_started = chunk_apply_profile::start();
     let mut dispatched = 0usize;
     let mut dispatched_urgent = false;
     // A fixed eight attempts can all hit snapshots already in flight and
@@ -3616,31 +3654,42 @@ fn stream_chunks(
         }
     }
 
+    apply_profile.elapsed("rebuild_snapshot_dispatch", dispatch_started);
+    apply_profile.count("rebuilds_dispatched", dispatched);
     // Apply the closest finished repairs first, not in reverse completion order.
     streamer.ready_rebuilds.sort_unstable_by_key(|r| {
         std::cmp::Reverse(priority((r.cx, r.cz), &entity_map))
     });
     let mut uploaded_urgent = false;
+    let mut rebuild_attempts = 0;
     for _ in 0..spawn_limit {
         let urgent = streamer.ready_rebuilds.last()
             .is_some_and(|r| chunk_distance_sq((r.cx, r.cz)) <= NEAR_REBUILD_RADIUS_SQ);
         if frame_start.elapsed() >= stream_budget && (!urgent || uploaded_urgent) {
+            if !streamer.ready_rebuilds.is_empty() {
+                apply_profile.count("rebuild_budget_stops", 1);
+            }
             break;
         }
         let Some(res) = streamer.ready_rebuilds.pop() else {
             break;
         };
+        rebuild_attempts += 1;
+        apply_profile.elapsed("rebuild_ready_wait", res.ready_since);
         let key = (res.cx, res.cz);
         let cur_rev = entity_map.edit_revisions.get(&key).copied().unwrap_or(0);
         if res.revision != cur_rev || !world.0.loaded.contains_key(&key) {
+            apply_profile.count("rebuild_stale_drops", 1);
             continue;
         }
         let current = entity_map.simplified_chunks.contains(&key);
         let PreparedStreamMeshes { opaque, water, simplified } = res.mesh;
         if wants_simplified_mesh(chunk_distance_sq(key), lod_radius, current) != simplified {
             entity_map.queue_rebuild(key);
+            apply_profile.count("rebuild_lod_drops", 1);
             continue;
         }
+        let chunk_started = chunk_apply_profile::start();
         uploaded_urgent |= urgent;
         if simplified {
             entity_map.simplified_chunks.insert(key);
@@ -3716,6 +3765,11 @@ fn stream_chunks(
             }
             entity_map.water.insert(key, ec.id());
         }
+        apply_profile.elapsed("rebuild_assets_and_commands", chunk_started);
+        apply_profile.count("rebuild_applied", 1);
+    }
+    if rebuild_attempts == spawn_limit && !streamer.ready_rebuilds.is_empty() {
+        apply_profile.count("rebuild_count_cap_stops", 1);
     }
 
     if entity_map.cached_spiral_radius != radius {
@@ -3808,6 +3862,9 @@ fn stream_chunks(
             entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
     }
+    apply_profile.report(
+        streamer.ready.len(), streamer.ready_rebuilds.len(), spawn_limit, stream_budget,
+    );
 }
 
 
