@@ -24,8 +24,18 @@ def package(binary_dir: Path, output: Path, include_local_content: bool = False)
     suffix = '.exe' if windows else ''
     required = [binary_dir / (name + suffix) for name in ('palmbeachcraft', 'pbc-server')]
     if windows:
-        required += [binary_dir / name for name in (
-            'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll')]
+        for name in ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll'):
+            # Cargo may reuse a cached build script after runtime DLLs were removed.
+            # The checked-in vendor runtime is also a valid packaging source.
+            dll = binary_dir / name
+            if not dll.is_file():
+                dll = ROOT / 'vendor/amd_fidelityfx' / name
+            if not dll.is_file():
+                raise FileNotFoundError(
+                    f'Missing runtime DLL {name}: checked {binary_dir} and '
+                    f'{ROOT / "vendor/amd_fidelityfx"}. Restore the vendor DLLs '
+                    'from the repository; rebuilding the EXE alone will not supply them.')
+            required.append(dll)
     for path in required + [ROOT / 'assets/shaders/voxel_shader.wesl']:
         if not path.is_file():
             raise FileNotFoundError(f'Missing {path}; build both release binaries first.')

@@ -69,6 +69,20 @@ class PortableTests(unittest.TestCase):
                 self.assertNotIn('game-build.json', entries)
                 self.assertNotIn('Launcher.ps1', entries)
                 self.assertFalse((local / 'saves').exists())
+                # A successful/cached Cargo build need not leave DLLs beside EXEs.
+                for name in ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll'):
+                    (binary / name).unlink()
+                    (root / 'vendor/amd_fidelityfx' / name).write_bytes(b'vendor-runtime')
+                fallback = root / 'vendor-fallback'
+                p.package(binary, fallback)
+                for name in ('amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll'):
+                    self.assertEqual((fallback / name).read_bytes(), b'vendor-runtime')
+                missing_dll = root / 'vendor/amd_fidelityfx/amd_fidelityfx_loader_vk.dll'
+                missing_dll.unlink()
+                with self.assertRaisesRegex(FileNotFoundError, 'Restore the vendor DLLs'):
+                    p.package(binary, root / 'missing-runtime')
+                self.assertFalse((root / 'missing-runtime').exists())
+                missing_dll.write_bytes(b'vendor-runtime')
                 (root / 'Cargo.toml').write_text('[package]\nversion = "0.2.0"\n')
                 next_build = root / 'next'
                 p.package(binary, next_build)
