@@ -5,11 +5,20 @@ For local use; check third-party asset/pack licenses before redistribution.
 import argparse
 from pathlib import Path
 import shutil
+import json
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = ROOT / "launcher"
 
 
 def package(binary_dir: Path, output: Path, include_local_content: bool = False):
+    manifest = (ROOT / 'Cargo.toml').read_text(encoding='utf-8')
+    package_section = re.search(r'(?ms)^\[package\]\s*$(.*?)(?=^\[|\Z)', manifest)
+    match = re.search(r'(?m)^version\s*=\s*"([0-9]+(?:\.[0-9]+)*)"\s*$', package_section.group(1) if package_section else '')
+    if not match:
+        raise ValueError('Cargo.toml must declare a numeric package version.')
+    version = match.group(1)
     windows = (binary_dir / 'palmbeachcraft.exe').is_file()
     suffix = '.exe' if windows else ''
     required = [binary_dir / (name + suffix) for name in ('palmbeachcraft', 'pbc-server')]
@@ -40,12 +49,26 @@ def package(binary_dir: Path, output: Path, include_local_content: bool = False)
             (output / name).mkdir()
     if include_local_content and (ROOT / 'settings.json').is_file():
         shutil.copy2(ROOT / 'settings.json', output / 'settings.json')
+    (output / 'game-build.json').write_text(json.dumps({'version': version}, indent=2) + '\n', encoding='utf-8')
     if windows:
+        shutil.copy2(LAUNCHER / 'README.md', output / 'Launcher-README.md')
+        for name in ('Launcher.cmd', 'Launcher.ps1'):
+            shutil.copy2(LAUNCHER / name, output / name)
+        catalog = {
+            'schemaVersion': 1,
+            'versions': [{
+                'id': version,
+                'label': ('0.1' if version == '0.1.0' else version) + ' - Early Access',
+                'source': {'type': 'local', 'path': '.'},
+            }],
+        }
+        (output / 'versions.json').write_text(json.dumps(catalog, indent=2) + '\n', encoding='utf-8')
         (output / 'Profile-CPU.cmd').write_text(
             '@echo off\r\ncd /d "%~dp0"\r\npalmbeachcraft.exe --profile-cpu\r\npause\r\n',
             encoding='ascii')
     (output / 'PORTABLE.txt').write_text(
         'Keep this ENTIRE folder together, not only the executable.\n'
+        'Windows: start Launcher.cmd, select the version and click GRAJ.\n'
         'CPU diagnostic: run palmbeachcraft --profile-cpu (Windows: Profile-CPU.cmd).\n'
         'Logs: debug_reports/chunk-apply-*.log; fallback: OS temp/PalmBeachCraft-debug.\n'
         'Windows data: %APPDATA%/PalmbeachCraft/<Cargo-version-without-dots>/ (0.1.0 => 010).\n'

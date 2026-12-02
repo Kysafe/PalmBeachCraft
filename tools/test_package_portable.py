@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ class PortableTests(unittest.TestCase):
                     f = root / path
                     f.parent.mkdir(parents=True, exist_ok=True)
                     f.write_text('fixture')
+                (root / 'Cargo.toml').write_text('[package]\nname = "test"\nversion = "0.1.0"\n')
                 binary = root / 'target/release'
                 binary.mkdir(parents=True)
                 with self.assertRaises(FileNotFoundError):
@@ -26,10 +28,18 @@ class PortableTests(unittest.TestCase):
                 for name in ['palmbeachcraft.exe', 'pbc-server.exe',
                              'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll']:
                     (binary / name).write_text('fixture')
+                with self.assertRaises(ValueError):
+                    p.package(binary, root / 'assets/nested-output')
                 output = root / 'portable'
                 p.package(binary, output)
                 self.assertTrue((output / 'assets/textures/test.png').is_file())
                 self.assertTrue((output / 'Profile-CPU.cmd').is_file())
+                self.assertTrue((output / 'Launcher.cmd').is_file())
+                self.assertTrue((output / 'Launcher.ps1').is_file())
+                catalog = json.loads((output / 'versions.json').read_text())
+                self.assertEqual(catalog['versions'][0]['id'], '0.1.0')
+                self.assertEqual(catalog['versions'][0]['source'], {'type': 'local', 'path': '.'})
+                self.assertEqual(json.loads((output / 'game-build.json').read_text())['version'], '0.1.0')
                 self.assertFalse((output / 'resourcepacks/custom.zip').exists())
                 self.assertFalse((output / 'settings.json').exists())
                 with self.assertRaises(FileExistsError):
@@ -39,6 +49,15 @@ class PortableTests(unittest.TestCase):
                 self.assertTrue((local / 'resourcepacks/custom.zip').is_file())
                 self.assertTrue((local / 'settings.json').is_file())
                 self.assertFalse((local / 'saves').exists())
+                (root / 'Cargo.toml').write_text('[package]\nversion = "0.2.0"\n')
+                next_build = root / 'next'
+                p.package(binary, next_build)
+                next_catalog = json.loads((next_build / 'versions.json').read_text())
+                self.assertEqual(next_catalog['versions'][0]['id'], '0.2.0')
+                (root / 'Cargo.toml').write_text('[package]\nversion = "../invalid"\n')
+                with self.assertRaises(ValueError):
+                    p.package(binary, root / 'invalid')
+                self.assertFalse((root / 'invalid').exists())
             finally:
                 p.ROOT = old_root
 

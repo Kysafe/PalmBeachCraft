@@ -198,3 +198,16 @@ temporary directory under `PalmBeachCraft-debug`. Logs contain CPU/schedule,
 chunk-apply and FSR audit diagnostics, **not all Bevy/application output**.
 The selected AppData or overridden data folder must be writable.
 Normal runs without profiling do not create these files.
+
+### Local version launcher (Windows)
+
+The portable package now includes **Launcher.cmd**: a small Windows Forms
+launcher with a version selector (currently 0.1), local package folder selection,
+**GRAJ**, CPU profiling, and buttons for version data/logs. Start it after creating
+the package with the commands above. No Python is needed to run the packaged
+launcher; Python is only used by the packaging tool.
+
+The version catalog is `versions.json`, separate from the UI. It supports local
+folders now; future server/GitHub downloading requires a new source provider,
+not a hardcoded UI rewrite. Details and Windows smoke-test checklist:
+[`launcher/README.md`](launcher/README.md).

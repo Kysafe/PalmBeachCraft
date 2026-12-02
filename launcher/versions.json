@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "versions": [
+    {
+      "id": "0.1.0",
+      "label": "0.1 — Early Access",
+      "source": { "type": "local", "path": "../dist/PalmBeachCraft" }
+    }
+  ]
+}
