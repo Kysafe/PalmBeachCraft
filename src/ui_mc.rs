@@ -752,7 +752,19 @@ pub fn spawn_title_buttons(stack: &mut ChildSpawnerCommands) {
             .with_children(|r| {
                 mc_wide(r, "Benchmark", MainMenuBtn::OpenBenchmark);
             });
-            gap(col);
+            // Local display name belongs between Benchmark and Mods, not above
+            // the logo. Reserve one line without changing button widths.
+            col.spawn(Node {
+                width: Val::Px(FULL),
+                height: Val::Px(28.0),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            }).with_child(mc_label(
+                &format!("Gracz: {}", crate::player_identity::display_name()),
+                20.0,
+            ));
             col.spawn(Node {
                 column_gap: Val::Px(8.0),
                 ..default()
@@ -1425,30 +1437,29 @@ pub fn update_auto_gui_scale(
     let is_title_menu = session.screen == AppScreen::MainMenu
         && session.menu_page == crate::MainMenuPage::Title
         && mc_ui.panel.is_none();
-    // Naprawa: menu główne było o oczko za duże (przycinało dolne przyciski),
-    // reszta paneli o oczko za mała — korygujemy o oczko w odpowiednią stronę.
-    // Po feedbacku screenshot tytuł nadal „zdecydowanie zbyt duży”, więc schodzimy
-    // mocniej w tytule (-2 oczka), poza tytułem +1 oczko.
-    let max_scale = if is_title_menu { 1.0 } else { 3.0 };
-    let base = auto_gui_scale_for(window.width(), window.height(), max_scale);
-    let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap_or(2);
-    let next = if is_title_menu {
-        // Menu główne: o dwa oczka w dół (wyraźnie mniejsze guziki + logo)
-        SCALES[idx.saturating_sub(2)]
-    } else {
-        // Pozostałe ekrany: o oczko w górę (czytelniejsze, mniej marnowania miejsca)
-        let up = (idx + 1).min(SCALES.len() - 1);
-        let candidate = SCALES[up];
-        // Nie wychodź poza dostępny fit ani max — jeśli brak miejsca, zostań przy bazie
-        let fit_scale = (window.width() / 1060.0).min(window.height() / 700.0);
-        if candidate <= fit_scale + 0.02 && candidate <= max_scale {
-            candidate
-        } else {
-            base
-        }
-    };
+    let next = auto_gui_scale_for_screen(window.width(), window.height(), is_title_menu);
     if (ui_scale.0 - next).abs() > 0.01 {
         ui_scale.0 = next;
+    }
+}
+
+fn auto_gui_scale_for_screen(width: f32, height: f32, is_title_menu: bool) -> f32 {
+    let max_scale = 3.0;
+    let base = auto_gui_scale_for(width, height, max_scale);
+    // Title uses the same fit budget, without the old cap of 1.0 and -2 steps.
+    // Its root has identity transform; only the splash text has an animated scale.
+    if is_title_menu {
+        return base;
+    }
+    // Preserve the existing behavior of all other panels.
+    let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap_or(2);
+    let up = (idx + 1).min(SCALES.len() - 1);
+    let candidate = SCALES[up];
+    let fit_scale = (width / 1060.0).min(height / 700.0);
+    if candidate <= fit_scale + 0.02 && candidate <= max_scale {
+        candidate
+    } else {
+        base
     }
 }
 
@@ -1588,13 +1599,27 @@ mod tests {
     }
 
     #[test]
-    fn update_auto_shifts_title_menu_down_and_others_up_one_step() {
-        // Tytuł schodzi o dwa oczka, poza tytułem +1 oczko.
-        let base = auto_gui_scale_for(1920.0, 1080.0, 3.0);
-        assert_eq!(base, 1.5);
-        let idx = SCALES.iter().position(|s| (*s - base).abs() < 0.001).unwrap();
-        assert_eq!(SCALES[idx.saturating_sub(2)], 1.1); // tytuł: 1.5 -> 1.1
-        assert_eq!(SCALES[idx + 1], 1.75); // poza tytułem: 1.5 -> 1.75
+    fn title_auto_scale_grows_with_window_without_double_shrinking() {
+        for (width, height, expected) in [
+            (1280.0, 720.0, 1.0),
+            (1920.0, 1080.0, 1.5),
+            (2560.0, 1440.0, 2.0),
+            (3840.0, 2160.0, 3.0),
+            (1568.0, 623.0, 0.85),
+        ] {
+            assert_eq!(auto_gui_scale_for_screen(width, height, true), expected);
+            // Logo and title stack (including the name row) fit the design budget.
+            assert!(900.0 * expected <= width);
+            assert!(600.0 * expected <= height);
+        }
+    }
+
+    #[test]
+    fn non_title_panels_keep_their_previous_fit_policy() {
+        assert_eq!(auto_gui_scale_for_screen(1920.0, 1080.0, false), 1.5);
+        // The other panels still allow the original 0.02 fit tolerance.
+        assert_eq!(auto_gui_scale_for_screen(1900.0, 1218.0, false), 1.75);
+        assert_eq!(auto_gui_scale_for_screen(3840.0, 2160.0, false), 3.0);
     }
 
     #[test]

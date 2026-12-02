@@ -2523,11 +2523,6 @@ pub fn setup_ui(
                     UiTransform::IDENTITY,
                 ))
                 .with_children(|stack| {
-                    stack.spawn((
-                        Text::new(format!("Gracz: {}", crate::player_identity::display_name())),
-                        TextFont { font_size: FontSize::Px(18.0), ..default() },
-                        TextColor(rgb_u8(220, 220, 220)),
-                    ));
                     // Logo artwork with a randomly selected splash line.
                     stack
                         .spawn(Node {
@@ -7903,7 +7898,6 @@ pub fn update_title_effects(
     time: Res<Time>,
     session: Res<GameSession>,
     menu: Res<MenuState>,
-    windows: Query<&Window, With<PrimaryWindow>>,
     mut transforms: Query<
         (
             &mut UiTransform,
@@ -7919,19 +7913,13 @@ pub fn update_title_effects(
     {
         return;
     }
-    // Auto-HUD już skaluje UI przez `UiScale`; dodatkowe skalowanie tytułu
-    // musi być łagodne, inaczej guziki są „zdecydowanie zbyt duże”.
-    // Dawne (h/720).clamp(0.75,1.85) razy UiScale dawało >1.5 na FullHD.
-    // Nowe: bazujemy na 900px (docelowy layout) i tnący górę do ~0.9.
-    let scale = windows
-        .single()
-        .map(|w| (w.height() / 900.0).clamp(0.58, 0.92))
-        .unwrap_or(1.0);
+    // UiScale is the single source of menu sizing (Auto and manual settings).
+    // Never multiply it by a second viewport-dependent shrink on the title root.
     let pulse = 1.0 + (time.elapsed_secs() * 6.0).sin().abs() * 0.08;
 
     for (mut tr, layout, splash) in &mut transforms {
         if layout.is_some() {
-            tr.scale = Vec2::splat(scale);
+            tr.scale = Vec2::ONE;
         } else if splash.is_some() {
             tr.scale = Vec2::splat(pulse);
         }
