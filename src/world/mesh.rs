@@ -59,11 +59,11 @@ impl BuiltMesh {
         if solari {
             // Stained glass uses the blended mesh path and screen-space transmission;
             // this opaque mesh stays fully represented in Solari's TLAS.
-            let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(false));
-            PreparedChunkMesh {
-                primary: self.to_solari_mesh(false),
-                rt_proxy,
-            }
+            // Both consumers use identical geometry. Expand greedy rectangles
+            // and generate tangents once, then copy the finished buffers.
+            let primary = self.to_solari_mesh(false);
+            let rt_proxy = (!self.is_empty()).then(|| primary.clone());
+            PreparedChunkMesh { primary, rt_proxy }
         } else if rt_bvh {
             let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(true));
             PreparedChunkMesh {
@@ -404,12 +404,13 @@ impl BorderSlice {
         let mut sky = Vec::with_capacity(H * W);
         let mut block_light = Vec::with_capacity(H * W);
         for y in 0..H {
-            for x in 0..W {
-                let i = ChunkData::idx(x, y, z);
-                blocks.push(chunk.blocks[i]);
-                sky.push(chunk.sky[i]);
-                block_light.push(chunk.block_light[i]);
-            }
+            // X is contiguous in ChunkData. Copy each row in bulk instead of
+            // performing three indexed pushes per voxel on the game thread.
+            let start = ChunkData::idx(0, y, z);
+            let row = start..start + W;
+            blocks.extend_from_slice(&chunk.blocks[row.clone()]);
+            sky.extend_from_slice(&chunk.sky[row.clone()]);
+            block_light.extend_from_slice(&chunk.block_light[row]);
         }
         Self {
             blocks,
@@ -3156,6 +3157,67 @@ mod rt_tests {
             }
             assert_eq!(mesh.attributes().count(), 4);
             assert!(mesh.enable_raytracing);
+        }
+    }
+
+    #[test]
+    fn prepared_solari_matches_direct_conversion_including_proxy() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(2, 1, 2, Block::STONE);
+        chunk.set(3, 1, 2, Block::STONE);
+        let world = super::super::chunk::VoxelWorld::new(0, Default::default());
+        let built = build_chunk_mesh(&chunk, &world, 64, &BlockTextureLayout::default());
+        let expected = built.opaque.to_solari_mesh(false);
+        let prepared = built.opaque.prepare_opaque_for(true, true);
+        assert_eq!(prepared.primary, expected);
+        assert_eq!(prepared.rt_proxy.as_ref(), Some(&expected));
+        let empty = empty_built().prepare_opaque_for(true, true);
+        assert!(empty.rt_proxy.is_none());
+        assert_eq!(empty.primary.count_vertices(), 0);
+    }
+
+    #[test]
+    fn border_slices_preserve_every_voxel_and_light_value() {
+        let mut chunk = ChunkData::new(-2, 3);
+        for y in 0..H {
+            for z in 0..D {
+                for x in 0..W {
+                    let i = ChunkData::idx(x, y, z);
+                    chunk.blocks[i] = if (x + 3 * z + y) % 2 == 0 {
+                        Block::STONE
+                    } else {
+                        Block::WATER
+                    };
+                    chunk.sky[i] = ((x + 3 * z + y) % 16) as u8;
+                    chunk.block_light[i] = ((7 * x + z + y) % 16) as u8;
+                }
+            }
+        }
+        for z in 0..D {
+            let border = BorderSlice::from_z(&chunk, z);
+            assert_eq!(border.blocks.len(), H * W);
+            for y in 0..H {
+                for x in 0..W {
+                    let src = ChunkData::idx(x, y, z);
+                    let dst = y * W + x;
+                    assert!(border.blocks[dst] == chunk.blocks[src]);
+                    assert_eq!(border.sky[dst], chunk.sky[src]);
+                    assert_eq!(border.block_light[dst], chunk.block_light[src]);
+                }
+            }
+        }
+        for x in 0..W {
+            let border = BorderSlice::from_x(&chunk, x);
+            assert_eq!(border.blocks.len(), H * D);
+            for y in 0..H {
+                for z in 0..D {
+                    let src = ChunkData::idx(x, y, z);
+                    let dst = y * D + z;
+                    assert!(border.blocks[dst] == chunk.blocks[src]);
+                    assert_eq!(border.sky[dst], chunk.sky[src]);
+                    assert_eq!(border.block_light[dst], chunk.block_light[src]);
+                }
+            }
         }
     }
 

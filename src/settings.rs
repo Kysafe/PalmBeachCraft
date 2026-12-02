@@ -842,7 +842,7 @@ pub struct GameSettings {
     pub render_engine: String,
     /// UI language ("en" or "pl").
     pub language: String,
-    /// Chunk meshing worker threads ("0" = auto: cores-2, clamped 2..=8). Applied at startup.
+    /// Chunk meshing worker threads ("0" = auto: logical CPUs minus 2, clamped 1..=32). Applied at startup.
     pub chunk_threads: u8,
     /// Pause mesh-rebuild dispatch while chunks are still streaming in (Sodium-style
     /// "Always Defer Chunk Updates"): fewer rebuild storms while moving.
@@ -1322,8 +1322,8 @@ impl GameSettings {
         self.music_album = options[next].clone();
     }
 
-    /// Chunk-thread presets: 0 = auto (cores-2, clamped 2..=8). Applied at startup.
-    pub const CHUNK_THREAD_PRESETS: &[u8] = &[0, 2, 4, 6, 8];
+    /// Chunk-thread presets: 0 = auto (logical CPUs minus 2, clamped 1..=32). Applied at startup.
+    pub const CHUNK_THREAD_PRESETS: &[u8] = &[0, 1, 2, 4, 6, 8, 12, 16, 24, 32];
 
     pub fn step_chunk_threads(&mut self, forward: bool) {
         let presets = Self::CHUNK_THREAD_PRESETS;

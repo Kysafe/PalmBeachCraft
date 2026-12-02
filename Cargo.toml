@@ -21,6 +21,8 @@ solari = ["bevy/bevy_solari"]
 bevy = { version = "=0.20.1", default-features = false, features = [
     "bevy_winit",
     "bevy_window",
+    # Explicitly keep the parallel ECS/task executors enabled.
+    "multi_threaded",
     "mouse",
     "keyboard",
     "bevy_log",
