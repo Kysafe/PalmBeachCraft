@@ -8,6 +8,7 @@ mod chunk_apply_profile;
 mod frame_profile;
 mod gpu_telemetry;
 mod inventory_crafting;
+mod inventory_layout;
 mod item_debug;
 mod lighting;
 mod modding;
@@ -900,7 +901,10 @@ fn main() {
         )
         .add_systems(
             Update,
-            ui_hud::sync_inventory_catalog.after(ui_hud::inventory_ui_interactions),
+            (
+                ui_hud::sync_inventory_catalog.after(ui_hud::inventory_ui_interactions),
+                ui_hud::layout_compact_inventory.after(ui_hud::inventory_ui_interactions),
+            ),
         )
         .add_systems(
             Update,

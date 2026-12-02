@@ -629,6 +629,20 @@ pub struct InventoryModal;
 pub struct CreativeCatalogPanel;
 
 #[derive(Component)]
+pub struct InventoryWorkspace;
+#[derive(Component)]
+pub struct CompactInventoryCard;
+#[derive(Component)]
+pub struct InventoryCatalogToggle;
+#[derive(Component)]
+pub struct InventoryCatalogToggleText;
+#[derive(Component)]
+pub struct InventoryRecipesToggle;
+#[derive(Component)]
+pub struct InventoryQuickRecipes;
+
+
+#[derive(Component)]
 pub struct CreativeCatalogScroll;
 
 #[derive(Component)]
@@ -1088,6 +1102,8 @@ pub struct InventoryUiState {
     pub category: CatalogCategory,
     pub selected_tab: InventoryTab,
     pub extra_equipment_open: bool,
+    pub catalog_collapsed: bool,
+    pub quick_recipes_open: bool,
 }
 
 #[derive(Resource, Default)]
@@ -1564,24 +1580,34 @@ pub fn setup_ui(
                 });
 
             overlay
-                .spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(14.0),
-                    align_items: AlignItems::Stretch,
+                .spawn((Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
-                })
+                }, Pickable::IGNORE))
                 .with_children(|both| {
-                    // Left panel: inventory grid, survival crafting, equipment, and quick craft.
-                    both.spawn((
+                    // Center the compact card in the space left of the right dock.
+                    both.spawn((InventoryWorkspace, Pickable::IGNORE, Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0), right: Val::Px(0.0),
+                        top: Val::Px(64.0), bottom: Val::Px(48.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })).with_children(|workspace| {
+                    workspace.spawn((
+                        CompactInventoryCard,
+                        ScrollPosition::default(),
                         Node {
-                            width: Val::Vw(47.0),
-                            max_width: Val::Px(900.0),
+                            width: Val::Px(492.0),
                             max_height: Val::Vh(82.0),
+                            flex_shrink: 0.0,
                             flex_direction: FlexDirection::Column,
-                            padding: UiRect::all(Val::Px(14.0)),
-                            row_gap: Val::Px(10.0),
+                            padding: UiRect::all(Val::Px(12.0)),
+                            row_gap: Val::Px(8.0),
                             border: UiRect::all(Val::Px(3.0)),
-                            overflow: Overflow::clip(),
+                            overflow: Overflow::scroll_y(),
                             ..default()
                         },
                         BackgroundColor(rgb_u8(198, 198, 198)),
@@ -1611,171 +1637,40 @@ pub fn setup_ui(
                                     TextColor(rgb_u8(56, 56, 56)),
                                 ));
                                 hdr.spawn((
-                                    DynamicText::HeldItem,
-                                    Text::new("Click slot to move items"),
-                                    TextFont {
-                                        font_size: FontSize::Px(13.0),
+                                    interactive_button(), InventoryRecipesToggle,
+                                    Node {
+                                        padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        flex_shrink: 0.0,
                                         ..default()
                                     },
-                                    TextColor(rgb_u8(62, 62, 62)),
-                                ));
+                                    BackgroundColor(rgb_u8(110, 125, 92)),
+                                    BorderColor::all(rgb_u8(65, 65, 65)),
+                                )).with_child((Text::new("Recipes / Receptury"),
+                                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                                    TextColor(Color::WHITE)));
+
                             });
 
-                        // Crafting 2x2 + Arrow + Output + Compact Quick Craft
-                        panel
-                            .spawn((
-                                Node {
-                                    flex_direction: FlexDirection::Row,
-                                    column_gap: Val::Px(12.0),
-                                    align_items: AlignItems::Center,
-                                    ..default()
-                                },
-                                SurvivalCraftingRow,
-                            ))
-                            .with_children(|craft_row| {
-                                craft_row
-                                    .spawn(Node {
-                                        flex_direction: FlexDirection::Column,
-                                        row_gap: Val::Px(3.0),
-                                        ..default()
-                                    })
-                                    .with_children(|grid_col| {
-                                        for r in 0..2 {
-                                            grid_col
-                                                .spawn(Node {
-                                                    flex_direction: FlexDirection::Row,
-                                                    column_gap: Val::Px(3.0),
-                                                    ..default()
-                                                })
-                                                .with_children(|row_node| {
-                                                    for c in 0..2 {
-                                                        let idx = r * 2 + c;
-                                                        spawn_slot_visual(
-                                                            row_node,
-                                                            SlotKind::CraftGrid(idx),
-                                                            None,
-                                                            true,
-                                                            false,
-                                                        );
-                                                    }
-                                                });
-                                        }
-                                    });
+                        // Compact top row: avatar/equipment left, crafting right.
+                        panel.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(10.0),
+                            flex_shrink: 0.0,
+                            ..default()
+                        }).with_children(|top_row| {
 
-                                craft_row.spawn((
-                                    Text::new("->"),
-                                    TextFont {
-                                        font_size: FontSize::Px(22.0),
-                                        ..default()
-                                    },
-                                    TextColor(rgb_u8(64, 64, 64)),
-                                ));
-                                spawn_slot_visual(
-                                    craft_row,
-                                    SlotKind::CraftOutput,
-                                    None,
-                                    true,
-                                    false,
-                                );
-
-                                // Quick-craft grid
-                                craft_row
-                                    .spawn((
-                                        Node {
-                                            width: Val::Px(218.0),
-                                            flex_direction: FlexDirection::Column,
-                                            row_gap: Val::Px(3.0),
-                                            padding: UiRect::all(Val::Px(6.0)),
-                                            border: UiRect::all(Val::Px(1.5)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(rgb_u8(168, 168, 168)),
-                                        BorderColor::all(rgb_u8(92, 92, 92)),
-                                    ))
-                                    .with_children(|qc| {
-                                        for chunk in inv
-                                            .recipes
-                                            .iter()
-                                            .enumerate()
-                                            .take(10)
-                                            .collect::<Vec<_>>()
-                                            .chunks(2)
-                                        {
-                                            qc.spawn(Node {
-                                                flex_direction: FlexDirection::Row,
-                                                column_gap: Val::Px(3.0),
-                                                ..default()
-                                            })
-                                            .with_children(|row_box| {
-                                                for &(i, recipe) in chunk {
-                                                    let label = format!(
-                                                        "{} x{}",
-                                                        display_name(&recipe.output.id),
-                                                        recipe.output.count
-                                                    );
-                                                    row_box
-                                                        .spawn((
-                                                            interactive_button(),
-                                                            QuickCraftBtn(i),
-                                                            Node {
-                                                                width: Val::Px(100.0),
-                                                                height: Val::Px(22.0),
-                                                                flex_direction: FlexDirection::Row,
-                                                                align_items: AlignItems::Center,
-                                                                column_gap: Val::Px(3.0),
-                                                                padding: UiRect::axes(
-                                                                    Val::Px(4.0),
-                                                                    Val::Px(2.0),
-                                                                ),
-                                                                border: UiRect::all(Val::Px(1.0)),
-                                                                overflow: Overflow::clip(),
-                                                                ..default()
-                                                            },
-                                                            BackgroundColor(rgb_u8(136, 136, 136)),
-                                                            BorderColor::all(rgb_u8(70, 70, 70)),
-                                                        ))
-                                                        .with_children(|btn| {
-                                                            if let Some(handle) =
-                                                                icons.icons.get(&recipe.output.id)
-                                                            {
-                                                                btn.spawn((
-                                                                    StaticItemIcon(
-                                                                        recipe.output.id.clone(),
-                                                                    ),
-                                                                    ImageNode::new(handle.clone()),
-                                                                    Node {
-                                                                        width: Val::Px(15.0),
-                                                                        height: Val::Px(15.0),
-                                                                        flex_shrink: 0.0,
-                                                                        ..default()
-                                                                    },
-                                                                ));
-                                                            }
-                                                            btn.spawn((
-                                                                DynamicText::QuickCraftLabel(i),
-                                                                Text::new(label),
-                                                                TextFont {
-                                                                    font_size: FontSize::Px(10.0),
-                                                                    ..default()
-                                                                },
-                                                                TextColor(Color::WHITE),
-                                                            ));
-                                                        });
-                                                }
-                                            });
-                                        }
-                                    });
-                            });
-
-                        panel
+                        top_row
                             .spawn(Node {
-                                width: Val::Percent(100.0),
+                                width: Val::Px(226.0),
                                 min_height: Val::Px(126.0),
                                 flex_direction: FlexDirection::Row,
                                 justify_content: JustifyContent::Center,
                                 align_items: AlignItems::Center,
-                                column_gap: Val::Px(18.0),
-                                padding: UiRect::all(Val::Px(6.0)),
+                                column_gap: Val::Px(10.0),
+                                padding: UiRect::all(Val::Px(2.0)),
                                 ..default()
                             })
                             .insert(SurvivalEquipmentPanel)
@@ -1872,6 +1767,9 @@ pub fn setup_ui(
                                             .spawn((
                                                 ExtraEquipmentRow,
                                                 Node {
+                                                    width: Val::Px(116.0),
+                                                    flex_wrap: FlexWrap::Wrap,
+                                                    row_gap: Val::Px(3.0),
                                                     flex_direction: FlexDirection::Row,
                                                     column_gap: Val::Px(3.0),
                                                     display: Display::None,
@@ -1892,11 +1790,74 @@ pub fn setup_ui(
                                     });
                             });
 
+                        // Crafting 2x2 + Arrow + Output + Compact Quick Craft
+                        top_row
+                            .spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Row,
+                                    column_gap: Val::Px(12.0),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                SurvivalCraftingRow,
+                            ))
+                            .with_children(|craft_row| {
+                                craft_row
+                                    .spawn(Node {
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: Val::Px(3.0),
+                                        ..default()
+                                    })
+                                    .with_children(|grid_col| {
+                                        for r in 0..2 {
+                                            grid_col
+                                                .spawn(Node {
+                                                    flex_direction: FlexDirection::Row,
+                                                    column_gap: Val::Px(3.0),
+                                                    ..default()
+                                                })
+                                                .with_children(|row_node| {
+                                                    for c in 0..2 {
+                                                        let idx = r * 2 + c;
+                                                        spawn_slot_visual(
+                                                            row_node,
+                                                            SlotKind::CraftGrid(idx),
+                                                            None,
+                                                            true,
+                                                            false,
+                                                        );
+                                                    }
+                                                });
+                                        }
+                                    });
+
+                                craft_row.spawn((
+                                    Text::new("->"),
+                                    TextFont {
+                                        font_size: FontSize::Px(22.0),
+                                        ..default()
+                                    },
+                                    TextColor(rgb_u8(64, 64, 64)),
+                                ));
+                                spawn_slot_visual(
+                                    craft_row,
+                                    SlotKind::CraftOutput,
+                                    None,
+                                    true,
+                                    false,
+                                );
+
+
+                            });
+                        });
+
                         // Main Inventory 3x9 (slots 9..36)
                         panel
                             .spawn(Node {
                                 flex_direction: FlexDirection::Column,
                                 row_gap: Val::Px(4.0),
+                                flex_shrink: 0.0,
+                                align_self: AlignSelf::Center,
                                 margin: UiRect::top(Val::Px(4.0)),
                                 ..default()
                             })
@@ -1929,6 +1890,8 @@ pub fn setup_ui(
                             .spawn(Node {
                                 flex_direction: FlexDirection::Row,
                                 column_gap: Val::Px(4.0),
+                                flex_shrink: 0.0,
+                                align_self: AlignSelf::Center,
                                 margin: UiRect::top(Val::Px(6.0)),
                                 ..default()
                             })
@@ -1943,6 +1906,98 @@ pub fn setup_ui(
                                     );
                                 }
                             });
+                                // Quick-craft grid
+                                panel
+                                    .spawn((
+                                        InventoryQuickRecipes,
+                                        Node {
+                                            display: Display::None,
+                                            flex_shrink: 0.0,
+                                            width: Val::Percent(100.0),
+                                            flex_direction: FlexDirection::Column,
+                                            row_gap: Val::Px(3.0),
+                                            padding: UiRect::all(Val::Px(6.0)),
+                                            border: UiRect::all(Val::Px(1.5)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(rgb_u8(168, 168, 168)),
+                                        BorderColor::all(rgb_u8(92, 92, 92)),
+                                    ))
+                                    .with_children(|qc| {
+                                        for chunk in inv
+                                            .recipes
+                                            .iter()
+                                            .enumerate()
+                                            .take(10)
+                                            .collect::<Vec<_>>()
+                                            .chunks(2)
+                                        {
+                                            qc.spawn(Node {
+                                                flex_direction: FlexDirection::Row,
+                                                column_gap: Val::Px(3.0),
+                                                ..default()
+                                            })
+                                            .with_children(|row_box| {
+                                                for &(i, recipe) in chunk {
+                                                    let label = format!(
+                                                        "{} x{}",
+                                                        display_name(&recipe.output.id),
+                                                        recipe.output.count
+                                                    );
+                                                    row_box
+                                                        .spawn((
+                                                            interactive_button(),
+                                                            QuickCraftBtn(i),
+                                                            Node {
+                                                                width: Val::Px(100.0),
+                                                                height: Val::Px(22.0),
+                                                                flex_direction: FlexDirection::Row,
+                                                                align_items: AlignItems::Center,
+                                                                column_gap: Val::Px(3.0),
+                                                                padding: UiRect::axes(
+                                                                    Val::Px(4.0),
+                                                                    Val::Px(2.0),
+                                                                ),
+                                                                border: UiRect::all(Val::Px(1.0)),
+                                                                overflow: Overflow::clip(),
+                                                                ..default()
+                                                            },
+                                                            BackgroundColor(rgb_u8(136, 136, 136)),
+                                                            BorderColor::all(rgb_u8(70, 70, 70)),
+                                                        ))
+                                                        .with_children(|btn| {
+                                                            if let Some(handle) =
+                                                                icons.icons.get(&recipe.output.id)
+                                                            {
+                                                                btn.spawn((
+                                                                    StaticItemIcon(
+                                                                        recipe.output.id.clone(),
+                                                                    ),
+                                                                    ImageNode::new(handle.clone()),
+                                                                    Node {
+                                                                        width: Val::Px(15.0),
+                                                                        height: Val::Px(15.0),
+                                                                        flex_shrink: 0.0,
+                                                                        ..default()
+                                                                    },
+                                                                ));
+                                                            }
+                                                            btn.spawn((
+                                                                DynamicText::QuickCraftLabel(i),
+                                                                Text::new(label),
+                                                                TextFont {
+                                                                    font_size: FontSize::Px(10.0),
+                                                                    ..default()
+                                                                },
+                                                                TextColor(Color::WHITE),
+                                                            ));
+                                                        });
+                                                }
+                                            });
+                                        }
+                                    });
+                    });
+
                     });
 
                     // Right panel: item browser for Survival and Creative.
@@ -1950,9 +2005,11 @@ pub fn setup_ui(
                     both.spawn((
                         CreativeCatalogPanel,
                         Node {
-                            width: Val::Vw(40.0),
-                            max_width: Val::Px(760.0),
-                            height: Val::Vh(82.0),
+                            position_type: PositionType::Absolute,
+                            right: Val::Px(8.0),
+                            top: Val::Px(16.0),
+                            bottom: Val::Px(72.0),
+                            width: Val::Px(420.0),
                             min_height: Val::Px(0.0),
                             flex_direction: FlexDirection::Column,
                             padding: UiRect::all(Val::Px(12.0)),
@@ -1968,6 +2025,9 @@ pub fn setup_ui(
                     .with_children(|cat| {
                         cat.spawn(Node {
                             flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            flex_shrink: 0.0,
+                            row_gap: Val::Px(3.0),
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
                             ..default()
@@ -2001,6 +2061,7 @@ pub fn setup_ui(
                             Node {
                                 width: Val::Percent(100.0),
                                 height: Val::Px(30.0),
+                                flex_shrink: 0.0,
                                 padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
                                 border: UiRect::all(Val::Px(1.0)),
                                 align_items: AlignItems::Center,
@@ -2131,6 +2192,22 @@ pub fn setup_ui(
                             TextColor(rgb_u8(255, 240, 150)),
                         ));
                     });
+                    both.spawn((
+                        interactive_button(), InventoryCatalogToggle,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            right: Val::Px(8.0), top: Val::Percent(50.0),
+                            width: Val::Px(34.0), height: Val::Px(76.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(Val::Px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(rgb_u8(48, 52, 42)),
+                        BorderColor::all(rgb_u8(135, 141, 119)),
+                    )).with_child((InventoryCatalogToggleText, Text::new(">"),
+                        TextFont { font_size: FontSize::Px(12.0), ..default() },
+                        TextColor(Color::WHITE)));
                 });
         });
 
@@ -3771,6 +3848,7 @@ fn spawn_slot_visual(
         Node {
             width: Val::Px(size),
             height: Val::Px(size),
+            flex_shrink: 0.0,
             border: UiRect::all(Val::Px(2.0)),
             position_type: PositionType::Relative,
             justify_content: JustifyContent::Center,
@@ -3966,6 +4044,8 @@ pub fn inventory_ui_interactions(
     search_field: Query<&Interaction, With<CatalogSearchField>>,
     category_buttons: Query<(&Interaction, &CatalogCategoryButton)>,
     extra_toggle: Query<&Interaction, With<ExtraEquipmentToggle>>,
+    catalog_toggle: Query<&Interaction, With<InventoryCatalogToggle>>,
+    recipes_toggle: Query<&Interaction, With<InventoryRecipesToggle>>,
 ) {
     if !inventory.open {
         state.search_focused = false;
@@ -3974,6 +4054,14 @@ pub fn inventory_ui_interactions(
     }
 
     if mouse.just_pressed(MouseButton::Left) {
+        if catalog_toggle.iter().any(|i| *i == Interaction::Pressed) {
+            state.catalog_collapsed = !state.catalog_collapsed;
+            state.search_focused = false;
+        }
+        if recipes_toggle.iter().any(|i| *i == Interaction::Pressed) {
+            state.quick_recipes_open = !state.quick_recipes_open;
+            state.search_focused = false;
+        }
         for (interaction, tab) in &tabs {
             if *interaction == Interaction::Pressed {
                 state.selected_tab = tab.0;
@@ -4024,6 +4112,47 @@ pub fn inventory_ui_interactions(
                 }
             }
         }
+    }
+}
+
+/// Catalog dock and compact card size independently; never rescale the whole HUD.
+pub fn layout_compact_inventory(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
+    state: Res<InventoryUiState>,
+    settings: Res<RuntimeSettings>,
+    mut nodes: Query<(
+        &mut Node, Option<&InventoryWorkspace>, Option<&CompactInventoryCard>,
+        Option<&CreativeCatalogPanel>, Option<&InventoryCatalogToggle>,
+        Option<&InventoryQuickRecipes>, Option<&InventoryRecipesToggle>,
+    ), Or<(With<InventoryWorkspace>, With<CompactInventoryCard>,
+           With<CreativeCatalogPanel>, With<InventoryCatalogToggle>,
+           With<InventoryQuickRecipes>, With<InventoryRecipesToggle>)>>,
+    mut toggle_text: Query<&mut Text, With<InventoryCatalogToggleText>>,
+) {
+    let Ok(window) = windows.single() else { return; };
+    let factor = scale.0.max(0.01);
+    let layout = crate::inventory_layout::inventory_layout(
+        window.width() / factor, window.height() / factor, state.catalog_collapsed,
+    );
+    for (mut node, workspace, card, dock, toggle, recipes, recipes_button) in &mut nodes {
+        if workspace.is_some() {
+            node.right = Val::Px(layout.reserved_right);
+        } else if card.is_some() {
+            node.width = Val::Px(layout.card_width);
+            node.max_height = Val::Px(layout.card_max_height);
+        } else if dock.is_some() {
+            node.width = Val::Px(layout.dock_width);
+        } else if toggle.is_some() {
+            node.right = Val::Px(if state.catalog_collapsed {8.0} else {layout.dock_width + 8.0});
+        } else if recipes.is_some() {
+            node.display = if state.quick_recipes_open && !settings.0.creative {Display::Flex} else {Display::None};
+        } else if recipes_button.is_some() {
+            node.display = if settings.0.creative {Display::None} else {Display::Flex};
+        }
+    }
+    for mut text in &mut toggle_text {
+        set_text_if_changed(&mut text, if state.catalog_collapsed {"<\nJEI"} else {">\nJEI"});
     }
 }
 
@@ -4423,7 +4552,11 @@ pub fn scroll_creative_catalog(
     session: Res<GameSession>,
     menu: Res<MenuState>,
     inventory: Res<InventoryState>,
-    mut scroll_nodes: Query<(&mut ScrollPosition, &ComputedNode), With<CreativeCatalogScroll>>,
+    state: Res<InventoryUiState>,
+    scale: Res<UiScale>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut scroll_nodes: Query<(&mut ScrollPosition, &ComputedNode, Option<&CreativeCatalogScroll>),
+        Or<(With<CreativeCatalogScroll>, With<CompactInventoryCard>)>>,
 ) {
     let scroll_delta: f32 = wheel
         .read()
@@ -4441,13 +4574,25 @@ pub fn scroll_creative_catalog(
         return;
     }
 
-    let Ok((mut position, computed)) = scroll_nodes.single_mut() else {
-        return;
-    };
-    let max_scroll = ((computed.content_size().y - computed.size().y)
-        * computed.inverse_scale_factor())
-    .max(0.0);
-    position.0.y = next_scroll_position(position.0.y, scroll_delta, max_scroll);
+    let Ok(window) = windows.single() else { return; };
+    let Some(cursor) = window.cursor_position() else { return; };
+    let factor = scale.0.max(0.01);
+    let cursor = cursor / factor;
+    let width = window.width() / factor;
+    let height = window.height() / factor;
+    let layout = crate::inventory_layout::inventory_layout(width, height, state.catalog_collapsed);
+    let over_catalog = !state.catalog_collapsed
+        && cursor.x >= width - layout.dock_width - 8.0
+        && cursor.y >= 16.0 && cursor.y <= height - 72.0;
+    let over_card = !over_catalog && cursor.x >= layout.card_left
+        && cursor.x <= layout.card_left + layout.card_width
+        && cursor.y >= 64.0 && cursor.y <= height - 48.0;
+    for (mut position, computed, catalog) in &mut scroll_nodes {
+        if (catalog.is_some() && !over_catalog) || (catalog.is_none() && !over_card) {continue;}
+        let max_scroll = ((computed.content_size().y - computed.size().y)
+            * computed.inverse_scale_factor()).max(0.0);
+        position.0.y = next_scroll_position(position.0.y, scroll_delta, max_scroll);
+    }
 }
 
 pub fn send_world_card_scroll(
@@ -8743,6 +8888,7 @@ pub fn sync_menu_visibility(
     photo_mode: Res<PhotoModeState>,
     mc_ui: Res<crate::ui_mc::McUiState>,
     inventory: Res<InventoryState>,
+    inventory_ui: Res<InventoryUiState>,
     settings: Res<RuntimeSettings>,
     benchmark: Res<crate::benchmark::BenchmarkState>,
     mut photo_hud_nodes: Query<(&mut Node, &mut Visibility), With<PhotoModeHud>>,
@@ -8853,6 +8999,7 @@ pub fn sync_menu_visibility(
             playing && inventory.open && !menu.open && !menu.options_open
         } else if creative_p.is_some() {
             playing && inventory.open && !menu.open && !menu.options_open
+                && !inventory_ui.catalog_collapsed
         } else if pause_m.is_some() {
             // MC-style settings panels replace the pause screen while open
             // (otherwise the pause buttons show through the panel's gaps).
