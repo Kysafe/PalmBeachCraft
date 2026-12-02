@@ -1539,6 +1539,12 @@ mod imp {
             }
         }
 
+        /// Provider queried from this camera's context, not the DLL default.
+        pub fn view_provider_name(&self, entity: Entity) -> Option<String> {
+            let guard = self.inner.lock().ok()?;
+            guard.views.get(&entity).map(|view| view.provider_name.clone())
+        }
+
         /// Queries Halton subpixel jitter `(jitter_pixels, active_provider_name)` for the current
         /// frame. Never allocates or destroys Vulkan contexts on parallel worker threads.
         pub fn prepare_view_jitter(

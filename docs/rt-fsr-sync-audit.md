@@ -139,3 +139,20 @@ preserve Off/Native AA/Quality. Rust syntax parsed; no compiler/toolchain, Windo
 SDK runtime or GPU is available here, so Rust tests, full build, failed-request
 integration and the RTX 4080 reproduction remain unexecuted. No GPU queue safety
 barriers were relaxed and no FPS result is claimed.
+
+## F3 provider identification follow-up
+
+Both F3 displays and the settings footer now distinguish `selected FSR ...` from
+`active ...`. The active label is published from successful command encoding,
+not SDK initialization or jitter preparation. Spatial fallback is labeled even
+when a temporal context exists. Switching versions displays `pending frame`
+until the render world reports that selection, rather than reusing another
+selection's label. A different SDK provider name is explicitly flagged; changing
+the menu selection does not falsely rename a fallback provider to FSR 2 or 3.
+This reports the last encoded path (not GPU completion) and does not change
+provider availability, selection or performance. The label is shared across
+views, as before; it describes the most recently reporting view.
+
+Added pure label regression tests for selection changes and fallback identity.
+Tree-sitter syntax and `git diff --check` passed; cargo tests and Windows visual
+checks remain unexecuted because this workspace has no Rust toolchain.

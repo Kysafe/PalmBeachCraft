@@ -5420,9 +5420,10 @@ pub fn refresh_hud(
                         String::from("Off")
                     } else {
                         format!(
-                            "{} [{}]",
+                            "{} | selected {} | active {}",
                             fsr_mode_cur.as_str(),
-                            crate::render_engine::fsr::active_backend_label()
+                            settings.0.fsr_version_enum().label(),
+                            crate::render_engine::fsr::selection_backend_label(settings.0.fsr_version_enum())
                         )
                     };
 
@@ -5620,14 +5621,14 @@ pub fn refresh_hud(
             DynamicText::LoadingPhase => {}
             DynamicText::UpscalingFooter => {
                 let mode = settings.0.fsr_mode_enum();
-                let backend = crate::render_engine::fsr::active_backend_label();
+                let backend = crate::render_engine::fsr::selection_backend_label(settings.0.fsr_version_enum());
                 let eng = crate::render_engine::active_mode().as_str();
                 let next = if mode == crate::settings::FsrMode::Off {
-                    format!("Engine: {eng} | Upscaling: {backend} (Off)")
+                    format!("Engine: {eng} | Upscaling: Off")
                 } else {
                     format!(
-                        "Engine: {eng} | Upscaling: {backend} ({})",
-                        mode.short_label()
+                        "Engine: {eng} | selected {} | active {backend} ({})",
+                        settings.0.fsr_version_enum().label(), mode.short_label()
                     )
                 };
                 set_text_if_changed(&mut text, &next);
@@ -8664,10 +8665,10 @@ fn build_advanced_stats_text(
     let fsr_enabled = crate::render_engine::fsr_active_for(settings);
     let fsr_status = if fsr_enabled {
         format!(
-            "ON | {} | {} | {}",
+            "ON | selected {} | {} | active {}",
             settings.fsr_version_enum().label(),
             settings.fsr_mode_enum().short_label(),
-            crate::render_engine::fsr::active_backend_label()
+            crate::render_engine::fsr::selection_backend_label(settings.fsr_version_enum())
         )
     } else {
         "OFF".to_string()
