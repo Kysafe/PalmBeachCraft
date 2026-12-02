@@ -65,9 +65,10 @@ def package(binary_dir: Path, output: Path, include_local_content: bool = False)
         })
     (output / 'game-build.json').write_text(json.dumps({'schemaVersion': 1, 'version': version, 'files': files}, indent=2) + '\n', encoding='utf-8')
     if windows:
-        shutil.copy2(LAUNCHER / 'README.md', output / 'Launcher-README.md')
+        shutil.copy2(LAUNCHER / 'docs/windows-launcher.md', output / 'Launcher-README.md')
         for name in ('Launcher.cmd', 'Launcher.ps1', 'Install-Game.ps1'):
-            shutil.copy2(LAUNCHER / name, output / name)
+            source = LAUNCHER / name if name.endswith('.cmd') else LAUNCHER / 'src' / name
+            shutil.copy2(source, output / name)
         catalog = {
             'schemaVersion': 1,
             'versions': [{

@@ -1,11 +1,16 @@
 # Windows PowerShell 5.1 / Windows Forms. No Python or Rust needed on the player's PC.
 $ErrorActionPreference = 'Stop'
+# Source checkout uses src/; distributed and installed launchers remain flat.
+$launcherRoot = $PSScriptRoot
+if (-not (Test-Path -LiteralPath (Join-Path $launcherRoot 'versions.json'))) {
+    $launcherRoot = Split-Path -Parent $PSScriptRoot
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 function Read-Catalog {
-    $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $catalog = Get-Content -LiteralPath (Join-Path $launcherRoot 'versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($catalog.schemaVersion -ne 1 -or @($catalog.versions).Count -eq 0) { throw 'Invalid versions.json schema.' }
     $ids = @{}
     $folders = @{}
@@ -121,7 +126,7 @@ function Selected-Version { return $versions[$versionBox.SelectedIndex] }
 function Source-Path($version) {
     if ($script:sources.ContainsKey($version.id)) { return $script:sources[$version.id] }
     if ([IO.Path]::IsPathRooted($version.source.path)) { return [IO.Path]::GetFullPath($version.source.path) }
-    return [IO.Path]::GetFullPath((Join-Path $PSScriptRoot $version.source.path))
+    return [IO.Path]::GetFullPath((Join-Path $launcherRoot $version.source.path))
 }
 function Data-Path($version) { return Join-Path $env:APPDATA ('PalmbeachCraft\' + $version.id.Replace('.', '')) }
 function Save-Settings {
@@ -163,6 +168,7 @@ function Update-Selection {
 function Install-LauncherShortcut {
     foreach ($file in @('Launcher.cmd','Launcher.ps1','Install-Game.ps1')) {
         $from = Join-Path $PSScriptRoot $file
+        if ($file -eq 'Launcher.cmd') { $from = Join-Path $launcherRoot $file }
         $to = Join-Path $launcherData $file
         if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) { Copy-Item -LiteralPath $from -Destination $to -Force }
     }
