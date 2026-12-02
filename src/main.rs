@@ -17,6 +17,7 @@ mod server;
 mod settings;
 mod shader_pack;
 mod sky;
+mod streaming_policy;
 mod ui_hud;
 mod ui_mc;
 mod wand;
@@ -555,6 +556,11 @@ impl ChunkStreamer {
                                         )
                                     })
                             };
+                            // Generation/loading may finish after a world switch.
+                            // Avoid spending CPU on meshing a result we must discard.
+                            if generation != current_generation.load(Ordering::Relaxed) {
+                                continue;
+                            }
                             let mesh = world::build_stream_chunk_mesh(
                                 &data,
                                 &generator,
@@ -675,13 +681,9 @@ fn main() {
     );
     let initial_muted = settings.muted;
 
-    let streamer_threads = if settings.chunk_threads > 0 {
-        usize::from(settings.chunk_threads.min(8))
-    } else {
-        thread::available_parallelism()
-            .map(|n| n.get().saturating_sub(2).clamp(2, 8))
-            .unwrap_or(4)
-    };
+    let available_cpus = thread::available_parallelism().map_or(1, |n| n.get());
+    let streamer_threads = streaming_policy::worker_count(settings.chunk_threads, available_cpus);
+    info!("Chunk workers: {streamer_threads}, available logical CPUs: {available_cpus}");
 
     let initial_shadow_size = shadow_layout(&settings, shader_state.profile).0;
 
@@ -922,6 +924,7 @@ fn main() {
                 sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks
+                    .after(player::block_interaction)
                     .after(render_engine::RenderEngineSyncSet)
                     .after(ui_hud::toggle_pause)
                     .after(ui_hud::pause_menu_actions),
@@ -2942,6 +2945,28 @@ fn terrain_lod_upgrades_inside_full_radius_and_has_hysteresis_outside_it() {
     assert!(!wants_simplified_mesh(10 * 10, None, true));
 }
 
+#[cfg(test)]
+#[test]
+fn repeated_edits_coalesce_and_invalidate_in_flight_meshes() {
+    let mut map = ChunkEntityMap::default();
+    let key = (-1, 2);
+    map.invalidate_rebuild(key);
+    let worker_revision = map.edit_revisions[&key];
+    // Simulate dispatch, followed by several edits before the worker finishes.
+    assert_eq!(map.rebuild_queue.pop_front(), Some(key));
+    map.rebuild_set.remove(&key);
+    for _ in 0..10 {
+        map.invalidate_rebuild(key);
+    }
+    assert_ne!(map.edit_revisions[&key], worker_revision);
+    assert_eq!(map.edit_revisions[&key], 11);
+    assert_eq!(map.rebuild_queue.len(), 1);
+    assert_eq!(map.rebuild_set.len(), 1);
+    map.clear();
+    assert!(map.rebuild_queue.is_empty());
+    assert!(map.edit_revisions.is_empty());
+}
+
 const NEAR_REBUILD_RADIUS_SQ: i32 = 4;
 
 fn chunk_rebuild_priority(distance_sq: i32, detail_upgrade: bool, on_screen: bool) -> (u8, i32) {
@@ -3052,7 +3077,10 @@ fn stream_chunks(
     let worker_count = streamer.worker_count;
     let (base_spawn, base_rebuild, base_pending) = settings.0.chunk_update_caps();
     let spawn_limit = if paused { worker_count.clamp(4, 12) } else { base_spawn };
-    let pending_limit = if paused { (worker_count * 2).max(10) } else { base_pending };
+    let pending_limit = streaming_policy::pending_limit(
+        worker_count,
+        if paused { base_pending.max(10) } else { base_pending },
+    );
     let rebuild_limit = if paused { worker_count.clamp(4, 12) } else { base_rebuild };
     let view_fwd = player_transform.forward();
     let fwd_len = (view_fwd.x * view_fwd.x + view_fwd.z * view_fwd.z).sqrt();
@@ -3251,7 +3279,10 @@ fn stream_chunks(
 
     let streamer_mut = &mut *streamer;
     if let Ok(receiver) = streamer_mut.results.lock() {
-        while let Ok(result) = receiver.try_recv() {
+        // Workers can finish together. Bound integration even when the result
+        // channel holds a burst (including obsolete results after a reset).
+        for _ in 0..streaming_policy::result_batch(worker_count) {
+            let Ok(result) = receiver.try_recv() else { break };
             match result {
                 ChunkResult::Generated {
                     cx,
@@ -3505,7 +3536,7 @@ fn stream_chunks(
         };
         let urgent = chunk_distance_sq(key) <= NEAR_REBUILD_RADIUS_SQ;
         if dispatched >= rebuild_limit
-            || streamer.rebuilding.len() >= pending_limit
+            || streamer.rebuilding.len() + streamer.ready_rebuilds.len() >= pending_limit
             || (frame_start.elapsed() >= stream_budget && (!urgent || dispatched_urgent))
             || (defer_active && !urgent && !needs_detail_upgrade(key, &entity_map))
         {
@@ -3539,6 +3570,9 @@ fn stream_chunks(
             streamer.rebuilding.insert(key);
             dispatched += 1;
             dispatched_urgent |= urgent;
+        } else {
+            entity_map.queue_rebuild(key);
+            break;
         }
     }
 
@@ -3661,13 +3695,16 @@ fn stream_chunks(
     }
 
     if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
-        && streamer.pending.len() < pending_limit
-        && streamer.ready.len() < pending_limit + 4
+        && streamer.pending.len() + streamer.ready.len() < pending_limit
         && frame_start.elapsed() < stream_budget
     {
-        let mut candidates = [(0, 0, f32::INFINITY); 12];
-        let batch = if paused { worker_count.clamp(4, 12) } else { 4 };
-        let free_slots = batch.min(pending_limit - streamer.pending.len());
+        let mut candidates = [(0, 0, f32::INFINITY); streaming_policy::MAX_WORKERS];
+        // Finished results still occupy capacity until uploaded. Otherwise a
+        // fast CPU can build an unbounded backlog behind the frame-time budget.
+        let free_slots = streaming_policy::dispatch_batch(
+            worker_count,
+            pending_limit - streamer.pending.len() - streamer.ready.len(),
+        );
         let best = &mut candidates[..free_slots];
         let mut any_missing = false;
         for &(dx, dz) in &entity_map.cached_spiral {
@@ -3701,7 +3738,7 @@ fn stream_chunks(
             }
         }
         for &(cx, cz, score) in best.iter() {
-            if !score.is_finite() {
+            if !score.is_finite() || frame_start.elapsed() >= stream_budget {
                 break;
             }
             let key = (cx, cz);

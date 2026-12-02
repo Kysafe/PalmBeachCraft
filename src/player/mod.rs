@@ -1,6 +1,5 @@
 use bevy::{
     input::mouse::{MouseMotion, MouseWheel},
-    light::NotShadowCaster,
     prelude::*,
     window::{CursorOptions, PrimaryWindow},
 };
@@ -582,12 +581,6 @@ pub struct MiningState {
 #[derive(Component)]
 pub struct BlockCrackOverlay;
 
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct ChunkMeshQueries<'w, 's> {
-    opaque: Query<'w, 's, (Entity, &'static crate::world::ChunkMesh)>,
-    water: Query<'w, 's, (Entity, &'static crate::world::ChunkWaterMesh)>,
-}
-
 /// Groups several mutable game-state resources into a single SystemParam so that
 /// `block_interaction` stays within Bevy's 16-parameter system limit.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -606,15 +599,11 @@ pub fn block_interaction(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut world: ResMut<crate::WorldState>,
-    render_assets: Res<crate::ChunkRenderAssets>,
     settings: Res<crate::RuntimeSettings>,
     mut ctx: BlockCtx,
     mut gizmos: Gizmos,
     mut player_query: Query<(&Transform, &mut Player)>,
-    chunk_queries: ChunkMeshQueries,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     let Ok((transform, mut player)) = player_query.single_mut() else {
@@ -694,10 +683,6 @@ pub fn block_interaction(
         gizmos.line(corners[a], corners[b], Color::srgba(0.08, 0.08, 0.08, 0.9));
     }
 
-    let player_chunk = (
-        (transform.translation.x / 16.0).floor() as i32,
-        (transform.translation.z / 16.0).floor() as i32,
-    );
     let target_block = world
         .0
         .block_at_world(hit.block.x, hit.block.y, hit.block.z);
@@ -806,18 +791,7 @@ pub fn block_interaction(
                 let cx = hit.block.x.div_euclid(crate::world::W as i32);
                 let cz = hit.block.z.div_euclid(crate::world::D as i32);
                 let lit_changed = crate::lighting::propagate_local(&mut world.0.loaded, cx, cz);
-                rebuild_chunks_around(
-                    hit.block,
-                    &lit_changed,
-                    player_chunk,
-                    &world.0,
-                    &render_assets,
-                    &mut meshes,
-                    &mut commands,
-                    &chunk_queries.opaque,
-                    &chunk_queries.water,
-                    &mut ctx.entity_map,
-                );
+                queue_rebuild_chunks_around(hit.block, &lit_changed, &world.0, &mut ctx.entity_map);
                 ctx.audio.play(crate::audio::Cue::Break(mat));
             }
             player.mining = 0.0;
@@ -868,16 +842,7 @@ pub fn block_interaction(
                 .0
                 .set_block_world(hit.block.x, hit.block.y, hit.block.z, toggled)
             {
-                refresh_after_block_edit(
-                    hit.block,
-                    player_chunk,
-                    &mut world.0,
-                    &render_assets,
-                    &mut meshes,
-                    &mut commands,
-                    &chunk_queries,
-                    &mut ctx.entity_map,
-                );
+                refresh_after_block_edit(hit.block, &mut world.0, &mut ctx.entity_map);
                 ctx.audio.play(crate::audio::Cue::UiWoodClick);
             }
             return;
@@ -912,16 +877,7 @@ pub fn block_interaction(
                         .inventory
                         .transform_one_selected_item("bucket", filled_bucket);
                     if transformed {
-                        refresh_after_block_edit(
-                            hit.block,
-                            player_chunk,
-                            &mut world.0,
-                            &render_assets,
-                            &mut meshes,
-                            &mut commands,
-                            &chunk_queries,
-                            &mut ctx.entity_map,
-                        );
+                        refresh_after_block_edit(hit.block, &mut world.0, &mut ctx.entity_map);
                         ctx.audio
                             .play(if target_block == crate::world::Block::WATER {
                                 crate::audio::Cue::Splash
@@ -965,16 +921,7 @@ pub fn block_interaction(
                             .inventory
                             .transform_one_selected_item(item_id, "bucket");
                         if transformed {
-                            refresh_after_block_edit(
-                                place_pos,
-                                player_chunk,
-                                &mut world.0,
-                                &render_assets,
-                                &mut meshes,
-                                &mut commands,
-                                &chunk_queries,
-                                &mut ctx.entity_map,
-                            );
+                            refresh_after_block_edit(place_pos, &mut world.0, &mut ctx.entity_map);
                             if fluid.is_lava() {
                                 ctx.audio.play(crate::audio::Cue::LavaHiss);
                             } else {
@@ -1030,16 +977,10 @@ pub fn block_interaction(
                             let cz = place_pos.z.div_euclid(crate::world::D as i32);
                             let lit_changed =
                                 crate::lighting::propagate_local(&mut world.0.loaded, cx, cz);
-                            rebuild_chunks_around(
+                            queue_rebuild_chunks_around(
                                 place_pos,
                                 &lit_changed,
-                                player_chunk,
                                 &world.0,
-                                &render_assets,
-                                &mut meshes,
-                                &mut commands,
-                                &chunk_queries.opaque,
-                                &chunk_queries.water,
                                 &mut ctx.entity_map,
                             );
                             ctx.audio.play(crate::audio::Cue::Place(
@@ -1053,87 +994,24 @@ pub fn block_interaction(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn refresh_after_block_edit(
     pos: IVec3,
-    player_chunk: (i32, i32),
     world: &mut crate::world::VoxelWorld,
-    render_assets: &crate::ChunkRenderAssets,
-    meshes: &mut Assets<Mesh>,
-    commands: &mut Commands,
-    chunk_queries: &ChunkMeshQueries<'_, '_>,
     entity_map: &mut crate::ChunkEntityMap,
 ) {
     let cx = pos.x.div_euclid(crate::world::W as i32);
     let cz = pos.z.div_euclid(crate::world::D as i32);
     let lit_changed = crate::lighting::propagate_local(&mut world.loaded, cx, cz);
-    rebuild_chunks_around(
-        pos,
-        &lit_changed,
-        player_chunk,
-        world,
-        render_assets,
-        meshes,
-        commands,
-        &chunk_queries.opaque,
-        &chunk_queries.water,
-        entity_map,
-    );
+    queue_rebuild_chunks_around(pos, &lit_changed, world, entity_map);
 }
 
-fn clear_unsupported_above(
-    pos: IVec3,
-    world: &mut crate::world::VoxelWorld,
-    creative: bool,
-    inventory: &mut crate::inventory_crafting::Inventory,
-) {
-    let mut y = pos.y + 1;
-    while y < crate::world::H as i32 {
-        let above = world.block_at_world(pos.x, y, pos.z);
-        let fragile = above == crate::world::Block::TORCH
-            || above == crate::world::Block::CACTUS
-            || above.is_decoration();
-        if !fragile {
-            break;
-        }
-        if world.set_block_world(pos.x, y, pos.z, crate::world::Block::AIR) && !creative {
-            if let Some(drop) = above.drop_item() {
-                inventory.insert(drop, 1);
-            }
-        }
-        if above != crate::world::Block::CACTUS {
-            break;
-        }
-        y += 1;
-    }
-}
-
-fn block_intersects_player(block_pos: IVec3, eye_pos: Vec3) -> bool {
-    let body_center = eye_pos - Vec3::Y * 0.9;
-    let half = Vec3::new(0.3, 0.9, 0.3);
-    let p_min = body_center - half;
-    let p_max = body_center + half;
-    let b_min = block_pos.as_vec3();
-    let b_max = b_min + Vec3::ONE;
-    p_min.x < b_max.x
-        && p_max.x > b_min.x
-        && p_min.y < b_max.y
-        && p_max.y > b_min.y
-        && p_min.z < b_max.z
-        && p_max.z > b_min.z
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rebuild_chunks_around(
+/// Enqueues edited chunks for worker-thread remeshing instead of rebuilding
+/// them inline in the input system. The voxel and light arrays are already
+/// authoritative; workers only turn them into render geometry.
+fn queue_rebuild_chunks_around(
     pos: IVec3,
     extra_chunks: &[(i32, i32)],
-    player_chunk: (i32, i32),
     world: &crate::world::VoxelWorld,
-    render_assets: &crate::ChunkRenderAssets,
-    meshes: &mut Assets<Mesh>,
-    commands: &mut Commands,
-    chunk_entities: &Query<(Entity, &crate::world::ChunkMesh)>,
-    water_entities: &Query<(Entity, &crate::world::ChunkWaterMesh)>,
     entity_map: &mut crate::ChunkEntityMap,
 ) {
     let cx = pos.x.div_euclid(crate::world::W as i32);
@@ -1169,111 +1047,11 @@ fn rebuild_chunks_around(
     to_rebuild.sort_unstable();
     to_rebuild.dedup();
 
-    const SHADOW_RADIUS_SQ: i32 = 7 * 7;
-
-    for (rcx, rcz) in to_rebuild {
-        let Some(data) = world.loaded.get(&(rcx, rcz)) else {
-            continue;
-        };
-        if entity_map.simplified_chunks.remove(&(rcx, rcz)) {
-            entity_map.queue_rebuild((rcx, rcz));
-        }
-        let rev = entity_map.edit_revisions.entry((rcx, rcz)).or_insert(0);
-        *rev = rev.wrapping_add(1);
-        let built = crate::world::build_chunk_mesh(
-            data,
-            world,
-            render_assets.tile_size,
-            render_assets.texture_layout.as_ref(),
-        );
-        let existing_opaque = entity_map
-            .opaque
-            .get(&(rcx, rcz))
-            .copied()
-            .filter(|&e| chunk_entities.get(e).is_ok())
-            .or_else(|| {
-                chunk_entities
-                    .iter()
-                    .find(|(_, c)| c.cx == rcx && c.cz == rcz)
-                    .map(|(entity, _)| entity)
-            });
-        if built.opaque.is_empty() {
-            if let Some(entity) = existing_opaque {
-                commands.entity(entity).despawn();
-            }
-            entity_map.opaque.remove(&(rcx, rcz));
-        } else {
-            let prep = built.opaque.prepare_opaque();
-            let mesh_handle = meshes.add(prep.primary);
-            if let Some(entity) = existing_opaque {
-                let mut ec = commands.entity(entity);
-                ec.insert(Mesh3d(mesh_handle));
-                if let Some(rt_mesh) = prep.rt_proxy {
-                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
-                } else {
-                    ec.remove::<crate::world::ChunkRtSourceMesh>();
-                }
-                entity_map.opaque.insert((rcx, rcz), entity);
-            } else {
-                let mut ec = commands.spawn((
-                    Mesh3d(mesh_handle),
-                    MeshMaterial3d(render_assets.material.clone()),
-                    Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
-                    crate::world::ChunkMesh { cx: rcx, cz: rcz },
-                ));
-                if let Some(rt_mesh) = prep.rt_proxy {
-                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
-                }
-                let dx = rcx - player_chunk.0;
-                let dz = rcz - player_chunk.1;
-                if dx * dx + dz * dz > SHADOW_RADIUS_SQ {
-                    ec.insert(NotShadowCaster);
-                }
-                entity_map.opaque.insert((rcx, rcz), ec.id());
-            }
-        }
-
-        let existing_water = entity_map
-            .water
-            .get(&(rcx, rcz))
-            .copied()
-            .filter(|&e| water_entities.get(e).is_ok())
-            .or_else(|| {
-                water_entities
-                    .iter()
-                    .find(|(_, c)| c.cx == rcx && c.cz == rcz)
-                    .map(|(e, _)| e)
-            });
-        if built.water.is_empty() {
-            if let Some(e) = existing_water {
-                commands.entity(e).despawn();
-            }
-            entity_map.water.remove(&(rcx, rcz));
-        } else {
-            let prep = built.water.prepare_water();
-            let water_handle = meshes.add(prep.primary);
-            if let Some(e) = existing_water {
-                let mut ec = commands.entity(e);
-                ec.insert(Mesh3d(water_handle));
-                if let Some(rt_mesh) = prep.rt_proxy {
-                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
-                } else {
-                    ec.remove::<crate::world::ChunkRtSourceMesh>();
-                }
-                entity_map.water.insert((rcx, rcz), e);
-            } else {
-                let mut ec = commands.spawn((
-                    Mesh3d(water_handle),
-                    MeshMaterial3d(render_assets.water_material.clone()),
-                    Transform::from_xyz(rcx as f32 * 16.0, 0.0, rcz as f32 * 16.0),
-                    crate::world::ChunkWaterMesh { cx: rcx, cz: rcz },
-                    NotShadowCaster,
-                ));
-                if let Some(rt_mesh) = prep.rt_proxy {
-                    ec.insert(crate::world::ChunkRtSourceMesh(meshes.add(rt_mesh)));
-                }
-                entity_map.water.insert((rcx, rcz), ec.id());
-            }
+    for key in to_rebuild {
+        if world.loaded.contains_key(&key) {
+            // Coalesce edits before snapshotting. stream_chunks owns dispatch,
+            // backpressure and uploads; revisions reject an older in-flight mesh.
+            entity_map.invalidate_rebuild(key);
         }
     }
 }
