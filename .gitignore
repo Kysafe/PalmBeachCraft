@@ -12,3 +12,6 @@ __pycache__/
 
 # Portable build output
 dist/
+
+# Independent native launcher build output
+launcher/target/

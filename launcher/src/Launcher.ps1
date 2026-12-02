@@ -15,11 +15,11 @@ function Read-Catalog {
     $ids = @{}
     $folders = @{}
     foreach ($entry in $catalog.versions) {
-        if ($entry.id -notmatch '^\d+(\.\d+)*$') { throw 'Invalid numeric game version.' }
+        if ($entry.id -notmatch '^(latest|[0-9]+(\.[0-9]+)*)$') { throw 'Invalid numeric game version.' }
         if ([string]::IsNullOrWhiteSpace($entry.label)) { throw 'Missing version label.' }
         $folder = $entry.id.Replace('.', '')
         if ($ids.ContainsKey($entry.id) -or $folders.ContainsKey($folder)) { throw 'Duplicate version or AppData folder collision.' }
-        if ($entry.source.type -ne 'local') { throw 'This launcher supports local sources only. Downloads are not implemented yet.' }
+        if ($entry.source.type -notin @('local','github')) { throw 'Unsupported source provider.' }
         if ([string]::IsNullOrWhiteSpace($entry.source.path)) { throw 'Missing local source path.' }
         $ids[$entry.id] = $true
         $folders[$folder] = $true
@@ -55,6 +55,12 @@ $muted = [Drawing.Color]::FromArgb(157, 181, 192)
 $accent = [Drawing.Color]::FromArgb(69, 215, 197)
 $form = New-Object Windows.Forms.Form
 $form.Text = 'PalmBeachCraft Launcher'
+$windowIcon = $null
+$iconPath = Join-Path $launcherRoot 'Icon.ico'
+if (Test-Path -LiteralPath $iconPath) {
+    $windowIcon = New-Object Drawing.Icon($iconPath)
+    $form.Icon = $windowIcon
+}
 $form.ClientSize = New-Object Drawing.Size(760, 520)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
@@ -93,7 +99,7 @@ $versionBox.SetBounds(35, 173, 690, 32)
 $versionBox.DropDownStyle = 'DropDownList'
 foreach ($version in $versions) { $versionBox.Items.Add([string]$version.label) | Out-Null }
 $form.Controls.Add($versionBox)
-$null = Label-Control 'LOKALNE ZRODLO PLIKOW' 35 226 400 22 9 $muted
+$null = Label-Control 'FOLDER EXE (np. target/release)' 35 226 400 22 9 $muted
 $sourceText = New-Object Windows.Forms.TextBox
 $sourceText.SetBounds(35, 252, 540, 30)
 $sourceText.ReadOnly = $true
@@ -105,7 +111,7 @@ $profileCheck = New-Object Windows.Forms.CheckBox
 $profileCheck.Text = 'Profilowanie CPU / log chunkow'
 $profileCheck.SetBounds(35, 300, 290, 27)
 $form.Controls.Add($profileCheck)
-$repair = Button-Control 'Napraw' 335 296 90 34
+$repair = Button-Control 'Aktualizuj' 335 296 90 34
 $openData = Button-Control 'Folder danych' 435 296 140 34
 $openLogs = Button-Control 'Logi' 590 296 135 34
 $status = Label-Control '' 35 344 690 62 10 $muted
@@ -116,7 +122,7 @@ $play = Button-Control 'GRAJ' 35 415 690 60
 $play.BackColor = $accent
 $play.ForeColor = $bg
 $play.Font = New-Object Drawing.Font('Segoe UI', 16, [Drawing.FontStyle]::Bold)
-$null = Label-Control 'LOCAL PREVIEW  /  jedna dostepna wersja  /  bez pobierania z sieci' 35 487 690 22 9 $muted
+$null = Label-Control 'TEST BUILD  /  zasoby GitHub  /  lokalne EXE lub paczka HTTPS' 35 487 690 22 9 $muted
 $script:gameProcess = $null
 $script:installProcess = $null
 $script:installRequest = $null
@@ -156,25 +162,30 @@ function Set-Busy($busy) {
 function Update-Selection {
     $version = Selected-Version
     $sourceText.Text = Source-Path $version
+    if ($version.source.type -eq 'github' -and $version.source.binaries.type -eq 'https-zip') {
+        $sourceText.Text = 'EXE: paczka HTTPS skonfigurowana w versions.json'
+    }
     $installed = Is-Installed $version
     if ($installed) {
         $play.Text = 'GRAJ'
-        $status.Text = "Zainstalowano: $(Data-Path $version)`r`nFolder zrodlowy nie jest potrzebny do gry. Napraw wymaga paczki zrodlowej."
+        $status.Text = "Zainstalowano: $(Data-Path $version)`r`nGra dziala offline. Aktualizuj ponownie pobiera zasoby i kopiuje EXE."
     } else {
         $play.Text = 'ZAINSTALUJ'
-        $status.Text = "Cel instalacji: $(Data-Path $version)`r`nEXE, serwer, DLL i zasoby zostana skopiowane do AppData."
+        $status.Text = "Cel instalacji: $(Data-Path $version)`r`nEXE: wybrany folder lub HTTPS. Zasoby: $($version.source.repository) / $($version.source.ref)."
     }
 }
 function Install-LauncherShortcut {
-    foreach ($file in @('Launcher.cmd','Launcher.ps1','Install-Game.ps1')) {
+    foreach ($file in @('Launcher.cmd','Launcher.ps1','Install-Game.ps1','Get-GamePackage.ps1','Icon.ico')) {
         $from = Join-Path $PSScriptRoot $file
-        if ($file -eq 'Launcher.cmd') { $from = Join-Path $launcherRoot $file }
+        if ($file -in @('Launcher.cmd','Icon.ico')) { $from = Join-Path $launcherRoot $file }
         $to = Join-Path $launcherData $file
         if ([IO.Path]::GetFullPath($from) -ne [IO.Path]::GetFullPath($to)) { Copy-Item -LiteralPath $from -Destination $to -Force }
     }
     $catalogEntries = @()
     foreach ($entry in $versions) {
-        $catalogEntries += @{ id = $entry.id; label = $entry.label; source = @{ type = 'local'; path = (Source-Path $entry) } }
+        $sourceConfig = $entry.source | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+        $sourceConfig.path = Source-Path $entry
+        $catalogEntries += @{ id = $entry.id; label = $entry.label; source = $sourceConfig }
     }
     @{ schemaVersion = 1; versions = $catalogEntries } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $launcherData 'versions.json') -Encoding UTF8
     $programs = [Environment]::GetFolderPath('Programs')
@@ -183,6 +194,7 @@ function Install-LauncherShortcut {
     $shortcut.TargetPath = Join-Path $launcherData 'Launcher.cmd'
     $shortcut.WorkingDirectory = $launcherData
     $shortcut.Description = 'PalmBeachCraft Launcher'
+    $shortcut.IconLocation = (Join-Path $launcherData 'Icon.ico') + ',0'
     $shortcut.Save()
     [Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut) | Out-Null
     [Runtime.InteropServices.Marshal]::ReleaseComObject($shell) | Out-Null
@@ -190,7 +202,7 @@ function Install-LauncherShortcut {
 function Begin-Install {
     Save-Settings
     $script:installRequest = Join-Path $launcherData ('install-' + [Guid]::NewGuid().ToString('N') + '.json')
-    @{ version = (Selected-Version).id; source = (Source-Path (Selected-Version)) } | ConvertTo-Json | Set-Content -LiteralPath $script:installRequest -Encoding UTF8
+    @{ version = (Selected-Version).id; source = (Source-Path (Selected-Version)); provider = (Selected-Version).source } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $script:installRequest -Encoding UTF8
     $installer = (Join-Path $PSScriptRoot 'Install-Game.ps1').Replace("'", "''")
     $requestArg = $script:installRequest.Replace("'", "''")
     $command = "& '$installer' -RequestPath '$requestArg'"
@@ -212,8 +224,8 @@ for ($i = 0; $i -lt $versions.Count; $i++) {
 }
 $browse.add_Click({
     $dialog = New-Object Windows.Forms.FolderBrowserDialog
-    $dialog.Description = 'Wybierz pelna paczke gry: EXE, assets, DLL i paczki tekstur.'
-    if (Test-Path -LiteralPath $sourceText.Text) { $dialog.SelectedPath = $sourceText.Text }
+    $dialog.Description = 'Wybierz folder z palmbeachcraft.exe i pbc-server.exe (np. target/release).'
+    if (Test-Path -LiteralPath (Source-Path (Selected-Version))) { $dialog.SelectedPath = Source-Path (Selected-Version) }
     if ($dialog.ShowDialog() -eq 'OK') {
         try {
             $script:sources[(Selected-Version).id] = $dialog.SelectedPath
@@ -249,7 +261,7 @@ $play.add_Click({
         $acquired = $false
         try { $acquired = $script:gameLock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
         if (-not $acquired) { $script:gameLock.Dispose(); $script:gameLock = $null; throw 'Ta wersja jest juz uruchomiona lub instalowana.' }
-        if (-not (Is-Installed $version)) { throw 'Instalacja nie jest kompletna. Uzyj Napraw.' }
+        if (-not (Is-Installed $version)) { throw 'Instalacja nie jest kompletna. Uzyj Aktualizuj.' }
         if (@(Get-Process -Name palmbeachcraft,pbc-server -ErrorAction SilentlyContinue).Count -gt 0) { throw 'Zamknij poprzednia gre/serwer przed uruchomieniem kolejnej instancji.' }
         Save-Settings
         $options = @{ FilePath = (Join-Path $target 'palmbeachcraft.exe'); WorkingDirectory = $target; PassThru = $true }
@@ -257,7 +269,7 @@ $play.add_Click({
         $oldRoot = $env:PBC_DATA_DIR
         $oldProfile = $env:PBC_CPU_PROFILE
         try {
-            Remove-Item Env:PBC_DATA_DIR -ErrorAction SilentlyContinue
+            $env:PBC_DATA_DIR = $target # Keep latest isolated from the numeric version compiled into the EXE.
             Remove-Item Env:PBC_CPU_PROFILE -ErrorAction SilentlyContinue
             $script:gameProcess = Start-Process @options
         } finally {
@@ -325,3 +337,5 @@ $form.add_FormClosing({ param($sender, $eventArgs)
 $form.add_FormClosed({ $timer.Stop(); $timer.Dispose() })
 [Windows.Forms.Application]::Run($form)
 $form.Dispose()
+
+if ($null -ne $windowIcon) { $windowIcon.Dispose() }

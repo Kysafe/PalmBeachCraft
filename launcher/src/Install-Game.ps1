@@ -3,6 +3,7 @@ param([Parameter(Mandatory=$true)][string]$RequestPath)
 $ErrorActionPreference = 'Stop'
 $progressPath = $RequestPath + '.progress.json'
 $stage = $null
+$downloadStage = $null
 $lock = $null
 $locked = $false
 function Progress($percent, $message, $state = 'working') {
@@ -32,12 +33,18 @@ function Hash([string]$path) { return (Get-FileHash -LiteralPath $path -Algorith
 try {
     $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $version = [string]$request.version
-    if ($version -notmatch '^\d+(\.\d+)*$' -or [string]::IsNullOrWhiteSpace($env:APPDATA)) { throw 'Invalid version or missing APPDATA.' }
+    if ($version -notmatch '^(latest|[0-9]+(\.[0-9]+)*)$' -or [string]::IsNullOrWhiteSpace($env:APPDATA)) { throw 'Invalid version or missing APPDATA.' }
     $lock = New-Object Threading.Mutex($false, ('Local\PalmbeachCraft-install-' + $version.Replace('.', '')))
     try { $locked = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
     if (-not $locked) { throw 'This version is already running or being installed.' }
     if (@(Get-Process -Name palmbeachcraft,pbc-server -ErrorAction SilentlyContinue).Count -gt 0) { throw 'Close the game and server before installing or repairing.' }
     $source = [IO.Path]::GetFullPath([string]$request.source)
+    if ($null -ne $request.provider -and $request.provider.type -eq 'github') {
+        . (Join-Path $PSScriptRoot 'Get-GamePackage.ps1')
+        $downloadStage = Join-Path $env:APPDATA ('PalmbeachCraft/.download-' + [Guid]::NewGuid().ToString('N'))
+        No-Links $downloadStage
+        $source = Get-GamePackage $request $downloadStage
+    }
     $base = Join-Path $env:APPDATA 'PalmbeachCraft'
     $target = Join-Path $base $version.Replace('.', '')
     No-Links $source
@@ -121,6 +128,7 @@ try {
     try { Progress 0 $_.Exception.Message 'error' } catch { Write-Error 'Cannot write installer status.' }
     exit 1
 } finally {
+    if ($null -ne $downloadStage -and (Test-Path -LiteralPath $downloadStage)) { Remove-Item -LiteralPath $downloadStage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($null -ne $stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($locked) { $lock.ReleaseMutex() }
     if ($null -ne $lock) { $lock.Dispose() }

@@ -1,0 +1,18 @@
+[package]
+name = "pbc-launcher"
+version = "0.1.0"
+edition = "2021"
+
+# Independent from the game/Bevy dependency graph.
+[workspace]
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+directories = "6"
+fs2 = "0.4"

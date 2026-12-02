@@ -3,8 +3,29 @@
   "versions": [
     {
       "id": "0.1.0",
-      "label": "0.1 — Early Access",
-      "source": { "type": "local", "path": "../dist/PalmBeachCraft" }
+      "label": "0.1",
+      "source": {
+        "type": "github",
+        "repository": "Kysafe/PalmBeachCraft",
+        "ref": "main",
+        "path": "../target/release",
+        "binaries": {
+          "type": "local"
+        }
+      }
+    },
+    {
+      "id": "latest",
+      "label": "latest",
+      "source": {
+        "type": "github",
+        "repository": "Kysafe/PalmBeachCraft",
+        "ref": "main",
+        "path": "../target/release",
+        "binaries": {
+          "type": "local"
+        }
+      }
     }
   ]
 }

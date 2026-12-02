@@ -1,3 +1,7 @@
+> Dokument opisuje starszy tryb gotowej lokalnej paczki (`source.type=local`).
+> Aktualny domyślny tryb GitHub + lokalne/HTTPS EXE, dwa kanały i ustawianie
+> PBC_DATA_DIR opisano w [github-sources.md](github-sources.md).
+
 # PalmBeachCraft — local launcher preview
 
 Windows-only UI using Windows PowerShell 5.1 and Windows Forms. No Python, Rust,

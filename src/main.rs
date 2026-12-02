@@ -13,6 +13,7 @@ mod lighting;
 mod modding;
 mod physics;
 mod player;
+mod player_identity;
 mod rain;
 mod render_engine;
 mod resource_pack;
@@ -665,6 +666,7 @@ fn main() {
     if cpu_profile::enabled() {
         cpu_profile::write_line("[cpu-profile] Session started; automatic diagnostic log enabled.");
     }
+    eprintln!("[player] Display name: {}", player_identity::display_name());
     let settings = GameSettings::load_or_default("settings.json");
     let chosen_backends = render_backends(&settings);
     let mut rt_config = RayTracingConfig::from_settings(&settings);
