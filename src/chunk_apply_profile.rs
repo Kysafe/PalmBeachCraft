@@ -72,7 +72,7 @@ impl ApplyProfile {
                 sample.max_ms
             ));
         }
-        eprintln!("{line}");
+        crate::cpu_profile::write_line(&line);
     }
 }
 

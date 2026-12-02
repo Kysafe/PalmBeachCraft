@@ -33,7 +33,7 @@ cargo test
 
 The renderer uses Vulkan by default. To override the saved graphics backend for a launch, set `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session.
 
-Run from the repository root so the game can find `assets/`, `mods/`, and `resourcepacks/`. Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
+For development, run from the repository root. On Windows, resources are installed into the versioned AppData folder on launch (see Portable release below). Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
 
 ### Controls
 - **WASD**: Move | **Space**: Jump / Swim up / Creative ascend | **Shift**: Sprint / Creative descend
@@ -136,3 +136,85 @@ Third-party material is not covered by the PalmBeachCraft license:
 - **AMD FidelityFX** components use the [bundled AMD license](vendor/amd_fidelityfx/LICENSE.txt).
 - **VT323** uses the [SIL Open Font License](assets/fonts/OFL-VT323.txt).
 - **Other third-party assets**, including C418’s *Minecraft – Volume Alpha* tracks and cover art, are not relicensed here. Check their applicable terms and obtain permission where required before reusing or redistributing them.
+
+### Portable release (assets included)
+
+`cargo build` builds executables; it does **not** bundle the complete asset tree
+or your selected local texture packs. On Windows, from the repository root:
+
+```powershell
+cargo build --release --bin palmbeachcraft --bin pbc-server
+python tools/package_portable.py --include-local-content
+```
+
+Copy the **entire** `dist/PalmBeachCraft/` folder to the destination computer,
+not just the EXE. The script includes `assets/` (shaders, textures, fonts, sounds,
+music, etc.), both executables, Windows FidelityFX DLLs and licenses.
+`--include-local-content` also copies local resource packs, mods, inactive shader
+packs and `settings.json`; omit it for a clean configuration. Saves and logs
+are never copied. Absolute paths in local settings may need adjusting.
+The output must be a new folder: use `--output dist/PalmBeachCraft-new` for a
+subsequent package. Custom Cargo target directories use `--binary-dir <path>`.
+Third-party content retains its original licensing; do not redistribute bundled
+music/packs without the required permission.
+
+On Windows the game installs resources into
+`%APPDATA%\PalmbeachCraft\<version-without-dots>\` before starting Bevy.
+The version comes from Cargo.toml: `0.1` → `01`, `0.11` → `011`, and the current
+`0.1.0` → `010`. A version marker prevents accidentally mixing distinct versions
+whose names become identical after removing dots (for example 0.11 and 0.1.1).
+
+The initial source is the complete package beside the executable, the working
+directory, or a development checkout above target/. Built-in assets are checked
+by content and updated from that source; this adds disk reads at startup, not
+in the frame loop. Local packs/mods/settings are copied only when missing, never
+overwritten. Existing saves are not migrated automatically; copy the desired
+worlds manually into the version's saves/ folder while the game is closed.
+Subsequent launches can use already installed assets even without a source tree.
+The first launch still needs the package: assets are not embedded in the EXE.
+
+Settings, saves, screenshots, benchmark results and diagnostic logs now belong
+to that versioned AppData folder. The launcher also installs both EXEs and AMD
+DLLs there; direct EXE startup only installs resources. `PBC_DATA_DIR` is an explicit developer override that bypasses
+installation and uses the supplied complete data root directly. Non-Windows
+systems retain the previous package/working-directory resolution. The standalone
+server retains its working-directory behavior; a server launched by the game
+inherits the selected data directory.
+
+### Automatic CPU/chunk diagnostic logs
+
+No PowerShell redirection is necessary:
+
+```powershell
+.\dist\PalmBeachCraft\palmbeachcraft.exe --profile-cpu
+```
+
+Or double-click `Profile-CPU.cmd` in a Windows portable package. The existing
+`PBC_CPU_PROFILE=1` environment variable also works. At startup the app creates
+`%APPDATA%\PalmbeachCraft\010\debug_reports\chunk-apply-<timestamp>-<pid>.log`
+for the current Windows version (or `debug_reports/` in an overridden/non-Windows data root)
+and prints its absolute path. If that folder is not writable, it tries the OS
+temporary directory under `PalmBeachCraft-debug`. Logs contain CPU/schedule,
+chunk-apply and FSR audit diagnostics, **not all Bevy/application output**.
+The selected AppData or overridden data folder must be writable.
+Normal runs without profiling do not create these files.
+
+### Local version launcher (Windows)
+
+The portable package now includes **Launcher.cmd**: a small Windows Forms
+launcher with a version selector (currently 0.1), local package folder selection,
+**ZAINSTALUJ → GRAJ**, **Napraw**, installation progress, CPU profiling, and
+buttons for version data/logs. Start it after creating
+the package with the commands above. No Python is needed to run the packaged
+launcher; Python is only used by the packaging tool. Installation verifies SHA256
+and sizes from the package manifest, preserves existing settings/packs/saves,
+and runs the installed EXE with the version directory as its working directory.
+The launcher is copied to `%APPDATA%\PalmbeachCraft\Launcher` and a Menu Start
+shortcut is created. Once installed, the original package is not required to play
+(keep a copy if you want to repair). Older packages must be rebuilt to include
+the new checksummed manifest. Hashes detect corruption, not publisher authenticity.
+
+The version catalog is `versions.json`, separate from the UI. It supports local
+folders now; future server/GitHub downloading requires a new source provider,
+not a hardcoded UI rewrite. Details and Windows smoke-test checklist:
+[`launcher/README.md`](launcher/README.md).

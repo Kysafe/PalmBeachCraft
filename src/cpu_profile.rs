@@ -9,7 +9,10 @@ thread_local! {
 
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("PBC_CPU_PROFILE").is_ok_and(|v| v == "1"))
+    *ENABLED.get_or_init(|| {
+        std::env::var("PBC_CPU_PROFILE").is_ok_and(|v| v == "1")
+            || std::env::args().any(|arg| arg == "--profile-cpu")
+    })
 }
 
 pub struct Span {
@@ -49,8 +52,54 @@ pub fn record(name: &'static str, ms: f64) {
     });
     if let Some(mut values) = batch {
         let (avg, p95, p99, max) = summarize(&mut values);
-        eprintln!("[cpu-profile] thread={:?} scope={} calls={} avg={:.3} p95={:.3} p99={:.3} max={:.3} ms",
-            std::thread::current().id(), name, BATCH, avg, p95, p99, max);
+        write_line(&format!("[cpu-profile] thread={:?} scope={} calls={} avg={:.3} p95={:.3} p99={:.3} max={:.3} ms",
+            std::thread::current().id(), name, BATCH, avg, p95, p99, max));
+    }
+}
+
+/// Automatically persist diagnostic batches; no shell redirection required.
+/// This is not a capture of all Bevy/application stderr output.
+pub fn write_line(line: &str) {
+    use std::io::Write;
+    use std::sync::Mutex;
+    static LOG: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    if !enabled() {
+        return;
+    }
+    let file = LOG.get_or_init(|| {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let name = format!("chunk-apply-{timestamp}-{}.log", std::process::id());
+        let primary = std::env::current_dir()
+            .unwrap_or_default()
+            .join("debug_reports");
+        for directory in [primary, std::env::temp_dir().join("PalmBeachCraft-debug")] {
+            let path = directory.join(&name);
+            let result = std::fs::create_dir_all(&directory).and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+            });
+            match result {
+                Ok(file) => {
+                    eprintln!("Diagnostic log: {}", path.display());
+                    return Some(Mutex::new(file));
+                }
+                Err(error) => eprintln!("Cannot create diagnostic log {}: {error}", path.display()),
+            }
+        }
+        None
+    });
+    eprintln!("{line}");
+    if let Some(file) = file {
+        if let Ok(mut file) = file.lock() {
+            if let Err(error) = writeln!(file, "{line}") {
+                eprintln!("Diagnostic log write failed: {error}");
+            }
+        }
     }
 }
 
