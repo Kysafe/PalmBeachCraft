@@ -5,8 +5,8 @@ use bevy::{
     light::NotShadowCaster,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
-    time::Real,
     render::renderer::RenderAdapterInfo,
+    time::Real,
     window::{CursorGrabMode, CursorOptions, Monitor, PrimaryMonitor, PrimaryWindow, Window},
 };
 use std::{
@@ -42,6 +42,34 @@ const TUNNEL_MIN_X: i32 = 34;
 const TUNNEL_MAX_X: i32 = 46;
 const TUNNEL_LEFT_WALL_X: i32 = 35;
 const TUNNEL_RIGHT_WALL_X: i32 = 45;
+const CPU_FLIGHT_SPEED: f32 = 64.0;
+const CPU_FLIGHT_X: f32 = 4096.0;
+const CPU_FLIGHT_Y: f32 = 256.0;
+const CPU_FLIGHT_START_Z: f32 = 4096.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Graphics,
+    Streaming,
+}
+
+impl Stage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Graphics => "1/2 GPU showcase",
+            Self::Streaming => "2/2 CPU streaming",
+        }
+    }
+
+    fn file_label(self) -> &'static str {
+        match self {
+            Self::Graphics => "gpu",
+            Self::Streaming => "cpu-streaming",
+        }
+    }
+}
+
 const SHOWCASE_SEED: u64 = 0x5042_4342_454E_4348;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +83,9 @@ enum Phase {
 #[derive(Default)]
 struct Measurements {
     frame_ms: Vec<f64>,
+    pending_chunks: Vec<f64>,
+    ready_chunks: Vec<f64>,
+    loaded_chunks: Vec<f64>,
     process_cpu_percent: Vec<f64>,
     system_cpu_percent: Vec<f64>,
     process_ram_gib: Vec<f64>,
@@ -75,6 +106,8 @@ pub struct BenchmarkState {
     finish_requested: bool,
     active: bool,
     phase: Phase,
+    stage: Stage,
+    graphics_summary: String,
     warmup_elapsed: f64,
     elapsed: f64,
     telemetry_elapsed: f64,
@@ -94,12 +127,13 @@ impl Default for BenchmarkState {
             finish_requested: false,
             active: false,
             phase: Phase::Idle,
+            stage: Stage::Graphics,
+            graphics_summary: String::new(),
             warmup_elapsed: 0.0,
             elapsed: 0.0,
             telemetry_elapsed: 0.0,
             status_elapsed: 0.0,
-            status: "Run a 60-second hardware benchmark over the built-in block catalog."
-                .to_string(),
+            status: "Run GPU showcase, then CPU world streaming (60 seconds each).".to_string(),
             previous_creative: false,
             finish_reason: "Completed".to_string(),
             measurements: Measurements::default(),
@@ -112,6 +146,14 @@ impl Default for BenchmarkState {
 impl BenchmarkState {
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    pub fn streaming_active(&self) -> bool {
+        self.active && self.stage == Stage::Streaming
+    }
+
+    pub fn pauses_streaming(&self) -> bool {
+        self.active && self.stage == Stage::Graphics
     }
 }
 
@@ -176,6 +218,8 @@ pub(super) fn start_requested(mut scene: SceneParams, mut benchmark: ResMut<Benc
 
     benchmark.status = "Preparing the showcase and warming up the renderer...".to_string();
     benchmark.previous_creative = scene.settings.0.creative;
+    benchmark.stage = Stage::Graphics;
+    benchmark.graphics_summary.clear();
     benchmark.finish_requested = false;
     benchmark.finish_reason = "Completed".to_string();
     benchmark.active = true;
@@ -377,6 +421,7 @@ pub(super) fn start_requested(mut scene: SceneParams, mut benchmark: ResMut<Benc
     scene.settings.0.creative = true;
     scene.day_time.0 = benchmark_day_time(0.0);
     scene.session.active_world = None;
+    scene.session.connected_server = None;
     scene.session.returning_to_title = false;
     scene.session.thumbnail_capture_requested = false;
     scene.session.thumbnail_capture_in_flight = false;
@@ -394,7 +439,7 @@ pub(super) fn start_requested(mut scene: SceneParams, mut benchmark: ResMut<Benc
 
     benchmark.blocks_tested = GENERATED_BLOCKS.len() + 50;
     benchmark.status = format!(
-        "Warm-up: 0/{} s | {} built-in blocks loaded",
+        "1/2 GPU showcase warm-up: 0/{} s | {} built-in blocks loaded",
         WARMUP_SECONDS as u32, benchmark.blocks_tested
     );
 }
@@ -408,6 +453,8 @@ pub(super) fn tick(
     mut day_time: ResMut<DayTime>,
     mut player: Query<(&mut Transform, &mut Player), With<Player>>,
     telemetry: TelemetryParams,
+    streamer: Res<ChunkStreamer>,
+    world: Res<WorldState>,
     mut benchmark: ResMut<BenchmarkState>,
 ) {
     if !benchmark.active {
@@ -433,16 +480,16 @@ pub(super) fn tick(
             benchmark.measurements = Measurements::default();
             benchmark.measurements.last_cpu_work_sample_id = cpu_threads.cpu_work_sample_id();
             benchmark.status_elapsed = 0.0;
-            benchmark.status = format!("Benchmark running: 0/{} s", RUN_SECONDS as u32);
+            benchmark.status = format!("{}: 0/{} s", benchmark.stage.label(), RUN_SECONDS as u32);
         } else {
             benchmark.status_elapsed += delta;
             if benchmark.status_elapsed >= STATUS_REFRESH_SECONDS {
                 benchmark.status_elapsed = 0.0;
                 benchmark.status = format!(
-                    "Warm-up: {}/{} s | {} built-in blocks loaded",
+                    "{} warm-up: {}/{} s",
+                    benchmark.stage.label(),
                     benchmark.warmup_elapsed.floor() as u32,
-                    WARMUP_SECONDS as u32,
-                    benchmark.blocks_tested
+                    WARMUP_SECONDS as u32
                 );
             }
         }
@@ -454,7 +501,11 @@ pub(super) fn tick(
 
     benchmark.elapsed += delta;
     benchmark.telemetry_elapsed += delta;
-    day_time.0 = benchmark_day_time(benchmark.elapsed);
+    day_time.0 = if benchmark.streaming_active() {
+        0.0
+    } else {
+        benchmark_day_time(benchmark.elapsed)
+    };
     let cpu_sample_id = cpu_threads.cpu_work_sample_id();
     if cpu_sample_id != benchmark.measurements.last_cpu_work_sample_id {
         benchmark.measurements.last_cpu_work_sample_id = cpu_sample_id;
@@ -466,11 +517,22 @@ pub(super) fn tick(
         }
     }
     if let Ok((mut transform, mut player)) = player.single_mut() {
-        let z = route_position_z(benchmark.elapsed);
-        transform.translation = Vec3::new(ROUTE_X, benchmark.route_y, z);
-        player.yaw = std::f32::consts::FRAC_PI_2;
-        player.pitch = 0.0;
-        transform.rotation = Quat::from_rotation_y(player.yaw);
+        if benchmark.streaming_active() {
+            transform.translation = Vec3::new(
+                CPU_FLIGHT_X,
+                CPU_FLIGHT_Y,
+                cpu_route_position_z(benchmark.elapsed),
+            );
+            player.yaw = 0.0;
+            player.pitch = -0.25;
+        } else {
+            let z = route_position_z(benchmark.elapsed);
+            transform.translation = Vec3::new(ROUTE_X, benchmark.route_y, z);
+            player.yaw = std::f32::consts::FRAC_PI_2;
+            player.pitch = 0.0;
+        }
+        transform.rotation =
+            Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
         player.velocity = Vec3::ZERO;
     } else {
         benchmark.finish_reason = "Aborted: player camera was lost".to_string();
@@ -484,6 +546,20 @@ pub(super) fn tick(
     if benchmark.telemetry_elapsed >= TELEMETRY_SAMPLE_SECONDS {
         benchmark.telemetry_elapsed %= TELEMETRY_SAMPLE_SECONDS;
         sample_telemetry(&mut benchmark.measurements, &telemetry);
+        if benchmark.streaming_active() {
+            benchmark
+                .measurements
+                .pending_chunks
+                .push((streamer.pending.len() + streamer.rebuilding.len()) as f64);
+            benchmark
+                .measurements
+                .ready_chunks
+                .push((streamer.ready_count() + streamer.ready_rebuild_count()) as f64);
+            benchmark
+                .measurements
+                .loaded_chunks
+                .push(world.0.loaded.len() as f64);
+        }
     }
 
     if benchmark.elapsed >= RUN_SECONDS {
@@ -493,7 +569,8 @@ pub(super) fn tick(
         if benchmark.status_elapsed >= STATUS_REFRESH_SECONDS {
             benchmark.status_elapsed = 0.0;
             benchmark.status = format!(
-                "Benchmark running: {:.0}/{} s | press Esc to stop",
+                "{}: {:.0}/{} s | press Esc to stop",
+                benchmark.stage.label(),
                 benchmark.elapsed.floor(),
                 RUN_SECONDS as u32
             );
@@ -514,10 +591,25 @@ pub(super) fn finish_requested(
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or_default();
-    let filename = format!("PalmBeachCraft-benchmark-{timestamp_ms}.txt");
+    let filename = format!(
+        "PalmBeachCraft-benchmark-{timestamp_ms}-{}.txt",
+        benchmark.stage.file_label()
+    );
     let directory = std::path::Path::new("benchmark-results");
     let report_path = directory.join(&filename);
-    let report = build_report(&benchmark, &scene.settings.0, &telemetry, timestamp_ms);
+    let mut report = build_report(&benchmark, &scene.settings.0, &telemetry, timestamp_ms);
+    report.push_str(&format!(
+        "\nStage: {}\nFrame time p95: {} ms\nChunk workers: {}\nPending jobs average / peak: {} / {}\nReady meshes average / peak: {} / {}\nResident chunks average / peak: {} / {}\n",
+        benchmark.stage.label(),
+        optional(percentile(&benchmark.measurements.frame_ms, 0.95)),
+        scene.streamer.worker_count,
+        optional(average(&benchmark.measurements.pending_chunks)),
+        optional(maximum(&benchmark.measurements.pending_chunks)),
+        optional(average(&benchmark.measurements.ready_chunks)),
+        optional(maximum(&benchmark.measurements.ready_chunks)),
+        optional(average(&benchmark.measurements.loaded_chunks)),
+        optional(maximum(&benchmark.measurements.loaded_chunks)),
+    ));
     let write_result =
         fs::create_dir_all(directory).and_then(|()| fs::write(&report_path, report.as_bytes()));
     let summary_metrics = format!(
@@ -535,9 +627,9 @@ pub(super) fn finish_requested(
 
     let summary = match write_result {
         Ok(()) => format!(
-            "{} | {} blocks | {} | report: {}",
+            "{} | {} | {} | report: {}",
             benchmark.finish_reason,
-            benchmark.blocks_tested,
+            benchmark.stage.label(),
             summary_metrics,
             report_path.display()
         ),
@@ -553,7 +645,19 @@ pub(super) fn finish_requested(
         }
     };
 
-    benchmark.status = summary;
+    if benchmark.stage == Stage::Graphics && benchmark.finish_reason == "Completed" {
+        benchmark.graphics_summary = summary;
+        start_streaming_stage(&mut scene, &mut benchmark);
+        return;
+    }
+    benchmark.status = if benchmark.graphics_summary.is_empty() {
+        summary
+    } else {
+        format!(
+            "GPU: {} | CPU streaming: {}",
+            benchmark.graphics_summary, summary
+        )
+    };
     benchmark.finish_requested = false;
     benchmark.active = false;
     benchmark.phase = Phase::Idle;
@@ -561,6 +665,7 @@ pub(super) fn finish_requested(
         scene.commands.entity(entity).despawn();
     }
     scene.settings.0.creative = benchmark.previous_creative;
+    scene.world.0.clear_fluid_updates();
     crate::enter_main_menu_microscene(
         &mut scene.commands,
         &mut scene.meshes,
@@ -578,6 +683,48 @@ pub(super) fn finish_requested(
         &mut scene.windows,
     );
     scene.session.menu_page = MainMenuPage::Benchmark;
+}
+
+// Stage one is saved before replacing its temporary scene. No player world is
+// opened/saved; reset invalidates outstanding jobs and clears the chunk cache.
+fn start_streaming_stage(scene: &mut SceneParams, benchmark: &mut BenchmarkState) {
+    for entity in &scene.chunk_entities {
+        scene.commands.entity(entity).despawn();
+    }
+    for entity in &scene.water_entities {
+        scene.commands.entity(entity).despawn();
+    }
+    for entity in &scene.glass_panels {
+        scene.commands.entity(entity).despawn();
+    }
+    scene.world.0.loaded.clear();
+    scene.world.0.dirty_chunks.clear();
+    scene.world.0.clear_fluid_updates();
+    scene.streamer.reset();
+    scene.entity_map.clear();
+    scene.day_time.0 = 0.0;
+    benchmark.stage = Stage::Streaming;
+    benchmark.phase = Phase::Warmup;
+    benchmark.finish_requested = false;
+    benchmark.warmup_elapsed = 0.0;
+    benchmark.elapsed = 0.0;
+    benchmark.telemetry_elapsed = 0.0;
+    benchmark.status_elapsed = 0.0;
+    benchmark.measurements = Measurements::default();
+    benchmark.status = "2/2 CPU streaming: warming up at flight start...".to_string();
+    if let Ok((mut transform, mut player, mut input)) = scene.player.single_mut() {
+        player.yaw = 0.0;
+        player.pitch = -0.25;
+        player.velocity = Vec3::ZERO;
+        player.on_ground = false;
+        input.crouching = false;
+        *transform = Transform::from_xyz(CPU_FLIGHT_X, CPU_FLIGHT_Y, CPU_FLIGHT_START_Z)
+            .with_rotation(Quat::from_rotation_x(player.pitch));
+    }
+}
+
+fn cpu_route_position_z(elapsed: f64) -> f32 {
+    CPU_FLIGHT_START_Z - CPU_FLIGHT_SPEED * elapsed.clamp(0.0, RUN_SECONDS) as f32
 }
 
 fn set_fixture_block(world: &mut crate::world::VoxelWorld, x: i32, y: i32, z: i32, block: Block) {
@@ -808,6 +955,31 @@ fn build_report(
                 .unwrap_or_else(|| scope.to_string())
         })
         .unwrap_or_else(|| "Unavailable".to_string());
+    let streaming = benchmark.stage == Stage::Streaming;
+    let streaming_description = if streaming {
+        "on (normal gameplay budgets; fresh temporary terrain)"
+    } else {
+        "off (fixed benchmark scene)"
+    };
+    let scene_description = if streaming {
+        "procedural terrain generated during fast camera flight (CPU + streaming workload; GPU rendering remains active)"
+    } else {
+        "generated terrain with an illuminated metal showcase tunnel and translucent stained-glass panels"
+    };
+    let route_description = if streaming {
+        "straight flight at 64 blocks/s, X=4096, Y=256, Z=4096 to 256; 5s stationary warm-up; fixed daytime"
+    } else {
+        "fixed 64-block line through the tunnel, back and forth"
+    };
+    let blocks_description = if streaming {
+        "N/A (procedural terrain, not a block catalog)".to_string()
+    } else {
+        format!(
+            "{} ({} generated catalog + 50 legacy block IDs)",
+            benchmark.blocks_tested,
+            GENERATED_BLOCKS.len()
+        )
+    };
     format!(
         "PalmBeachCraft Hardware Benchmark\n\
          Unix timestamp (ms): {timestamp_ms}\n\
@@ -823,16 +995,16 @@ fn build_report(
          Graphics API: {}\n\
          FSR: {} ({})\n\
          Render distance setting: {} chunks\n\
-         Terrain LOD and streaming: off (fixed benchmark scene)\n\
+         Terrain LOD and streaming: {streaming_description}\n\
          Shader profile: {}\n\
          Voxel terrain lighting: {}\n\
          Post FX preset: {:?} (saved AA: {}, saved CAS: {:.2})\n\
          Shadow LOD: {:?} (shadows setting: {})\n\
          Frame limit: {}\n\
          Scene seed: 0x{:016X}\n\
-         Blocks shown: {} ({} generated catalog + 50 legacy block IDs)\n\
-         Scene: generated terrain with an illuminated metal showcase tunnel and translucent stained-glass panels\n\
-         Route: fixed 64-block line through the tunnel, back and forth\n\
+         Blocks shown: {blocks_description}\n\
+         Scene: {scene_description}\n\
+         Route: {route_description}\n\
          Warm-up: {:.0} s | Measured run: {:.0} s\n\
          Frames sampled: {}\n\
          Average FPS: {}\n\
@@ -871,8 +1043,6 @@ fn build_report(
         settings.shadows_enabled,
         settings.frame_limit_label(),
         SHOWCASE_SEED,
-        benchmark.blocks_tested,
-        GENERATED_BLOCKS.len(),
         WARMUP_SECONDS,
         RUN_SECONDS,
         frame_ms.len(),
@@ -943,7 +1113,45 @@ fn optional_u64(value: Option<u64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{average_fps, benchmark_day_time, percentile, route_position_z, RUN_SECONDS};
+    use super::{
+        average_fps, benchmark_day_time, cpu_route_position_z, percentile, route_position_z,
+        BenchmarkState, Stage, RUN_SECONDS,
+    };
+
+    #[test]
+    fn cpu_flight_is_repeatable_monotonic_and_clamped() {
+        assert_eq!(cpu_route_position_z(-1.0), 4096.0);
+        assert_eq!(cpu_route_position_z(0.0), 4096.0);
+        assert_eq!(cpu_route_position_z(1.0), 4032.0);
+        assert_eq!(cpu_route_position_z(30.0), 2176.0);
+        assert_eq!(cpu_route_position_z(RUN_SECONDS), 256.0);
+        assert_eq!(cpu_route_position_z(RUN_SECONDS + 10.0), 256.0);
+        for second in 1..=60 {
+            assert!(
+                cpu_route_position_z(second as f64) < cpu_route_position_z((second - 1) as f64)
+            );
+        }
+    }
+
+    #[test]
+    fn only_graphics_stage_pauses_streaming() {
+        let mut state = BenchmarkState::default();
+        assert!(!state.pauses_streaming());
+        assert!(!state.streaming_active());
+        state.active = true;
+        assert!(state.pauses_streaming());
+        state.stage = Stage::Streaming;
+        assert!(!state.pauses_streaming());
+        assert!(state.streaming_active());
+        state.active = false;
+        assert!(!state.streaming_active());
+        assert!(!state.pauses_streaming());
+    }
+
+    #[test]
+    fn stages_write_distinct_reports() {
+        assert_ne!(Stage::Graphics.file_label(), Stage::Streaming.file_label());
+    }
 
     #[test]
     fn route_is_repeatable_and_stays_on_the_fixed_line() {

@@ -77,5 +77,32 @@ p99 and maximum frame time, per-thread CPU usage, GPU time, and F3/F4 pending/
 ready counts. Queues should drain after travel stops, not grow indefinitely.
 An isolated 1 ms increase in p99 is more important than a small mean FPS gain.
 Test Raster first at low resolution to isolate CPU work, then repeat with RT.
-The built-in tunnel benchmark pauses streaming and alone cannot validate this
-change. Do not infer CPU scaling solely from CPU utilization percentages.
+The first stage of the built-in benchmark (the tunnel) pauses streaming and
+alone cannot validate this change. The second stage now enables streaming. Do not infer CPU scaling solely from CPU utilization percentages.
+
+
+## Two-stage built-in benchmark
+
+The benchmark now automatically runs the original graphics showcase (unchanged
+scene, route, 5-second warm-up and 60-second measurement), saves its report,
+then clears the temporary scene/cache and runs a CPU/streaming flight. Stage two
+has its own stationary 5-second warm-up, followed by a 60-second straight flight
+at 64 blocks/second: X=4096, Y=256, Z=4096 to Z=256, looking forward/downward.
+It uses the same fixed seed, constant daytime and the user's graphics settings.
+Streaming uses normal gameplay budgets, not the enlarged pause-menu budgets,
+while input remains blocked so the route is deterministic. This is a streaming
+stress test with GPU rendering active, not an isolated CPU microbenchmark.
+
+Reports end in `-gpu.txt` and `-cpu-streaming.txt`, with independent samples.
+The second report includes sampled pending/ready/resident chunk counts, worker
+count and frame-time p95 in addition to the existing p99/CPU/GPU statistics.
+Escape writes the current partial report and returns to the menu; aborting the
+first stage does not start the second. The first report remains available if
+stage two is interrupted. Neither stage opens or saves a player world.
+
+Five pure route/statistics/report-label tests passed in an isolated rustc harness
+using the actual functions/test bodies. A Bevy-state streaming gate regression
+was added but full build/test execution remains blocked by missing registry
+packages. Runtime checks still needed: automatic transition, no tunnel entities
+in stage two, fresh chunks appearing along the route, Esc during both warm-ups
+and measurements, and starting a second complete run from the menu.

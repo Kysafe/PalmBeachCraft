@@ -924,6 +924,7 @@ fn main() {
                 sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks
+                    .after(benchmark::finish_requested)
                     .after(player::block_interaction)
                     .after(render_engine::RenderEngineSyncSet)
                     .after(ui_hud::toggle_pause)
@@ -3032,7 +3033,7 @@ fn stream_chunks(
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
     non_casters: Query<(), With<NotShadowCaster>>,
 ) {
-    if benchmark.is_active() {
+    if benchmark.pauses_streaming() {
         return;
     }
     let rt_mesh_sig = (render_engine::rt_active(), render_engine::rt_bvh_active());
@@ -3068,7 +3069,7 @@ fn stream_chunks(
         return;
     };
     let frame_start = Instant::now();
-    let paused = menu.open || menu.options_open;
+    let paused = (menu.open || menu.options_open) && !benchmark.streaming_active();
     let stream_budget = if paused {
         Duration::from_millis(8)
     } else {
