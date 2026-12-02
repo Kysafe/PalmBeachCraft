@@ -191,7 +191,7 @@ fn main() -> eframe::Result {
         Ok(false)=>None,
         Err(error)=>Some(error),
     };
-    let image=image::load_from_memory(include_bytes!("../../assets/branding/Icon.jpg")).expect("Bundled icon").to_rgba8();
+    let image=image::load_from_memory(include_bytes!("../../assets/branding/Icon.png")).expect("Bundled icon").to_rgba8();
     let icon=egui::IconData {width:image.width(),height:image.height(),rgba:image.into_raw()};
     let options=eframe::NativeOptions { viewport:egui::ViewportBuilder::default().with_title("PalmBeachCraft Launcher").with_inner_size([860.,760.]).with_min_inner_size([700.,700.]).with_icon(icon), ..Default::default() };
     eframe::run_native("PalmBeachCraft Launcher",options,Box::new(move |cc| {

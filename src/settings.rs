@@ -1057,19 +1057,16 @@ impl GameSettings {
             match v.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" | "rt" => {
                     settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
-                    settings.apply_recommended_fsr_for_rt();
                 }
                 "pt" | "pathtracing" => {
                     // Legacy PT alias — mapuj na Raytracing + Max (=PT)
                     settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
                     settings.solari_rt.apply_preset(false, 3);
-                    settings.apply_recommended_fsr_for_rt();
                 }
                 "shadows" | "rtshadows" => {
                     // Legacy hybrid-RT mode is gone; "rtshadows" now enables
                     // the remaining hardware-RT engine (Solari RT).
                     settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
-                    settings.apply_recommended_fsr_for_rt();
                 }
                 _ => {}
             }
@@ -1189,13 +1186,8 @@ impl GameSettings {
         let prev = self.render_engine_mode();
         let next = prev.step(forward);
         self.render_engine = next.as_str().into();
-        if next.uses_solari_gi() {
-            if !prev.uses_solari_gi() || self.fsr_mode_enum() == FsrMode::Off {
-                self.apply_recommended_fsr_for_rt();
-            }
-        } else if prev.uses_solari_gi() {
-            self.fsr_mode = FsrMode::Off.as_str().into();
-        }
+        // Rendering mode and upscaling are independent user choices. Preserve
+        // Off as well as an explicit preset, including when leaving RT.
     }
 
     pub fn solari_quality(&self, mode: RenderEngineMode) -> SolariQuality {
@@ -1217,17 +1209,6 @@ impl GameSettings {
 
     pub fn any_rt_requested(&self) -> bool {
         self.render_engine_mode().uses_raytracing()
-    }
-
-    /// Automatically enables a recommended PalmBeachFSR preset when turning on Solari RT/PT if FSR is Off.
-    pub fn apply_recommended_fsr_for_rt(&mut self) {
-        if self.render_engine_mode().uses_solari_gi() && self.fsr_mode_enum() == FsrMode::Off {
-            self.fsr_mode = match self.render_engine_mode() {
-                RenderEngineMode::Pathtracing => FsrMode::Balanced.as_str().into(),
-                RenderEngineMode::Overdrive => FsrMode::Quality.as_str().into(), // Overdrive = natywna jakość, tylko lekki upscale
-                _ => FsrMode::Quality.as_str().into(),
-            };
-        }
     }
 
     pub fn ui_language(&self) -> UiLanguage {
@@ -1442,6 +1423,18 @@ mod tests {
     }
 
     #[test]
+    fn engine_switches_preserve_explicit_upscaling_choice() {
+        for mode in [FsrMode::Off, FsrMode::NativeAa, FsrMode::Quality] {
+            let mut settings = GameSettings::default();
+            settings.fsr_mode = mode.as_str().into();
+            for _ in 0..8 {
+                settings.step_render_engine(true);
+                assert_eq!(settings.fsr_mode_enum(), mode);
+            }
+        }
+    }
+
+    #[test]
     fn motion_blur_engine_api_and_language_cycle() {
         let mut s = GameSettings::default();
         assert_eq!(s.motion_blur_mode(), MotionBlurMode::Off);
@@ -1452,8 +1445,8 @@ mod tests {
         assert_eq!(s.render_engine_mode(), RenderEngineMode::UltraPerformance);
         s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Raytracing);
-        // Auto-enables FSR Quality when entering Solari RT from Raster with FSR Off!
-        assert_eq!(s.fsr_mode_enum(), FsrMode::Quality);
+        // Entering RT must not silently enable upscaling.
+        assert_eq!(s.fsr_mode_enum(), FsrMode::Off);
         s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Pathtracing);
         s.step_render_engine(true);

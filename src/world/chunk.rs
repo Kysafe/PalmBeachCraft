@@ -679,6 +679,9 @@ pub fn can_fluid_displace(block: Block) -> bool {
 pub struct VoxelWorld {
     pub seed: u64,
     pub loaded: HashMap<(i32, i32), ChunkData>,
+    /// Observed empty Skyblock areas: no block/light arrays, mesh or fluid ticks.
+    /// Not the same as unloaded terrain (which must still be generated/read).
+    pub known_empty: HashSet<(i32, i32)>,
     pub custom_blocks: BTreeMap<String, BlockDef>,
     pub dirty_chunks: HashSet<(i32, i32)>,
     /// Stan struktur (własność: wieśniacy/gracz-Pan) — klucz to
@@ -693,12 +696,65 @@ impl VoxelWorld {
         Self {
             seed,
             loaded: HashMap::new(),
+            known_empty: HashSet::new(),
             custom_blocks,
             dirty_chunks: HashSet::new(),
             structure_meta: std::collections::HashMap::new(),
             pending_fluid_updates: VecDeque::new(),
             queued_fluid_updates: HashSet::new(),
         }
+    }
+
+    pub fn is_chunk_known(&self, key: (i32, i32)) -> bool {
+        self.loaded.contains_key(&key) || self.known_empty.contains(&key)
+    }
+
+    fn materialize_empty(&mut self, key: (i32, i32)) {
+        if self.known_empty.remove(&key) {
+            let mut data = ChunkData::new(key.0, key.1);
+            data.sky.fill(15);
+            self.loaded.insert(key, data);
+        }
+    }
+
+    fn materialize_empty_neighbours(&mut self, key: (i32, i32)) {
+        // Keep a dense one-chunk halo for existing light propagation and meshing.
+        // Light has at most 15 steps; a whole empty 16-block chunk bounds it.
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.materialize_empty((key.0 + dx, key.1 + dz));
+            }
+        }
+    }
+
+    /// Returns false when the result was replaced by a lightweight empty marker.
+    /// Only compact fully loaded/generated results; never bypass saved deltas.
+    pub fn insert_streamed_chunk(&mut self, data: ChunkData, compact: bool) -> bool {
+        let key = (data.cx, data.cz);
+        if !compact || self.seed != SKYBLOCK_SEED {
+            self.known_empty.remove(&key);
+            self.loaded.insert(key, data);
+            return true;
+        }
+        let empty = data.blocks.iter().all(|b| *b == Block::AIR);
+        let near_content = (-1..=1).any(|dz| (-1..=1).any(|dx| {
+            self.loaded.get(&(key.0 + dx, key.1 + dz)).is_some_and(|c| {
+                // Conservative hint: stale maxima keep a halo rather than losing light.
+                c.max_nonair_y > 0 || c.blocks[..W * D].iter().any(|b| *b != Block::AIR)
+            })
+        }));
+        if empty && !near_content
+            && data.sky.iter().all(|v| *v == 15)
+            && data.block_light.iter().all(|v| *v == 0)
+        {
+            self.loaded.remove(&key);
+            self.known_empty.insert(key);
+            return false;
+        }
+        self.known_empty.remove(&key);
+        self.loaded.insert(key, data);
+        if !empty { self.materialize_empty_neighbours(key); }
+        true
     }
 
     pub fn clear_fluid_updates(&mut self) {
@@ -831,7 +887,7 @@ impl VoxelWorld {
     pub fn is_chunk_loaded(&self, world_x: i32, world_z: i32) -> bool {
         let cx = world_x.div_euclid(W as i32);
         let cz = world_z.div_euclid(D as i32);
-        self.loaded.contains_key(&(cx, cz))
+        self.is_chunk_known((cx, cz))
     }
 
     pub fn terrain_height_at(&self, world_x: i32, world_z: i32) -> usize {
@@ -850,8 +906,10 @@ impl VoxelWorld {
     }
 
     pub fn block_at_world(&self, x: i32, y: i32, z: i32) -> Block {
+        // Outside the stored world is void, not an implicit collision floor.
+        // Normal terrain is protected by actual generated bedrock blocks.
         if y < 0 {
-            return Block::STONE;
+            return Block::AIR;
         }
         if y >= H as i32 {
             return Block::AIR;
@@ -891,6 +949,12 @@ impl VoxelWorld {
         let cz = z.div_euclid(D as i32);
         let local_x = x.rem_euclid(W as i32) as usize;
         let local_z = z.rem_euclid(D as i32) as usize;
+        if self.known_empty.contains(&(cx, cz)) {
+            if block == Block::AIR { return true; }
+            self.materialize_empty_neighbours((cx, cz));
+        } else if block != Block::AIR && self.loaded.contains_key(&(cx, cz)) {
+            self.materialize_empty_neighbours((cx, cz));
+        }
         let Some(chunk) = self.loaded.get_mut(&(cx, cz)) else {
             return false;
         };
@@ -1034,7 +1098,11 @@ impl VoxelWorld {
             }
         }
 
-        crate::lighting::compute_chunk_light(&mut chunk);
+        if chunk.blocks.iter().all(|b| *b == Block::AIR) {
+            chunk.sky.fill(15);
+        } else {
+            crate::lighting::compute_chunk_light(&mut chunk);
+        }
         chunk
     }
 
@@ -1419,6 +1487,65 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn distant_skyblock_air_uses_markers_and_materializes_only_on_write() {
+        let mut world = VoxelWorld::new(SKYBLOCK_SEED, Default::default());
+        for cz in 20..23 {
+            for cx in 20..23 {
+                let data = world.generate_chunk(cx, cz);
+                assert!(!world.insert_streamed_chunk(data, true));
+            }
+        }
+        assert!(world.loaded.is_empty());
+        assert_eq!(world.known_empty.len(), 9);
+        let x = 21 * W as i32 + 8;
+        let z = 21 * D as i32 + 8;
+        assert!(world.is_chunk_loaded(x, z));
+        assert!(world.is_chunk_known((21, 21)));
+        assert_eq!(world.block_at_world(x, 12, z), Block::AIR);
+        assert_eq!(world.sky_light_at(x, 12, z), 15);
+        assert!(world.set_block_world(x, 12, z, Block::AIR));
+        assert!(world.loaded.is_empty());
+        assert!(world.set_block_world(x, 12, z, Block::STONE));
+        assert_eq!(world.block_at_world(x, 12, z), Block::STONE);
+        assert!(world.dirty_chunks.contains(&(21, 21)));
+        assert_eq!(world.loaded.len(), 9); // content + its lighting halo
+        assert!(world.known_empty.is_empty());
+    }
+
+    #[test]
+    fn edited_chunks_and_lit_air_are_never_discarded() {
+        let mut world = VoxelWorld::new(SKYBLOCK_SEED, Default::default());
+        let mut edited = world.generate_chunk(20, 20);
+        edited.set(8, 10, 8, Block::STONE); // stands for a loaded save delta
+        assert!(world.insert_streamed_chunk(edited, true));
+        let halo = world.generate_chunk(21, 20);
+        assert!(world.insert_streamed_chunk(halo, true));
+        let mut lit = world.generate_chunk(40, 40);
+        lit.block_light[0] = 4;
+        assert!(world.insert_streamed_chunk(lit, true));
+        let local_only = world.generate_chunk(50, 50);
+        assert!(world.insert_streamed_chunk(local_only, false)); // multiplayer opts out
+    }
+
+    #[test]
+    fn world_bounds_are_void_and_bedrock_is_real_terrain_only() {
+        for seed in [SKYBLOCK_SEED, SUPERFLAT_SEED, 1] {
+            let mut world = VoxelWorld::new(seed, Default::default());
+            let chunk = world.generate_chunk(0, 0);
+            if seed == SKYBLOCK_SEED {
+                assert!(!chunk.blocks.iter().any(|block| *block == Block::BEDROCK));
+                assert_eq!(chunk.get(8, 0, 8), Block::AIR);
+            } else {
+                assert_eq!(chunk.get(8, 0, 8), Block::BEDROCK);
+            }
+            world.loaded.insert((0, 0), chunk);
+            assert_eq!(world.block_at_world(8, -1, 8), Block::AIR);
+            assert!(!world.block_at_world(8, -16, 8).solid());
+            assert!(!world.set_block_world(8, -1, 8, Block::STONE));
+        }
+    }
 
     #[test]
     fn spruce_trunk_does_not_replace_existing_leaves() {

@@ -1,6 +1,6 @@
 # Application icons
 
-User-provided source artwork (preserved without background removal):
+User-provided JPG source artwork (originals preserved):
 
 - `Icon.jpg`: game and launcher.
 - `ServerIcon.jpg`: server tool (`pbc-server`).
@@ -20,17 +20,22 @@ its window icon itself, and its installed Start Menu shortcut uses `Icon.ico`.
 `Launcher.cmd` remains a batch file and retains Windows' batch-file association
 icon; start it through the installed shortcut for the custom icon.
 
-Regenerate all ICO files after changing JPG artwork (Pillow required only for
-this development step, not for compiling or running the game):
+## Transparent runtime artwork
 
-```python
-from pathlib import Path
-from PIL import Image
-import shutil
-root = Path('assets/branding')
-for name in ('Icon', 'ServerIcon'):
-    Image.open(root / f'{name}.jpg').convert('RGBA').save(
-        root / f'{name}.ico',
-        sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
-shutil.copy2(root / 'Icon.ico', 'launcher/Icon.ico')
+`Icon.png` and `ServerIcon.png` have an alpha channel. The edge-connected white
+background is removed without replacing the original artwork. ICO files are
+regenerated from these RGBA images, and the launcher window embeds `Icon.png`
+instead of the opaque JPG. The launcher distribution copy is `launcher/Icon.ico`.
+
+Regenerate PNG/ICO outputs after changing the source JPGs (Pillow is needed only
+for this development command):
+
+```sh
+python tools/prepare_icons.py
 ```
+
+The script is independent of the current working directory. Near-white regions
+connected to the canvas boundary are removed; enclosed light details are retained.
+Rebuild the game, server and launcher to embed the updated icons. Close the old
+launcher and run the new build to refresh its AppData copy and `NativeIcon.ico`.
+Windows Explorer may cache an older icon even after replacing the EXE.

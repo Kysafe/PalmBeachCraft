@@ -257,3 +257,11 @@ into `%APPDATA%/PalmbeachCraft/Launcher` on first start, creates a Desktop short
 and relaunches the installed copy. After successful installation, its downloaded
 EXE is no longer needed. See `launcher/README.md` for upgrade/catalog handling
 and bootstrap limitations; Windows runtime verification remains pending.
+
+### RT/FSR synchronization audit
+
+See [`docs/rt-fsr-sync-audit.md`](docs/rt-fsr-sync-audit.md) for the corrected FSR
+provider-fallback lifecycle, independent RT/upscaler selection and A/B procedure.
+CPU profiling now logs explicit GPU-drain reasons and individual GPU diagnostic
+scopes. Render-set profiling barriers require the separate opt-in environment
+variable `PBC_PROFILE_RENDER_BARRIERS=1`; ordinary profiling leaves them disabled.

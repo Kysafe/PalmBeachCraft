@@ -122,6 +122,12 @@ fn expected_flow_state(
         return Some(Block::flowing(kind, 1, true));
     }
 
+    // At the storage boundary a stream can only arrive from above. Drain old
+    // horizontal puddles saved by the former implicit stone floor.
+    if y == 0 {
+        return None;
+    }
+
     // An unloaded horizontal neighbor is unknown, not empty. Hold the saved
     // state at chunk edges until streaming makes all four sides observable.
     if [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -165,6 +171,12 @@ fn spread_from(
         return;
     };
     let (x, y, z) = pos;
+
+    // The last stored cell drains into the void. Do not enqueue cells below
+    // the world or treat the storage boundary as a floor for sideways spreading.
+    if y == 0 {
+        return;
+    }
 
     // Liquids prefer falling down. The falling state stays full-height until it
     // reaches a floor, where it can fan out horizontally.
@@ -350,6 +362,44 @@ mod tests {
             0,
             "fluid queue did not settle"
         );
+    }
+
+    #[test]
+    fn water_can_enter_a_previously_sparse_empty_area() {
+        let mut world = VoxelWorld::new(super::super::chunk::SKYBLOCK_SEED, BTreeMap::new());
+        for cx in 20..24 {
+            let data = world.generate_chunk(cx, 20);
+            assert!(!world.insert_streamed_chunk(data, true));
+        }
+        let x = 21 * W as i32 + 8;
+        let z = 20 * W as i32 + 8;
+        assert!(world.set_block_world(x, 3, z, Block::WATER));
+        drain_updates(&mut world);
+        assert!(world.block_at_world(x, 0, z).is_falling_fluid());
+        assert_eq!(world.block_at_world(x + 1, 0, z), Block::AIR);
+        assert!(world.known_empty.contains(&(23, 20)));
+    }
+
+    #[test]
+    fn waterfalls_drain_at_world_bottom_without_a_horizontal_puddle() {
+        for source in [Block::WATER, Block::LAVA] {
+            let mut world = VoxelWorld::new(super::super::chunk::SKYBLOCK_SEED, BTreeMap::new());
+            world.loaded.insert((0, 0), ChunkData::new(0, 0));
+            assert!(world.set_block_world(8, 4, 8, source));
+            drain_updates(&mut world);
+            assert!(world.block_at_world(8, 0, 8).is_falling_fluid());
+            for (x, z) in [(7, 8), (9, 8), (8, 7), (8, 9)] {
+                assert_eq!(world.block_at_world(x, 0, z), Block::AIR);
+            }
+            assert_eq!(world.block_at_world(8, -1, 8), Block::AIR);
+            // A legacy puddle with no inlet above must disappear on its next tick.
+            world.set_block_world(9, 0, 8, Block::flowing(source.fluid_kind().unwrap(), 1, false));
+            drain_updates(&mut world);
+            assert_eq!(world.block_at_world(9, 0, 8), Block::AIR);
+            world.set_block_world(8, 4, 8, Block::AIR);
+            drain_updates(&mut world);
+            assert_eq!(world.block_at_world(8, 0, 8), Block::AIR);
+        }
     }
 
     #[test]

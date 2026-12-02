@@ -866,10 +866,11 @@ mod imp {
         warmup_frames: u8,
         provider_name: String,
         /// Wersja providera, o którą prosiliśmy przy tworzeniu kontekstu.
-        requested_version: u32,
+        provider: super::super::fsr_context_policy::ProviderSelection,
     }
 
     struct FfxRuntimeInner {
+        failed_views: EntityHashMap<(UVec2, UVec2, u32)>,
         views: EntityHashMap<FfxViewContext>,
         vk_ctx: VkDeviceContext,
         api: FfxFunctionTable,
@@ -885,19 +886,27 @@ mod imp {
     impl FfxRuntimeInner {
         /// Drains all in-flight `wgpu` submissions under `wgpu-core`'s internal queue lock before
         /// waiting for Vulkan device idle, upholding `VUID-vkDeviceWaitIdle-device-06448`.
-        fn wait_gpu_idle(&self) {
+        fn wait_gpu_idle(&self, reason: &'static str) {
             let _cpu_span = crate::cpu_profile::span("wait_gpu_idle");
-            let _ = self.wgpu_device.poll(wgpu::PollType::wait_indefinitely());
+            let started = crate::cpu_profile::enabled().then(std::time::Instant::now);
+            let poll_result = self.wgpu_device.poll(wgpu::PollType::wait_indefinitely());
+            let poll_ms = started.map(|t| t.elapsed().as_secs_f64() * 1000.0);
             unsafe {
                 if let Some(hal_dev) = self.wgpu_device.as_hal::<Vulkan>() {
                     let _ = hal_dev.raw_device().device_wait_idle();
                 }
             }
+            if let Some(started) = started {
+                crate::cpu_profile::write_line(&format!(
+                    "[ffx-wait] reason={reason} total_ms={:.3} wgpu_poll_ms={:.3} poll_ok={}",
+                    started.elapsed().as_secs_f64() * 1000.0, poll_ms.unwrap_or(0.0), poll_result.is_ok()
+                ));
+            }
         }
 
         fn destroy_view_context(&mut self, mut ctx: FfxViewContext) {
             if !ctx.handle.is_null() {
-                self.wait_gpu_idle();
+                self.wait_gpu_idle("destroy_context");
                 unsafe {
                     let _ = (self.api.destroy_context)(&mut ctx.handle, ptr::null());
                 }
@@ -912,7 +921,7 @@ mod imp {
             quiet: bool,
             requested_version: u32,
         ) -> Option<FfxViewContext> {
-            self.wait_gpu_idle();
+            self.wait_gpu_idle("create_context");
 
             let max_render_size = upscale_size;
             unsafe {
@@ -1011,6 +1020,9 @@ mod imp {
                     );
                 }
 
+                crate::cpu_profile::write_line(&format!(
+                    "[ffx-context] created requested=0x{requested_version:08x} actual=0x{used_version:08x} provider={provider_name} render={active_render_size:?} output={upscale_size:?}"
+                ));
                 Some(FfxViewContext {
                     handle,
                     max_render_size,
@@ -1021,7 +1033,7 @@ mod imp {
                     pending_reset: true,
                     warmup_frames: PREPASS_WARMUP_FRAMES,
                     provider_name,
-                    requested_version: used_version,
+                    provider: super::super::fsr_context_policy::ProviderSelection::new(requested_version, used_version),
                 })
             }
         }
@@ -1173,7 +1185,7 @@ mod imp {
                 .into_iter(),
             );
             render_queue.submit([init_enc.finish()]);
-            self.wait_gpu_idle();
+            self.wait_gpu_idle("prewarm_upload");
 
             let upscale_size = UVec2::splat(PREWARM_DIM);
             let initial_render = UVec2::splat(198);
@@ -1272,7 +1284,7 @@ mod imp {
                 render_queue.submit([enc.finish()]);
                 // Drain between presets so FSR 4's internal DestroyModel/CreateModel never
                 // touches pipelines or upload buffers still in flight on the GPU.
-                self.wait_gpu_idle();
+                self.wait_gpu_idle("prewarm_preset");
             }
 
             self.destroy_view_context(temp_ctx);
@@ -1287,7 +1299,7 @@ mod imp {
     impl Drop for FfxRuntimeInner {
         fn drop(&mut self) {
             if !self.views.is_empty() {
-                self.wait_gpu_idle();
+                self.wait_gpu_idle("runtime_drop");
                 for (_entity, mut view_ctx) in self.views.drain() {
                     if !view_ctx.handle.is_null() {
                         unsafe {
@@ -1330,6 +1342,11 @@ mod imp {
             render_adapter: &RenderAdapter,
             adapter_info: &RenderAdapterInfo,
         ) -> Option<(Self, String)> {
+            if std::env::var("PBC_DISABLE_FFX").as_deref() == Ok("1") {
+                info!("PalmBeachFSR: SDK initialization disabled by PBC_DISABLE_FFX; spatial fallback only");
+                crate::cpu_profile::write_line("[ffx-context] SDK disabled by PBC_DISABLE_FFX=1 (no SDK prewarm/contexts/dispatch)");
+                return None;
+            }
             if adapter_info.backend != wgpu::Backend::Vulkan {
                 return None;
             }
@@ -1381,6 +1398,7 @@ mod imp {
 
             let mut inner = FfxRuntimeInner {
                 views: EntityHashMap::default(),
+                failed_views: EntityHashMap::default(),
                 vk_ctx,
                 api,
                 wgpu_device,
@@ -1425,9 +1443,11 @@ mod imp {
             live_cameras: &EntityHashSet,
         ) {
             let _cpu_span = crate::cpu_profile::span("sync_views");
+            let lock_span = crate::cpu_profile::span("ffx.sync_lock_wait");
             let Ok(mut guard) = self.inner.lock() else {
                 return;
             };
+            drop(lock_span);
 
             // Destroy contexts only for despawned camera entities; keep contexts warm when FSR is
             // toggled Off so re-enabling FSR is instant and zero-allocation.
@@ -1453,7 +1473,12 @@ mod imp {
                 }
             }
 
+            guard.failed_views.retain(|entity, _| desired_views.iter().any(|(e, _, _, _)| e == entity));
             for &(entity, render_size, upscale_size, wanted_version) in desired_views {
+                let request = (render_size, upscale_size, wanted_version);
+                if guard.failed_views.get(&entity) == Some(&request) {
+                    continue; // No per-frame queue drain / driver initialization retry.
+                }
                 enum Action {
                     None,
                     PresetChanged,
@@ -1470,7 +1495,7 @@ mod imp {
                         Action::Recreate
                     }
                     // Zmiana wersji FSR (2.3.4 / 3.1.6 / 4.1.2) = nowy kontekst providera.
-                    Some(existing) if existing.requested_version != wanted_version => {
+                    Some(existing) if existing.provider.request_changed(wanted_version) => {
                         Action::Recreate
                     }
                     Some(existing) if existing.active_render_size != render_size => {
@@ -1483,7 +1508,7 @@ mod imp {
                     Action::None => {}
                     Action::PresetChanged => {
                         // Drain in-flight GPU work before FSR 4 switches internal preset models.
-                        guard.wait_gpu_idle();
+                        guard.wait_gpu_idle("preset_changed");
                         if let Some(existing) = guard.views.get_mut(&entity) {
                             existing.active_render_size = render_size;
                             existing.pending_reset = true;
@@ -1502,6 +1527,12 @@ mod imp {
                             wanted_version,
                         ) {
                             guard.views.insert(entity, new_ctx);
+                            guard.failed_views.remove(&entity);
+                        } else {
+                            guard.failed_views.insert(entity, request);
+                            crate::cpu_profile::write_line(&format!(
+                                "[ffx-context] create failed; cached until request changes or FSR toggles off/on: entity={entity:?} request={request:?}"
+                            ));
                         }
                     }
                 }
@@ -1628,9 +1659,11 @@ mod imp {
                 return false;
             }
 
+            let lock_span = crate::cpu_profile::span("ffx.dispatch_lock_wait");
             let Ok(mut guard) = self.inner.lock() else {
                 return false;
             };
+            drop(lock_span);
 
             let wgpu_adapter: &wgpu::Adapter = render_adapter;
             let Some(color_res) = wgpu_texture_to_ffx_resource(
@@ -1769,7 +1802,10 @@ mod imp {
                         flags: 0,
                     };
 
-                    let rc = (dispatch_fn)(&mut view_ctx.handle, &dispatch_desc.header);
+                    let rc = {
+                        let _span = crate::cpu_profile::span("ffx.sdk_dispatch_cpu");
+                        (dispatch_fn)(&mut view_ctx.handle, &dispatch_desc.header)
+                    };
                     if rc == FFX_API_RETURN_OK {
                         dispatch_ok = true;
                         // Ensure compute UAV writes to `output` are memory-visible to subsequent
