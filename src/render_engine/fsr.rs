@@ -89,7 +89,7 @@ impl FsrUpscale {
         version: crate::settings::FsrVersion,
     ) -> Self {
         Self {
-            scale: scale.clamp(0.33, 0.99),
+            scale: scale.clamp(0.33, 1.0),
             sharpness: sharpness.clamp(0.0, 1.0),
             temporal_ffx,
             version,
@@ -227,6 +227,10 @@ fn init_fsr_pipeline(
 }
 
 fn quantize_render_dim(target: u32, scale: f32) -> u32 {
+    // Native AA must retain exact output dimensions, including odd window sizes.
+    if scale >= 1.0 {
+        return target;
+    }
     let raw = (target as f32 * scale).round() as u32;
     let even = raw & !1;
     even.max(64).min(target)
@@ -243,7 +247,7 @@ fn compute_render_and_target_size(
     if target_size.x < 64 || target_size.y < 64 {
         return None;
     }
-    let scale = fsr.scale.clamp(0.33, 0.99);
+    let scale = fsr.scale.clamp(0.33, 1.0);
     let render_size = UVec2::new(
         quantize_render_dim(target_size.x, scale),
         quantize_render_dim(target_size.y, scale),
@@ -270,7 +274,8 @@ fn extract_fsr(mut commands: Commands, mut main_world: ResMut<MainWorld>) {
         };
         if let Some(mut fsr) = fsr {
             // Aktywny gdy upscaling (<100%) lub Native AA (=100% ale z AA FSR).
-            let native_aa_active = (fsr.scale - 1.0).abs() < 0.001 && ffx_available && fsr.temporal_ffx;
+            let native_aa_active =
+                (fsr.scale - 1.0).abs() < 0.001 && ffx_available && fsr.temporal_ffx;
             if camera.is_active && (fsr.scale < 0.999 || native_aa_active) {
                 let mut extracted = *fsr;
                 extracted.temporal_ffx &= ffx_available;
@@ -501,6 +506,7 @@ fn fsr_upscale(
     pipeline: Option<Res<FsrPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
+    mut last_path: Local<Option<(UVec2, UVec2, &'static str)>>,
 ) {
     #[cfg(target_os = "windows")]
     let view_entity = view.entity();
@@ -582,6 +588,12 @@ fn fsr_upscale(
                         force_reset: fsr.reset,
                     },
                 ) {
+                    report_fsr_path(
+                        &mut last_path,
+                        render_size,
+                        target_size,
+                        "temporal SDK dispatched",
+                    );
                     return;
                 }
                 acquired_post_write = Some(post_write);
@@ -601,6 +613,11 @@ fn fsr_upscale(
         return;
     };
 
+    if let Some((render_size, target_size)) =
+        compute_render_and_target_size(camera, extracted_view, fsr)
+    {
+        report_fsr_path(&mut last_path, render_size, target_size, "spatial fallback");
+    }
     let output = acquired_post_write.unwrap_or_else(|| view_target.post_process_write());
     let bind_group = ctx.render_device().create_bind_group(
         "fsr_spatial_bind_group",
@@ -659,5 +676,54 @@ fn fsr_upscale(
             pass.set_camera_viewport(viewport);
         }
         pass.draw(0..3, 0..1);
+    }
+}
+
+// Report actual execution, not just the installed provider name. A temporal
+// provider can exist while a view falls back due to missing prepass resources.
+fn report_fsr_path(
+    last: &mut Option<(UVec2, UVec2, &'static str)>,
+    render: UVec2,
+    output: UVec2,
+    path: &'static str,
+) {
+    if !crate::cpu_profile::enabled() || *last == Some((render, output, path)) {
+        return;
+    }
+    *last = Some((render, output, path));
+    eprintln!(
+        "[fsr-audit] path={path} render={}x{} output={}x{}",
+        render.x, render.y, output.x, output.y
+    );
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    use super::*;
+
+    #[test]
+    fn native_preserves_even_and_odd_dimensions() {
+        for size in [64, 720, 1377, 1440, 3440] {
+            assert_eq!(quantize_render_dim(size, 1.0), size);
+        }
+    }
+
+    #[test]
+    fn native_constructor_does_not_reduce_scale() {
+        let fsr = FsrUpscale::with_sharpness(1.0, 0.4, true, crate::settings::FsrVersion::V2);
+        assert_eq!(fsr.scale, 1.0);
+    }
+
+    #[test]
+    fn scaling_changes_actual_extent_and_stays_bounded() {
+        assert_eq!(quantize_render_dim(3440, 0.5), 1720);
+        assert_eq!(quantize_render_dim(1440, 0.5), 720);
+        assert!(quantize_render_dim(3440, 2.0 / 3.0) > quantize_render_dim(3440, 0.5));
+        for size in [64, 65, 720, 1377, 3440] {
+            for scale in [0.33, 0.5, 2.0 / 3.0, 1.0] {
+                let actual = quantize_render_dim(size, scale);
+                assert!(actual >= 64 && actual <= size);
+            }
+        }
     }
 }

@@ -106,3 +106,47 @@ was added but full build/test execution remains blocked by missing registry
 packages. Runtime checks still needed: automatic transition, no tunnel entities
 in stage two, fresh chunks appearing along the route, Esc during both warm-ups
 and measurements, and starting a second complete run from the menu.
+
+## Worker feed audit and follow-up
+
+No application-wide RAM cap was found in the inspected streaming/settings path.
+The 96-entry ChunkDataCache is only an evicted-voxel cache (~37 MiB), not a cap
+on resident world chunks or total process memory. Resident terrain is controlled
+by distance and eviction; job/result queues have their own backpressure limits.
+Increasing this cache cannot improve a fully loaded stationary empty world by
+itself. The user's ~2 GiB process RAM reading does not establish memory pressure
+or a process memory limit (memory bandwidth is a separate question).
+
+The shared receiver mutex is released before generating/meshing each chunk;
+it does not serialize the whole computation. It serializes job retrieval.
+A more concrete feed restriction was found: normal-play rebuild dispatch used
+only 2–10 jobs per frame depending on chunk-update settings (default 3), and
+looked at at most eight queue entries irrespective of worker count. Those
+entries can already have a snapshot in flight, hiding eligible jobs further
+back for the current frame.
+
+Rebuild dispatch now permits at least one job per worker per frame and queue
+inspection scales to twice the worker count (bounded to 64 attempts). Existing
+snapshot time budgets, in-flight/result capacity, revision checks, deferral
+policy and main-thread upload limits remain in place. These are ceilings, not
+quotas: with no useful backlog no extra work is created. This change may help
+feed idle workers during rebuild bursts; it is NOT evidence of improved FPS.
+Compare p99 as well as throughput because higher dispatch can increase contention.
+Generation dispatch still shares the streaming time budget with integration;
+this change does not remove that potential source of starvation.
+
+New CPU-stage report fields distinguish sampled executing workers, queued
+rebuild keys and deferred rebuild keys from previously reported pending/ready
+results. Occupancy uses an atomic RAII guard per active job, including early
+exit on obsolete generations. Occupied workers may be waiting for IO; occupancy
+is not CPU utilization. Samples every 0.5 seconds can miss short bursts, and
+obsolete jobs still finishing across reset count until their guards drop.
+
+Interpretation: queued useful work with low occupancy suggests dispatch/budget
+constraints; many ready meshes suggests upload/integration backpressure; empty
+queues with idle workers is normal. Deferred keys may intentionally be outside
+the eligible view zone. Do not target 100% CPU in the absence of useful work.
+
+Validation: all six standalone streaming-policy/activity tests pass, including
+two concurrent active jobs and guard cleanup. Full cargo check remains blocked
+at missing `bincode`; benchmark and ECS integration still require runtime tests.

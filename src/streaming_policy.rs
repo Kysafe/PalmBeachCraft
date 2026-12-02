@@ -30,9 +30,73 @@ pub fn result_batch(workers: usize) -> usize {
     workers.clamp(1, MAX_WORKERS) * 2
 }
 
+/// Dispatch and upload are different costs: feeding workers may scale, while
+/// main-thread uploads keep the user's cap and the frame-time budget.
+pub fn rebuild_dispatch_limit(workers: usize, configured: usize) -> usize {
+    configured.max(workers.clamp(1, MAX_WORKERS))
+}
+
+pub fn rebuild_scan_limit(workers: usize, queued: usize) -> usize {
+    queued.min(workers.clamp(1, MAX_WORKERS).saturating_mul(2).max(8))
+}
+
+/// Jobs currently executing, not jobs waiting in the channel/result queue.
+/// Includes generation/loading waits: this is occupancy, NOT CPU utilization.
+#[derive(Clone, Default)]
+pub struct WorkerActivity(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl WorkerActivity {
+    pub fn active(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn enter(&self) -> ActiveJob {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ActiveJob(self.clone())
+    }
+}
+
+pub struct ActiveJob(WorkerActivity);
+impl Drop for ActiveJob {
+    fn drop(&mut self) {
+        self.0 .0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_and_scan_scale_without_unbounded_batches() {
+        assert_eq!(rebuild_dispatch_limit(14, 3), 14);
+        assert_eq!(rebuild_dispatch_limit(2, 3), 3);
+        assert_eq!(rebuild_scan_limit(14, 1000), 28);
+        assert_eq!(rebuild_scan_limit(14, 4), 4);
+        assert_eq!(rebuild_scan_limit(1000, 1000), 64);
+        assert_eq!(rebuild_scan_limit(14, 0), 0);
+    }
+
+    #[test]
+    fn activity_counts_concurrent_jobs_and_early_return_cleanup() {
+        let activity = WorkerActivity::default();
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let a = &activity;
+                let b = &barrier;
+                scope.spawn(move || {
+                    let _job = a.enter();
+                    b.wait();
+                    b.wait();
+                });
+            }
+            barrier.wait();
+            assert_eq!(activity.active(), 2);
+            barrier.wait();
+        });
+        assert_eq!(activity.active(), 0);
+    }
 
     #[test]
     fn auto_reserves_headroom_without_oversubscribing_small_cpus() {
