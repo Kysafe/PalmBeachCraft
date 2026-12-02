@@ -33,7 +33,7 @@ cargo test
 
 The renderer uses Vulkan by default. To override the saved graphics backend for a launch, set `$env:VOXEL_WGPU_BACKEND = "dx12"` or `$env:VOXEL_WGPU_BACKEND = "gl"`, then run `cargo run` in that same PowerShell session.
 
-Run from the repository root so the game can find `assets/`, `mods/`, and `resourcepacks/`. Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
+For development, run from the repository root. Portable builds resolve `assets/`, `mods/`, and `resourcepacks/` beside the executable (see Portable release below). Local worlds are stored in `saves/`; game options are saved in `settings.json`. Use Video Settings to select the rendering mode and upscaling preset.
 
 ### Controls
 - **WASD**: Move | **Space**: Jump / Swim up / Creative ascend | **Shift**: Sprint / Creative descend
@@ -136,3 +136,49 @@ Third-party material is not covered by the PalmBeachCraft license:
 - **AMD FidelityFX** components use the [bundled AMD license](vendor/amd_fidelityfx/LICENSE.txt).
 - **VT323** uses the [SIL Open Font License](assets/fonts/OFL-VT323.txt).
 - **Other third-party assets**, including C418’s *Minecraft – Volume Alpha* tracks and cover art, are not relicensed here. Check their applicable terms and obtain permission where required before reusing or redistributing them.
+
+### Portable release (assets included)
+
+`cargo build` builds executables; it does **not** bundle the complete asset tree
+or your selected local texture packs. On Windows, from the repository root:
+
+```powershell
+cargo build --release --bin palmbeachcraft --bin pbc-server
+python tools/package_portable.py --include-local-content
+```
+
+Copy the **entire** `dist/PalmBeachCraft/` folder to the destination computer,
+not just the EXE. The script includes `assets/` (shaders, textures, fonts, sounds,
+music, etc.), both executables, Windows FidelityFX DLLs and licenses.
+`--include-local-content` also copies local resource packs, mods, inactive shader
+packs and `settings.json`; omit it for a clean configuration. Saves and logs
+are never copied. Absolute paths in local settings may need adjusting.
+The output must be a new folder: use `--output dist/PalmBeachCraft-new` for a
+subsequent package. Custom Cargo target directories use `--binary-dir <path>`.
+Third-party content retains its original licensing; do not redistribute bundled
+music/packs without the required permission.
+
+The game now resolves loose files beside the executable first, then in the
+working directory, then in a development checkout above `target/`. All relative
+settings/save/pack paths use that selected root. `PBC_DATA_DIR` explicitly
+selects another complete game-data root. Bevy's asset path is set to the same
+absolute `assets/` directory. Missing core shader assets fail startup with a
+clear message rather than silently running with missing resources. The standalone
+server path retains its existing working-directory behavior.
+
+### Automatic CPU/chunk diagnostic logs
+
+No PowerShell redirection is necessary:
+
+```powershell
+.\dist\PalmBeachCraft\palmbeachcraft.exe --profile-cpu
+```
+
+Or double-click `Profile-CPU.cmd` in a Windows portable package. The existing
+`PBC_CPU_PROFILE=1` environment variable also works. At startup the app creates
+`debug_reports/chunk-apply-<timestamp>-<pid>.log` in the selected game-data root
+and prints its absolute path. If that folder is not writable, it tries the OS
+temporary directory under `PalmBeachCraft-debug`. Logs contain CPU/schedule,
+chunk-apply and FSR audit diagnostics, **not all Bevy/application output**.
+Use a writable portable folder so settings and saves can also be written.
+Normal runs without profiling do not create these files.

@@ -92,6 +92,6 @@ impl Plugin for FrameProfilePlugin {
             "render.Render_includes_submit_present",
         );
         bracket::<10>(render, RenderSystems::Cleanup, "render.Cleanup");
-        eprintln!("[cpu-profile] Schedule probes enabled: wall-clock windows, not GPU timestamps. Render probes add barriers; acquire/present are included, not measured separately. ExtractCommands is NOT ExtractSchedule.");
+        crate::cpu_profile::write_line("[cpu-profile] Schedule probes enabled: wall-clock windows, not GPU timestamps. Render probes add barriers; acquire/present are included, not measured separately. ExtractCommands is NOT ExtractSchedule.");
     }
 }

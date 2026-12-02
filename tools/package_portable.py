@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Assemble an existing native release build, without copying saves or logs.
+For local use; check third-party asset/pack licenses before redistribution.
+"""
+import argparse
+from pathlib import Path
+import shutil
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def package(binary_dir: Path, output: Path, include_local_content: bool = False):
+    windows = (binary_dir / 'palmbeachcraft.exe').is_file()
+    suffix = '.exe' if windows else ''
+    required = [binary_dir / (name + suffix) for name in ('palmbeachcraft', 'pbc-server')]
+    if windows:
+        required += [binary_dir / name for name in (
+            'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll')]
+    for path in required + [ROOT / 'assets/shaders/voxel_shader.wesl']:
+        if not path.is_file():
+            raise FileNotFoundError(f'Missing {path}; build both release binaries first.')
+    for source in [binary_dir, ROOT / 'assets', ROOT / 'licenses', ROOT / 'resourcepacks', ROOT / 'mods', ROOT / 'inactive-shaderpacks']:
+        if output.resolve().is_relative_to(source.resolve()):
+            raise ValueError(f'Output must not be inside a source directory: {source}')
+    # Never overwrite an installed game containing user settings/worlds.
+    if output.exists():
+        raise FileExistsError(f'{output} already exists; choose a new output folder.')
+    output.mkdir(parents=True)
+    for path in required:
+        shutil.copy2(path, output / path.name)
+    shutil.copytree(ROOT / 'assets', output / 'assets')
+    for name in ('LICENSE', 'README.md'):
+        shutil.copy2(ROOT / name, output / name)
+    shutil.copytree(ROOT / 'licenses', output / 'licenses')
+    shutil.copy2(ROOT / 'vendor/amd_fidelityfx/LICENSE.txt', output / 'licenses/AMD-FidelityFX.txt')
+    for name in ('resourcepacks', 'mods', 'inactive-shaderpacks'):
+        if include_local_content and (ROOT / name).is_dir():
+            shutil.copytree(ROOT / name, output / name)
+        else:
+            (output / name).mkdir()
+    if include_local_content and (ROOT / 'settings.json').is_file():
+        shutil.copy2(ROOT / 'settings.json', output / 'settings.json')
+    if windows:
+        (output / 'Profile-CPU.cmd').write_text(
+            '@echo off\r\ncd /d "%~dp0"\r\npalmbeachcraft.exe --profile-cpu\r\npause\r\n',
+            encoding='ascii')
+    (output / 'PORTABLE.txt').write_text(
+        'Keep this ENTIRE folder together, not only the executable.\n'
+        'CPU diagnostic: run palmbeachcraft --profile-cpu (Windows: Profile-CPU.cmd).\n'
+        'Logs: debug_reports/chunk-apply-*.log; fallback: OS temp/PalmBeachCraft-debug.\n'
+        'Settings and saves belong to this folder. It should be writable.\n'
+        'Local packs/settings are included ONLY with --include-local-content.\n'
+        'Absolute paths in copied settings may need updating on another machine.\n'
+        'No saves, screenshots, or previous diagnostic logs are copied.\n'
+        'Third-party assets retain their original licenses; packaging is not permission to redistribute.\n',
+        encoding='utf-8')
+    print(f'Portable game: {output.resolve()}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary-dir', type=Path, default=ROOT / 'target/release')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist/PalmBeachCraft')
+    parser.add_argument('--include-local-content', action='store_true',
+                        help='Copy local resource packs, mods, inactive packs and settings (not saves).')
+    args = parser.parse_args()
+    package(args.binary_dir.resolve(), args.output.resolve(), args.include_local_content)

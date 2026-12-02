@@ -691,10 +691,10 @@ fn report_fsr_path(
         return;
     }
     *last = Some((render, output, path));
-    eprintln!(
+    crate::cpu_profile::write_line(&format!(
         "[fsr-audit] path={path} render={}x{} output={}x{}",
         render.x, render.y, output.x, output.y
-    );
+    ));
 }
 
 #[cfg(test)]

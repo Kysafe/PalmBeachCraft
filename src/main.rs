@@ -3,6 +3,7 @@ use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod benchmark;
 mod cpu_profile;
+mod runtime_paths;
 mod chunk_apply_profile;
 mod frame_profile;
 mod gpu_telemetry;
@@ -654,6 +655,16 @@ fn main() {
         return;
     }
 
+    let asset_path = match runtime_paths::initialize() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("Cannot start PalmBeachCraft: {error}");
+            std::process::exit(1);
+        }
+    };
+    if cpu_profile::enabled() {
+        cpu_profile::write_line("[cpu-profile] Session started; automatic diagnostic log enabled.");
+    }
     let settings = GameSettings::load_or_default("settings.json");
     let chosen_backends = render_backends(&settings);
     let mut rt_config = RayTracingConfig::from_settings(&settings);
@@ -765,6 +776,10 @@ fn main() {
             DefaultPlugins
                 .build()
                 .disable::<bevy::ui_widgets::MenuPlugin>()
+                .set(bevy::asset::AssetPlugin {
+                    file_path: asset_path.to_string_lossy().into_owned(),
+                    ..default()
+                })
                 .set(RenderPlugin {
                     render_creation: render_engine::ffx_vk::build_render_creation(
                         chosen_backends,
@@ -2821,7 +2836,7 @@ fn sync_window_settings(
         window.present_mode = target_present;
     }
     if cpu_profile::enabled() {
-        eprintln!("[cpu-profile] frame_limit={limit:?} present_mode={:?}", window.present_mode);
+        cpu_profile::write_line(&format!("[cpu-profile] frame_limit={limit:?} present_mode={:?}", window.present_mode));
     }
     *last_applied = Some(want);
 }
