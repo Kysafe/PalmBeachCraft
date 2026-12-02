@@ -3,6 +3,7 @@ use bevy::gizmos::AppGizmoBuilder;
 mod audio;
 mod benchmark;
 mod cpu_profile;
+mod frame_profile;
 mod gpu_telemetry;
 mod inventory_crafting;
 mod item_debug;
@@ -782,6 +783,7 @@ fn main() {
             draw_chunk_wireframe.after(VisibilitySystems::CheckVisibility),
         )
         .add_plugins(render_engine::RenderEnginePlugin)
+        .add_plugins(frame_profile::FrameProfilePlugin)
         .add_plugins(rain::RainPlugin)
         .add_plugins(MaterialPlugin::<shader_pack::VoxelMaterial>::default())
         .add_plugins(MaterialPlugin::<sky::SkyMaterial>::default())

@@ -72,3 +72,45 @@ w całości instrumentowane.
 - Pełna kompilacja nadal wymaga niedostępnych lokalnie zależności (`bincode`
   jest pierwszym błędem rozwiązywania pakietów). Nie deklarujemy poprawy FPS
   ani pełnego przejścia kompilacji na podstawie tych kontroli.
+
+## Dalszy krok: PostUpdate i harmonogram renderera
+
+Przy `PBC_CPU_PROFILE=1` rejestrowany jest teraz także `FrameProfilePlugin`.
+Bez tej zmiennej nie dodaje systemów, zasobów ani zależności do harmonogramów.
+
+Nowe zakresy w tym samym logu:
+
+| Zakres | Co obejmuje |
+| --- | --- |
+| `schedule.PostUpdate` | Cały PostUpdate między osobnymi harmonogramami kontrolnymi, m.in. propagację transformacji, widoczność i pracę UI przypisaną do tej fazy. |
+| `schedule.Render` | Cały Render, łącznie z przygotowaniem, render graph, wysłaniem pracy i prezentacją. Nie obejmuje wcześniejszego ExtractSchedule ani oczekiwania na przekazanie render world. |
+| `render.ExtractCommands` | Zastosowanie poleceń ekstrakcji; **nie** czas samego ExtractSchedule. |
+| `render.PrepareAssets`, `render.PrepareMeshes` | Okna przygotowania zasobów/meshów. |
+| `render.PrepareViews_includes_acquire` | Przygotowanie widoków, w tym Bevy `prepare_windows`, które pobiera obraz swapchaina i może czekać. Nie jest to osobny pomiar acquire. |
+| `render.Queue`, `render.PhaseSort`, `render.Prepare` | Kolejkowanie, sortowanie i przygotowanie zasobów renderowania. |
+| `render.Render_includes_submit_present` | Render graph, submission i prezentacja w Bevy `render_system`. Nie jest to osobny pomiar present ani czas wykonania GPU. |
+| `render.Cleanup` | Sprzątanie zasobów w tym secie, bez PostCleanup. |
+
+Timery początku/końca korzystają z zasobów danego świata, a nie thread-local,
+więc migracja systemu między wątkami nie gubi początku pomiaru. Agregacja logów
+nadal odbywa się per-thread kończący zakres, jak w pozostałych sondach.
+
+**Ograniczenie metody:** sondy zestawów są uporządkowane przed/po całym secie.
+Mierzą okno wykonania obejmujące także opóźnienie zaplanowania sondy i potencjalnie
+inną równoległą pracę. Wprowadzają bariery dla systemów tego setu i mają narzut.
+Nie sumować tych okien ani nie utożsamiać ich z wyłącznym czasem danego systemu.
+Pomiar całego PostUpdate/Render daje szerszy kontekst; konieczne jest również
+porównanie FPS bez profilera. Nie zmieniono VSync, trybu prezentacji, limitu FPS
+ani synchronizacji GPU. Nie ma tu jeszcze pomiaru czystego czasu oczekiwania na
+prezentację — duże okno jest wskazówką do profilowania backendu/sterownika.
+
+Uruchom osobno `cpu-empty.log`, `cpu-terrain.log`, `cpu-sky.log` zgodnie z instrukcją
+powyżej. Zapisz 60 sekund stabilnej sceny bez F3/F4, bez poruszania się i bez
+streamingu. Potem porównaj też tryb okienkowy i pełnoekranowy, nie zmieniając
+rozdzielczości ani ustawień renderowania. To test hipotezy o kompozytorze, nie
+potwierdzona poprawka. Nie oczekujemy sumy zakresów równej `frame_interval`, bo
+renderowanie potokowe może nakładać się na pracę kolejnej klatki.
+
+API i lokalizacje etapów sprawdzono w źródłach Bevy 0.20.1. Pełny build i runtime
+pozostają do sprawdzenia w środowisku z zależnościami; `rustfmt` nie zastępuje
+kontroli typów ani wykrywania cykli harmonogramu podczas uruchomienia.
