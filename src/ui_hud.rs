@@ -5302,7 +5302,7 @@ pub fn refresh_hud(
                          GPU: {} ({}) | Usage: {}\n\
                          VRAM: {}\n\
                          Weather: {}\n\
-                         Chunks: Vis {}/{} (Water {}/{}) | Loaded {} | Updating {} | Dirty {}\n\
+                         Chunks: Vis {}/{} (Water {}/{}) | Loaded {} | Empty markers {} | Updating {} | Dirty {}\n\
                          XYZ: {:.1} / {:.1} / {:.1} | Chunk: {}, {} | Biome: {} | {:02}:{:02} ({})\n\
                          HP: {:.0}/20 | Hunger: {:.0}/20 | XP: Lvl {} | Hand: {}",
                         if settings.0.creative {
@@ -5335,6 +5335,7 @@ pub fn refresh_hud(
                         vis_water,
                         tot_water,
                         loaded_chunks,
+                        world.0.known_empty.len(),
                         updating_chunks,
                         dirty_chunks,
                         transform.translation.x,

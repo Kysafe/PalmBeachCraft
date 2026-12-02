@@ -588,14 +588,18 @@ impl ChunkStreamer {
                             if generation != current_generation.load(Ordering::Relaxed) {
                                 continue;
                             }
-                            let mesh = world::build_stream_chunk_mesh(
-                                &data,
-                                &generator,
-                                tile_size,
-                                texture_layout.as_ref(),
-                                simplified,
-                            );
-                            let mesh = PreparedStreamMeshes::new(mesh, mesh_signature, simplified);
+                            let mesh = if data.blocks.iter().all(|b| *b == world::Block::AIR) {
+                                PreparedStreamMeshes { simplified, opaque: None, water: None }
+                            } else {
+                                let mesh = world::build_stream_chunk_mesh(
+                                    &data,
+                                    &generator,
+                                    tile_size,
+                                    texture_layout.as_ref(),
+                                    simplified,
+                                );
+                                PreparedStreamMeshes::new(mesh, mesh_signature, simplified)
+                            };
                             ChunkResult::Generated {
                                 cx,
                                 cz,
@@ -1425,6 +1429,7 @@ fn setup_menu_microscene_chunks(world: &mut VoxelWorld) -> MenuMicroscene {
     const MENU_SCENE_SEEDS: [u64; 1] = [0xC0FFEE];
 
     world.loaded.clear();
+    world.known_empty.clear();
     world.dirty_chunks.clear();
     world.clear_fluid_updates();
     world.seed = MENU_SCENE_SEEDS[scene_index];
@@ -1664,6 +1669,7 @@ pub fn enter_main_menu_microscene(
         commands.entity(entity).despawn();
     }
     world.0.loaded.clear();
+    world.0.known_empty.clear();
     world.0.dirty_chunks.clear();
     streamer.reset();
     entity_map.clear();
@@ -1950,6 +1956,7 @@ pub fn enter_world(
         commands.entity(entity).despawn();
     }
     world.0.loaded.clear();
+    world.0.known_empty.clear();
     world.0.dirty_chunks.clear();
     world.0.clear_fluid_updates();
     streamer.reset();
@@ -1976,8 +1983,9 @@ pub fn enter_world(
                 .unwrap_or_else(|| {
                     save_load::generate_or_load_chunk(Some(&meta.id), &world.0, cx, cz)
                 });
-            world.0.loaded.insert((cx, cz), data);
-            world.0.activate_fluid_updates_in_chunk(cx, cz);
+            if world.0.insert_streamed_chunk(data, session.connected_server.is_none()) {
+                world.0.activate_fluid_updates_in_chunk(cx, cz);
+            }
         }
     }
     lighting::propagate_world(&mut world.0.loaded);
@@ -3182,7 +3190,12 @@ fn stream_chunks(
         entity_map.simplified_chunks.clear();
         entity_map.last_lod_origin = None;
     }
-    if world_changed || entity_map.opaque.is_empty() {
+    // A void (or water-only) view is valid, not a reason to reset streaming
+    // bookkeeping every frame. Recover maps only if real entities need indexing.
+    if world_changed
+        || (entity_map.opaque.is_empty() && !chunk_entities.is_empty())
+        || (entity_map.water.is_empty() && !water_entities.is_empty())
+    {
         entity_map.opaque.clear();
         entity_map.water.clear();
         entity_map.rebuild_queue.clear();
@@ -3274,6 +3287,7 @@ fn stream_chunks(
         entity_map.last_evict_radius = radius;
         entity_map.all_loaded_at = None;
 
+        world.0.known_empty.retain(|&key| chunk_distance_sq(key) <= retain_sq);
         let mut candidates: Vec<_> = world.0.loaded.keys().copied()
             .filter(|&key| chunk_distance_sq(key) > retain_sq)
             .collect();
@@ -3370,7 +3384,7 @@ fn stream_chunks(
                     streamer_mut.pending.remove(&key);
                     let dx = cx - player_cx;
                     let dz = cz - player_cz;
-                    if !world.0.loaded.contains_key(&key)
+                    if !world.0.is_chunk_known(key)
                         && dx * dx + dz * dz <= retain_sq
                         && streamer_mut.ready_set.insert(key)
                     {
@@ -3413,7 +3427,7 @@ fn stream_chunks(
             let dx = r.cx - player_cx;
             let dz = r.cz - player_cz;
             let keep =
-                !world.0.loaded.contains_key(&(r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq;
+                !world.0.is_chunk_known((r.cx, r.cz)) && dx * dx + dz * dz <= retain_sq;
             if !keep {
                 ready_set.remove(&(r.cx, r.cz));
             }
@@ -3452,7 +3466,7 @@ fn stream_chunks(
         let key = (result.cx, result.cz);
         apply_profile.elapsed("generated_ready_wait", result.ready_since);
         streamer.ready_set.remove(&key);
-        if world.0.loaded.contains_key(&key) {
+        if world.0.is_chunk_known(key) {
             apply_profile.count("generated_duplicate_drops", 1);
             continue;
         }
@@ -3467,6 +3481,12 @@ fn stream_chunks(
             data,
             mesh: built,
         } = result;
+        let phase_started = chunk_apply_profile::start();
+        if !world.0.insert_streamed_chunk(data, session.connected_server.is_none()) {
+            apply_profile.elapsed("insert_and_fluid_activation", phase_started);
+            apply_profile.count("generated_empty_markers", 1);
+            continue;
+        }
         let has_water = built.water.is_some();
         if built.simplified {
             entity_map.simplified_chunks.insert(key);
@@ -3474,8 +3494,6 @@ fn stream_chunks(
         if wants_simplified_mesh(dist_sq, lod_radius, built.simplified) != built.simplified {
             entity_map.queue_rebuild(key);
         }
-        let phase_started = chunk_apply_profile::start();
-        world.0.loaded.insert(key, data);
         world.0.activate_fluid_updates_in_chunk(cx, cz);
         apply_profile.elapsed("insert_and_fluid_activation", phase_started);
 
@@ -3834,7 +3852,7 @@ fn stream_chunks(
             let cx = player_cx + dx;
             let cz = player_cz + dz;
             let key = (cx, cz);
-            if !world.0.loaded.contains_key(&key)
+            if !world.0.is_chunk_known(key)
                 && !streamer.pending.contains(&key)
                 && !streamer.ready_set.contains(&key)
             {

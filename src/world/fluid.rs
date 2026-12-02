@@ -365,6 +365,22 @@ mod tests {
     }
 
     #[test]
+    fn water_can_enter_a_previously_sparse_empty_area() {
+        let mut world = VoxelWorld::new(super::super::chunk::SKYBLOCK_SEED, BTreeMap::new());
+        for cx in 20..24 {
+            let data = world.generate_chunk(cx, 20);
+            assert!(!world.insert_streamed_chunk(data, true));
+        }
+        let x = 21 * W as i32 + 8;
+        let z = 20 * W as i32 + 8;
+        assert!(world.set_block_world(x, 3, z, Block::WATER));
+        drain_updates(&mut world);
+        assert!(world.block_at_world(x, 0, z).is_falling_fluid());
+        assert_eq!(world.block_at_world(x + 1, 0, z), Block::AIR);
+        assert!(world.known_empty.contains(&(23, 20)));
+    }
+
+    #[test]
     fn waterfalls_drain_at_world_bottom_without_a_horizontal_puddle() {
         for source in [Block::WATER, Block::LAVA] {
             let mut world = VoxelWorld::new(super::super::chunk::SKYBLOCK_SEED, BTreeMap::new());
