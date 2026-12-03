@@ -75,7 +75,7 @@ pub fn sync_held_rt_light(
         let (level, color) = profile;
         let rgb = Color::srgb(color[0], color[1], color[2]).to_linear();
         let strength = 85_000.0 * (f32::from(level) / 14.0).powi(2);
-        if let Some(material) = materials.get_mut(&assets.material) {
+        if let Some(mut material) = materials.get_mut(&assets.material) {
             material.base_color = Color::WHITE;
             material.emissive = LinearRgba::rgb(rgb.red * strength, rgb.green * strength, rgb.blue * strength);
             material.perceptual_roughness = 0.9;
