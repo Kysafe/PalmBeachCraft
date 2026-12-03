@@ -12,6 +12,7 @@ struct SkyUniform {
     wetness: f32,
     rain: f32,
     rt_mode: u32,
+    classic_clouds: u32,
     enabled: u32,
     profile_level: u32,
     effects: u32,
@@ -207,6 +208,42 @@ fn temporal_reproject(in: FullscreenInput) -> @location(0) vec4<f32> {
     return mix(current, old, history_weight);
 }
 
+// Flat, block-aligned clouds in a world-space plane. Each coarse tile owns a
+// rectangle; checking neighbouring tiles lets the rectangles cross tile edges.
+fn classic_cloud_layer(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32) -> VolumeOutput {
+    if abs(ray.y) < 0.002 {
+        return VolumeOutput(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    let height = 180.0;
+    let travel = (height - origin.y) / ray.y;
+    if travel <= 0.0 || travel >= min(surface_distance, 1800.0) {
+        return VolumeOutput(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    let world = origin + ray * travel;
+    let cell = floor((world.xz + vec2<f32>(sky.time * 1.2, 0.0)) / 12.0);
+    let region = floor(cell / 6.0);
+    var covered = false;
+    for (var dz = -1; dz <= 1; dz++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let tile = region + vec2<f32>(f32(dx), f32(dz));
+            let seed = hash12(tile);
+            if seed > 0.40 - sky.storm * 0.12 {
+                let start = tile * 6.0 + floor(vec2<f32>(hash12(tile + 13.0), hash12(tile + 51.0)) * 3.0);
+                let extent = vec2<f32>(2.0 + floor(hash12(tile + 27.0) * 4.0), 2.0 + floor(hash12(tile + 73.0) * 3.0));
+                covered = covered || (all(cell >= start) && all(cell < start + extent));
+            }
+        }
+    }
+    if !covered {
+        return VolumeOutput(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    let day = mix(vec3<f32>(0.20, 0.24, 0.34), vec3<f32>(0.95, 0.96, 1.0), sky.sun_factor);
+    let color = mix(day, vec3<f32>(0.21, 0.24, 0.29), sky.storm * 0.8)
+        + vec3<f32>(0.5, 0.6, 0.9) * sky.lightning;
+    let alpha = 0.93 * (1.0 - smoothstep(1200.0, 1800.0, travel));
+    return VolumeOutput(vec4<f32>(color * alpha, alpha), vec4<f32>(0.0));
+}
+
 @fragment
 fn integrate(in: FullscreenInput) -> VolumeOutput {
     let ndc = in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
@@ -216,6 +253,9 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
     let delta = endpoint.xyz / endpoint.w - origin;
     let ray = normalize(delta);
     let surface_distance = select(2200.0, length(delta), depth > 0.0);
+    if sky.classic_clouds != 0u {
+        return classic_cloud_layer(origin, ray, surface_distance);
+    }
     if sky.rt_cloud_quality.z > 0.5 {
         return integrate_rt_clouds(origin, ray, surface_distance, in.position.xy);
     }

@@ -218,7 +218,8 @@ fn prepare(
             && settings.profile_level >= 1;
         // W RT pass zostaje nawet przy wyłączonych chmurach: composite rysuje
         // screen-space kałuże i odbicia na mokrym terenie.
-        if (!rt_clouds && !raster_clouds && !rt_mode) || prepass.depth_only_view().is_none() {
+        if (!rt_clouds && !raster_clouds && !rt_mode && settings.classic_clouds == 0)
+            || prepass.depth_only_view().is_none() {
             commands.entity(entity).remove::<CloudTarget>();
             continue;
         }

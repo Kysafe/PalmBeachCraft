@@ -136,6 +136,14 @@ impl ShaderProfile {
 
 #[cfg(test)]
 #[test]
+fn voxel_normal_maps_do_not_change_the_shadow_bias_normal() {
+    let shader = include_str!("../assets/shaders/voxel_shader.wesl");
+    assert!(!shader.contains("pbr_input.world_normal ="));
+    assert!(shader.contains("pbr_input.N = bumped;"));
+}
+
+#[cfg(test)]
+#[test]
 fn selecting_a_shader_preset_restores_managed_tuning_and_clears_custom() {
     use crate::settings::{GameSettings, ShaderEffect, ShadowBudget};
     let mut settings = GameSettings { shader_profile_custom: true, cloud_density: 200, ..Default::default() };

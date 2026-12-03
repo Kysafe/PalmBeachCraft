@@ -148,7 +148,7 @@ fn needs_depth_prepass(
     mode: RenderEngineMode,
     ffx_temporal: bool,
 ) -> bool {
-    if mode.uses_solari_gi() || ffx_temporal {
+    if settings.classic_clouds || mode.uses_solari_gi() || ffx_temporal {
         return true;
     }
 
@@ -802,6 +802,16 @@ fn reset_fsr_temporal_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_clouds_request_depth_even_without_shader_pack() {
+        let mut settings = GameSettings::default();
+        settings.shaders_enabled = false;
+        assert!(!needs_depth_prepass(&settings, RenderEngineMode::Raster, false));
+        settings.classic_clouds = true;
+        assert!(needs_depth_prepass(&settings, RenderEngineMode::Raster, false));
+        assert!(needs_depth_prepass(&settings, RenderEngineMode::Raytracing, false));
+    }
 
     #[test]
     fn only_ray_tracing_modes_require_hardware_rt() {

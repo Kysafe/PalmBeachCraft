@@ -868,6 +868,8 @@ pub struct GameSettings {
     pub cloud_perlin: u8,
     pub cloud_density: u8,
     pub cloud_density_threshold: u8,
+    /// Render a simple blocky 2D cloud layer instead of volumetric clouds.
+    pub classic_clouds: bool,
     /// Dedicated volumetric cloud settings used only by the Solari RT renderer.
     pub rt_clouds_enabled: bool,
     pub rt_cloud_base: u16,
@@ -965,6 +967,7 @@ impl Default for GameSettings {
             cloud_perlin: 28,
             cloud_density: 75,
             cloud_density_threshold: 55,
+            classic_clouds: false,
             rt_clouds_enabled: true,
             rt_cloud_base: 220,
             rt_cloud_top: 300,
@@ -1482,6 +1485,15 @@ fn sanitize_volume(val: f32, default: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_clouds_persist_and_old_settings_default_to_volumetric() {
+        let mut settings: GameSettings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.classic_clouds);
+        settings.classic_clouds = true;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<GameSettings>(&saved).unwrap().classic_clouds);
+    }
 
     #[test]
     fn old_settings_keep_existing_render_quality_and_post_effects() {
