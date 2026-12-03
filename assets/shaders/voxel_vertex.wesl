@@ -1,4 +1,4 @@
-import super::voxel_common::VoxelShaderUniform;
+import super::voxel_common::{VoxelShaderUniform, voxel_is_plant_band, voxel_is_leaf_band};
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::globals;
@@ -51,9 +51,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         let wave_time = select(globals.time, 0.0, freeze);
 
         @if(VERTEX_UVS_B) {
-            if !freeze && effect_enabled(12u) && vertex.uv_b.y > 3.5 {
+            if !freeze && effect_enabled(12u) && voxel_is_leaf_band(vertex.uv_b.y) {
                 swayed_pos = sway_leaves_pos(world_pos, globals.time);
-            } else if !freeze && effect_enabled(12u) && vertex.uv_b.y > 1.5 {
+            } else if !freeze && effect_enabled(12u) && voxel_is_plant_band(vertex.uv_b.y) {
                 let local_h = fract(vertex.position.y);
                 if local_h > 0.1 {
                     let t = globals.time;
@@ -63,7 +63,9 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
                     swayed_pos.x += sway_x * local_h;
                     swayed_pos.z += sway_z * local_h;
                 }
-            } else if shader_cfg.is_water != 0u && effect_enabled(9u) && vertex.position.y < 127.0 && fract(vertex.position.y) > 0.01 {
+            } else if shader_cfg.is_water != 0u && shader_cfg.rt_mode == 0u
+                && vertex.uv_b.y < 1.5 && effect_enabled(9u)
+                && vertex.position.y < 127.0 && fract(vertex.position.y) > 0.01 {
                 swayed_pos.y += water_wave_height(world_pos.xz, wave_time, shader_cfg.water_wave_strength);
             }
         }

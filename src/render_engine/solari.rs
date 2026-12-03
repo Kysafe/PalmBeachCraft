@@ -34,6 +34,70 @@ pub struct TorchRtLight;
 #[derive(Component)]
 pub struct RtBvhProxy;
 
+/// Invisible raster proxy, but a real emissive area light in Solari's TLAS.
+#[derive(Component)]
+struct HeldRtEmitter;
+
+struct HeldRtAssets {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+    profile: Option<(u8, [f32; 3])>,
+}
+
+/// Solari samples emissive meshes and directional lights, not Bevy PointLight.
+/// Keep a small emissive mesh at the held light's world position for RT GI.
+pub fn sync_held_rt_light(
+    mut commands: Commands,
+    inventory: Res<crate::InventoryState>,
+    held_light: Query<(&PointLight, &Transform), (With<crate::player::HeldTorchLight>, Without<HeldRtEmitter>)>,
+    mut emitter: Query<(Entity, &mut Transform), (With<HeldRtEmitter>, Without<crate::player::HeldTorchLight>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut assets: Local<Option<HeldRtAssets>>,
+) {
+    let active = super::rt_active()
+        && held_light.single().is_ok_and(|(light, _)| light.intensity > 0.0);
+    let profile = inventory.inventory.selected_item()
+        .and_then(|item| crate::lighting::held_light_profile(&item.id));
+    let Some(profile) = profile.filter(|_| active) else {
+        for (entity, _) in &mut emitter {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    let Ok((_, held_transform)) = held_light.single() else { return; };
+    let assets = assets.get_or_insert_with(|| HeldRtAssets {
+        mesh: meshes.add(build_emitter_box_mesh(Vec3::splat(0.14))),
+        material: materials.add(StandardMaterial::default()),
+        profile: None,
+    });
+    if assets.profile != Some(profile) {
+        let (level, color) = profile;
+        let rgb = Color::srgb(color[0], color[1], color[2]).to_linear();
+        let strength = 85_000.0 * (f32::from(level) / 14.0).powi(2);
+        if let Some(material) = materials.get_mut(&assets.material) {
+            material.base_color = Color::WHITE;
+            material.emissive = LinearRgba::rgb(rgb.red * strength, rgb.green * strength, rgb.blue * strength);
+            material.perceptual_roughness = 0.9;
+        }
+        assets.profile = Some(profile);
+    }
+    if let Ok((_, mut transform)) = emitter.single_mut() {
+        if transform.translation != held_transform.translation {
+            transform.translation = held_transform.translation;
+        }
+    } else {
+        commands.spawn((
+            HeldRtEmitter,
+            Mesh3d(assets.mesh.clone()),
+            RaytracingMesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.material.clone()),
+            Transform::from_translation(held_transform.translation),
+            Visibility::Hidden,
+        ));
+    }
+}
+
 pub fn solari_lighting_for(
     mode: RenderEngineMode,
     quality: crate::settings::SolariQuality,
@@ -597,10 +661,19 @@ pub fn reset_camera_history(
     *last_world = world;
 }
 
-/// Sky-fill intensity per lux of key-light illuminance. Tuned so shadowed
-/// surfaces land at roughly 20–30% of sun-lit brightness instead of pure
-/// black (Solari fills indirect light only from the environment map).
-const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.18;
+/// Solari samples the environment on ray misses, so this controls actual
+/// indirect sky light rather than applying a screen-space brightness lift.
+const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.32;
+
+fn sky_environment_intensity(key_lux: f32, sun_factor: f32, storm: f32, lightning: f32, ambient: f32) -> f32 {
+    // The directional light is already dimmed by the weather system. Avoid
+    // applying a second heavy storm penalty to GI, but retain overcast contrast.
+    let sky_fill = (key_lux.max(0.0) * SKY_ENV_INTENSITY_PER_LUX
+        + sun_factor.clamp(0.0, 1.0) * 300.0)
+        * (1.0 - storm.clamp(0.0, 1.0) * 0.35);
+    (sky_fill * ambient.clamp(0.0, 2.0) + lightning.clamp(0.0, 1.0) * 1800.0)
+        .clamp(0.0, 6000.0)
+}
 
 /// Keeps a hemispherical sky-gradient `EnvironmentMapLight` on the Solari
 /// camera. Solari GI rays that miss geometry sample this map — without it the
@@ -617,7 +690,7 @@ pub fn update_sky_environment_light(
     lights: Query<&DirectionalLight>,
     solari_cameras: Query<Entity, (With<Camera3d>, With<SolariLighting>)>,
     env_cameras: Query<Entity, (With<Camera3d>, With<EnvironmentMapLight>)>,
-    mut last_refresh: Local<Option<(f32, bool, f32, f32, f32)>>,
+    mut last_refresh: Local<Option<(f32, bool, f32, f32, f32, f32)>>,
 ) {
     let in_menu = session.screen != crate::AppScreen::Playing;
 
@@ -638,13 +711,19 @@ pub fn update_sky_environment_light(
             * f32::from(settings.0.storm_darkening.min(100)) / 100.0
     };
     let lightning = if in_menu { 0.0 } else { weather.lightning() };
+    let ambient = if settings.0.ambient_light.is_finite() {
+        settings.0.ambient_light.clamp(0.0, 2.0)
+    } else {
+        1.0
+    };
     let now = time.elapsed_secs();
     let needs_refresh = match *last_refresh {
-        Some((factor, menu, at, old_storm, old_lightning)) => {
+        Some((factor, menu, at, old_storm, old_lightning, old_ambient)) => {
             menu != in_menu
                 || (factor - sun_factor).abs() > 0.01
                 || (storm - old_storm).abs() > 0.02
                 || (lightning - old_lightning).abs() > 0.02
+                || (ambient - old_ambient).abs() > 0.01
                 || (now - at) > 1.0
         }
         None => true,
@@ -652,7 +731,7 @@ pub fn update_sky_environment_light(
     if !needs_refresh {
         return;
     }
-    *last_refresh = Some((sun_factor, in_menu, now, storm, lightning));
+    *last_refresh = Some((sun_factor, in_menu, now, storm, lightning, ambient));
 
     let (horizon, zenith) = crate::sky::sky_colors(sun_factor);
     let (horizon, zenith) = if in_menu {
@@ -674,13 +753,28 @@ pub fn update_sky_environment_light(
     let ground = Color::linear_rgb(h.x * 0.30, h.y * 0.30, h.z * 0.34);
 
     let key_illuminance = lights.iter().map(|l| l.illuminance).fold(0.0_f32, f32::max);
-    let intensity = (key_illuminance * SKY_ENV_INTENSITY_PER_LUX * (1.0 - storm * 0.78)
-        + lightning * 1800.0)
-        .clamp(0.5, 6000.0);
+    let intensity = sky_environment_intensity(key_illuminance, sun_factor, storm, lightning, ambient);
 
     let env = EnvironmentMapLight::hemispherical_gradient(&mut images, zenith, horizon, ground)
         .with_intensity(intensity);
     for cam in &solari_cameras {
         commands.entity(cam).insert(env.clone());
+    }
+}
+
+#[cfg(test)]
+mod sky_fill_tests {
+    use super::sky_environment_intensity;
+
+    #[test]
+    fn sky_fill_is_brighter_by_day_but_preserves_weather_and_night() {
+        let clear = sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 1.0);
+        let storm = sky_environment_intensity(8000.0 * (1.0 - 0.85 * 0.78), 1.0, 0.85, 0.0, 1.0);
+        let night = sky_environment_intensity(95.0, 0.0, 0.0, 0.0, 1.0);
+        assert!(clear > 8000.0 * 0.18);
+        assert!(storm < clear * 0.6);
+        assert!(night < clear * 0.05);
+        assert_eq!(sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 0.0), 0.0);
+        assert!(sky_environment_intensity(8000.0, 1.0, 0.0, 1.0, 1.0) > clear);
     }
 }

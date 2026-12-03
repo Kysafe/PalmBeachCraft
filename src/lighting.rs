@@ -44,7 +44,8 @@ pub fn block_emission(b: Block) -> u8 {
             "glowstone" | "sea_lantern" | "shroomlight" | "jack_o_lantern" | "lantern"
             | "campfire" | "beacon" => 15,
             "end_rod" => 14,
-            "soul_lantern" | "soul_campfire" | "crying_obsidian" => 10,
+            "soul_torch" | "soul_lantern" | "soul_campfire" | "crying_obsidian" => 10,
+            "redstone_torch" => 7,
             "glow_lichen" => 7,
             "magma_block" => 3,
             id if id.ends_with("_froglight") => 15,
@@ -54,6 +55,27 @@ pub fn block_emission(b: Block) -> u8 {
     } else {
         0
     }
+}
+
+/// Light carried by an inventory item, using the same emission levels as placed blocks.
+/// Filled lava buckets are the one light source that is not itself a placeable block.
+pub fn held_light_profile(item_id: &str) -> Option<(u8, [f32; 3])> {
+    let id = item_id.rsplit(':').next().unwrap_or(item_id);
+    let block = Block::from_item_id(id).or_else(|| Block::from_bucket_item(id))?;
+    let level = block_emission(block);
+    if level == 0 {
+        return None;
+    }
+    let color = match id {
+        "soul_torch" | "soul_lantern" | "soul_campfire" => [0.22, 0.55, 1.0],
+        "sea_lantern" | "beacon" | "verdant_froglight" => [0.45, 0.92, 0.82],
+        "pearlescent_froglight" | "crying_obsidian" => [0.65, 0.35, 1.0],
+        "glow_lichen" => [0.55, 0.85, 0.28],
+        "redstone_torch" | "redstone_ore" | "deepslate_redstone_ore" => [1.0, 0.18, 0.08],
+        "lava_bucket" | "magma_block" | "shroomlight" => [1.0, 0.42, 0.12],
+        _ => [1.0, 0.73, 0.42],
+    };
+    Some((level, color))
 }
 
 #[inline]
@@ -559,6 +581,26 @@ pub fn day_factor(time_seconds: f32, day_length: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_sources_follow_block_emission_and_non_sources_are_dark() {
+        for id in ["torch", "minecraft:glowstone", "sea_lantern", "soul_torch", "redstone_torch", "magma_block", "lava_bucket"] {
+            assert!(held_light_profile(id).is_some(), "{id} should emit light");
+        }
+        assert_eq!(held_light_profile("lava_bucket").unwrap().0, 15);
+        assert_eq!(held_light_profile("soul_torch").unwrap().0, 10);
+        assert_eq!(held_light_profile("redstone_torch").unwrap().0, 7);
+        assert!(held_light_profile("stone").is_none());
+        assert!(held_light_profile("water_bucket").is_none());
+        for info in crate::world::GENERATED_BLOCKS.iter() {
+            if let Some(block) = Block::from_item_id(info.item_id) {
+                let level = block_emission(block);
+                if level > 0 {
+                    assert_eq!(held_light_profile(info.item_id).unwrap().0, level, "{}", info.item_id);
+                }
+            }
+        }
+    }
 
     #[test]
     fn streaming_border_light_propagates_across_both_directions() {

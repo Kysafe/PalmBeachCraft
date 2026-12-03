@@ -1005,6 +1005,7 @@ pub enum OptionId {
     RtFx(RtFxOption),
     SunshaftsSamples,
     SunshaftsBlur,
+    ClassicClouds,
     CloudVoronoi,
     CloudPerlin,
     CloudDensity,
@@ -1053,6 +1054,10 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
     let lang = s.ui_language();
     let mode = s.render_engine_mode();
     let compatibility = mode == RenderEngineMode::UltraPerformance;
+    if s.classic_clouds && matches!(id, RtCloud(_) | CloudVoronoi | CloudPerlin | CloudDensity | CloudThreshold
+        | ShaderEffect(crate::settings::ShaderEffect::Clouds | crate::settings::ShaderEffect::CloudHaze)) {
+        return Some(tr(lang, "Only used by volumetric clouds.", "Dotyczy tylko chmur wolumetrycznych."));
+    }
     if id == Resolution && s.fullscreen {
         return Some(tr(lang,
             "Borderless fullscreen uses the primary display resolution.",
@@ -2574,6 +2579,7 @@ pub fn setup_ui(
                 (
                     SettingsTab::Clouds,
                     vec![
+                        OptionId::ClassicClouds,
                         OptionId::ShaderEffect(ShaderEffect::Clouds),
                         OptionId::ShaderEffect(ShaderEffect::CloudHaze),
                         OptionId::CloudVoronoi,
@@ -6598,6 +6604,8 @@ fn format_option_label(
             tr(lang, "Cloud Perlin detail", "Detal Perlina"),
             s.cloud_perlin
         ),
+        OptionId::ClassicClouds => format!("{}: {}", tr(lang, "Cloud style", "Styl chmur"),
+            if s.classic_clouds { tr(lang, "Classic 2D", "Klasyczne 2D") } else { tr(lang, "Volumetric", "Wolumetryczne") }),
         OptionId::CloudDensity => format!(
             "{}: {}%",
             tr(lang, "Cloud density", "Gestosc chmur"),
@@ -7383,6 +7391,7 @@ pub fn options_actions(
                             };
                         }
                     },
+                    OptionId::ClassicClouds => draft.classic_clouds = !draft.classic_clouds,
                     OptionId::CloudVoronoi => {
                         let levels = [0, 14, 28, 50, 75, 100];
                         let index = levels
@@ -8615,6 +8624,9 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "0% — ignores the fine noise in the cloud shape.\n14 / 28 / 50 / 75 / 100% — adds more irregularity. The noise is sampled even at 0%, so this is not a direct GPU quality slider.",
             "0% — drobny szum nie wpływa na kształt chmur.\n14 / 28 / 50 / 75 / 100% — coraz więcej nieregularności. Shader pobiera próbki szumu także przy 0%, więc to nie jest bezpośrednia regulacja kosztu GPU.",
         ),
+        OptionId::ClassicClouds => tr(lang,
+            "Classic 2D replaces volumetric clouds with a simple blocky layer in Voxel and RT, even with shaders off. Volumetric restores the existing cloud settings.",
+            "Klasyczne 2D zastępują chmury wolumetryczne prostą kanciastą warstwą w Voxel i RT, także przy wyłączonych shaderach. Tryb wolumetryczny przywraca poprzednie ustawienia."),
         OptionId::CloudDensity => tr(lang, "25–200%: low makes clouds thinner, high makes them more opaque. 100% is the default. Cost can vary with coverage; it is not a quality preset.", "25–200%: niskie wartości dają cieńsze chmury, wysokie zwiększają ich nieprzezroczystość. 100% to domyślna gęstość. Koszt może zależeć od pokrycia, to nie preset jakości."),
         OptionId::RainDensity => tr(lang,
             "0% — disables rain. 50 / 100 / 150 / 200% — adjusts the number of spatial rain drops around the camera. Higher density costs more GPU time.",

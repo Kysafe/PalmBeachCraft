@@ -8,6 +8,7 @@
 mod fsr_context_policy;
 pub mod bsl_post;
 pub mod cloud_post;
+mod rain_exposure;
 pub mod environment_textures;
 pub mod ffx_vk;
 pub mod fsr;
@@ -147,7 +148,7 @@ fn needs_depth_prepass(
     mode: RenderEngineMode,
     ffx_temporal: bool,
 ) -> bool {
-    if mode.uses_solari_gi() || ffx_temporal {
+    if settings.classic_clouds || mode.uses_solari_gi() || ffx_temporal {
         return true;
     }
 
@@ -232,7 +233,10 @@ impl Plugin for RenderEnginePlugin {
                 Update,
                 (
                     solari::reset_camera_history.after(sync_post_settings),
-                    solari::update_sky_environment_light.after(sync_post_settings),
+                    solari::sync_held_rt_light.after(crate::player::update_held_torch_light),
+                    solari::update_sky_environment_light
+                        .after(sync_post_settings)
+                        .after(crate::update_day_night),
                 ),
             );
         }
@@ -798,6 +802,16 @@ fn reset_fsr_temporal_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_clouds_request_depth_even_without_shader_pack() {
+        let mut settings = GameSettings::default();
+        settings.shaders_enabled = false;
+        assert!(!needs_depth_prepass(&settings, RenderEngineMode::Raster, false));
+        settings.classic_clouds = true;
+        assert!(needs_depth_prepass(&settings, RenderEngineMode::Raster, false));
+        assert!(needs_depth_prepass(&settings, RenderEngineMode::Raytracing, false));
+    }
 
     #[test]
     fn only_ray_tracing_modes_require_hardware_rt() {

@@ -12,6 +12,7 @@ struct SkyUniform {
     wetness: f32,
     rain: f32,
     rt_mode: u32,
+    classic_clouds: u32,
     enabled: u32,
     profile_level: u32,
     effects: u32,

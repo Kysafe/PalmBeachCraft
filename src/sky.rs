@@ -29,6 +29,7 @@ pub struct SkyUniform {
     pub rain: f32,
     /// 1 gdy aktywny jest renderer Solari RT/PT.
     pub rt_mode: u32,
+    pub classic_clouds: u32,
     pub enabled: u32,
     pub profile_level: u32,
     pub effects: u32,
@@ -55,6 +56,7 @@ impl Default for SkyUniform {
             wetness: 0.0,
             rain: 0.0,
             rt_mode: 0,
+            classic_clouds: 0,
             enabled: 1,
             profile_level: 2,
             effects: u32::MAX,
@@ -207,6 +209,7 @@ pub fn update_sky_dome(
         wetness: if rt_active { weather.wetness() } else { 0.0 },
         rain: weather.intensity,
         rt_mode: u32::from(rt_active),
+        classic_clouds: u32::from(settings.0.classic_clouds),
         enabled: u32::from(effects != 0),
         profile_level,
         effects,
@@ -230,7 +233,7 @@ pub fn update_sky_dome(
         rt_cloud_quality: Vec4::new(
             f32::from(settings.0.rt_cloud_steps),
             f32::from(settings.0.rt_cloud_shadow_strength) / 100.0,
-            if settings.0.rt_clouds_enabled && crate::render_engine::rt_active() {
+            if settings.0.rt_clouds_enabled && rt_active && !settings.0.classic_clouds {
                 1.0
             } else {
                 0.0

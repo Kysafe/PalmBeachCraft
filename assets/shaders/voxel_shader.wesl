@@ -431,8 +431,9 @@ fn fragment(
             if effect_enabled(8u) || rt_mode {
                 perturbed_n = water_normal_map(wp, pbr_input.N, t);
             }
+            // Keep world_normal geometric: Bevy uses it for shadow-map bias.
+            // Only the BRDF normal should follow the animated water normal map.
             pbr_input.N = perturbed_n;
-            pbr_input.world_normal = perturbed_n;
 
             let ndotv = clamp(dot(perturbed_n, pbr_input.V), 0.0, 1.0);
             // Fotorealistyczna woda: F0 0.02 (IOR 1.33). W RT zostawiamy
@@ -536,8 +537,10 @@ fn fragment(
                 let fade = 1.0 - smoothstep(28.0, 72.0, cam_dist);
                 let strength = select(0.55, 0.85, shader_cfg.profile_level >= 2u) * fade;
                 let bumped = normalize(voxel_tbn(in.world_normal) * normalize(vec3<f32>(n_tex.xy * strength, max(n_tex.z, 0.2))));
+                // Shadow bias must use the original flat face normal. Feeding
+                // the normal-map detail into world_normal causes shadow acne
+                // and stripes that follow the texture.
                 pbr_input.N = bumped;
-                pbr_input.world_normal = bumped;
             }
 
             if effect_enabled(23u) {
@@ -568,7 +571,6 @@ fn fragment(
                     // Lekkie pofałdowanie tafli deszczem
                     let puddle_n = normalize(pbr_input.N + vec3<f32>(rain_ripple * 2.0, 0.0, rain_ripple * 1.5));
                     pbr_input.N = normalize(mix(pbr_input.N, puddle_n, puddle_factor * 0.3));
-                    pbr_input.world_normal = pbr_input.N;
                     overdrive_puddle = puddle_factor;
                     overdrive_puddle_n = pbr_input.N;
                 } else {
