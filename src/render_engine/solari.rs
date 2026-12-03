@@ -32,7 +32,10 @@ pub struct RtMaterials {
 // A buried emitter is shadowed by the torch itself in the ray-traced scene.
 const TORCH_RT_EMITTER_HEIGHT: f32 = 0.73;
 const TORCH_RT_EMITTER_SIZE_Y: f32 = 0.16;
-const TORCH_RT_STRENGTH_MULTIPLIER: f32 = 4.0;
+const HELD_RT_STRENGTH_MULTIPLIER: f32 = 4.0;
+// Placed emitters are small area lights. More radiance increases their useful
+// reach without changing the held light or adding an unshadowed ambient term.
+const PLACED_TORCH_RT_STRENGTH_MULTIPLIER: f32 = 12.0;
 
 #[derive(Component)]
 pub struct TorchRtLight;
@@ -80,7 +83,7 @@ pub(super) fn sync_held_rt_light(
     if assets.profile != Some(profile) {
         let (level, color) = profile;
         let rgb = Color::srgb(color[0], color[1], color[2]).to_linear();
-        let strength = 85_000.0 * TORCH_RT_STRENGTH_MULTIPLIER * (f32::from(level) / 14.0).powi(2);
+        let strength = 85_000.0 * HELD_RT_STRENGTH_MULTIPLIER * (f32::from(level) / 14.0).powi(2);
         if let Some(mut material) = materials.get_mut(&assets.material) {
             material.base_color = Color::WHITE;
             material.emissive = LinearRgba::rgb(rgb.red * strength, rgb.green * strength, rgb.blue * strength);
@@ -393,9 +396,9 @@ fn build_rt_materials(
             // Increase emitted radiance, keeping the warm color and physical
             // distance falloff. The separate emitter is above the torch mesh.
             emissive: LinearRgba::rgb(
-                85_000.0 * TORCH_RT_STRENGTH_MULTIPLIER,
-                47_000.0 * TORCH_RT_STRENGTH_MULTIPLIER,
-                14_000.0 * TORCH_RT_STRENGTH_MULTIPLIER,
+                85_000.0 * PLACED_TORCH_RT_STRENGTH_MULTIPLIER,
+                47_000.0 * PLACED_TORCH_RT_STRENGTH_MULTIPLIER,
+                14_000.0 * PLACED_TORCH_RT_STRENGTH_MULTIPLIER,
             ),
             perceptual_roughness: 0.9,
             opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
@@ -676,8 +679,11 @@ const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.85;
 fn sky_environment_intensity(key_lux: f32, sun_factor: f32, storm: f32, lightning: f32, ambient: f32) -> f32 {
     // The directional light is already dimmed by the weather system. Avoid
     // applying a second heavy storm penalty to GI, but retain overcast contrast.
-    let sky_fill = (key_lux.max(0.0) * SKY_ENV_INTENSITY_PER_LUX
-        + sun_factor.clamp(0.0, 1.0) * 300.0)
+    let day = sun_factor.clamp(0.0, 1.0);
+    // A modest daytime-only lift keeps tree shade readable without making
+    // moonlit nights or enclosed spaces artificially bright.
+    let sky_fill = (key_lux.max(0.0) * (SKY_ENV_INTENSITY_PER_LUX + day * 0.15)
+        + day * 300.0)
         * (1.0 - storm.clamp(0.0, 1.0) * 0.35);
     (sky_fill * ambient.clamp(0.0, 2.0) + lightning.clamp(0.0, 1.0) * 1800.0)
         .clamp(0.0, 11000.0)
@@ -777,19 +783,20 @@ pub fn update_sky_environment_light(
 fn torch_rt_emitter_is_above_torch_geometry() {
     assert!(TORCH_RT_EMITTER_HEIGHT - TORCH_RT_EMITTER_SIZE_Y * 0.5 > 10.0 / 16.0);
     assert!(TORCH_RT_EMITTER_HEIGHT + TORCH_RT_EMITTER_SIZE_Y * 0.5 < 1.0);
-    assert!(TORCH_RT_STRENGTH_MULTIPLIER > 1.0);
+    assert!(PLACED_TORCH_RT_STRENGTH_MULTIPLIER > HELD_RT_STRENGTH_MULTIPLIER);
 }
 
 #[cfg(test)]
 mod sky_fill_tests {
-    use super::sky_environment_intensity;
+    use super::{sky_environment_intensity, SKY_ENV_INTENSITY_PER_LUX};
 
     #[test]
     fn sky_fill_is_brighter_by_day_but_preserves_weather_and_night() {
         let clear = sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 1.0);
         let storm = sky_environment_intensity(8000.0 * (1.0 - 0.85 * 0.78), 1.0, 0.85, 0.0, 1.0);
         let night = sky_environment_intensity(95.0, 0.0, 0.0, 0.0, 1.0);
-        assert!(clear > 8000.0 * 0.80);
+        assert!(clear > 8000.0);
+        assert!((night - 95.0 * SKY_ENV_INTENSITY_PER_LUX).abs() < 0.001);
         assert!(clear < 11000.0);
         assert!(storm < clear * 0.6);
         assert!(night < clear * 0.05);
