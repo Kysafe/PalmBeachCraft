@@ -4135,20 +4135,21 @@ pub fn layout_compact_inventory(
     let layout = crate::inventory_layout::inventory_layout(
         window.width() / factor, window.height() / factor, state.catalog_collapsed,
     );
+    let _cpu_span = crate::cpu_profile::span("layout_compact_inventory");
     for (mut node, workspace, card, dock, toggle, recipes, recipes_button) in &mut nodes {
         if workspace.is_some() {
-            node.right = Val::Px(layout.reserved_right);
+            set_right_if_changed(&mut node, Val::Px(layout.reserved_right));
         } else if card.is_some() {
-            node.width = Val::Px(layout.card_width);
-            node.max_height = Val::Px(layout.card_max_height);
+            set_width_if_changed(&mut node, Val::Px(layout.card_width));
+            set_max_height_if_changed(&mut node, Val::Px(layout.card_max_height));
         } else if dock.is_some() {
-            node.width = Val::Px(layout.dock_width);
+            set_width_if_changed(&mut node, Val::Px(layout.dock_width));
         } else if toggle.is_some() {
-            node.right = Val::Px(if state.catalog_collapsed {8.0} else {layout.dock_width + 8.0});
+            set_right_if_changed(&mut node, Val::Px(if state.catalog_collapsed {8.0} else {layout.dock_width + 8.0}));
         } else if recipes.is_some() {
-            node.display = if state.quick_recipes_open && !settings.0.creative {Display::Flex} else {Display::None};
+            set_display_if_changed(&mut node, if state.quick_recipes_open && !settings.0.creative {Display::Flex} else {Display::None});
         } else if recipes_button.is_some() {
-            node.display = if settings.0.creative {Display::None} else {Display::Flex};
+            set_display_if_changed(&mut node, if settings.0.creative {Display::None} else {Display::Flex});
         }
     }
     for mut text in &mut toggle_text {
@@ -4968,6 +4969,18 @@ fn set_text_if_changed(text: &mut Mut<Text>, next: &str) {
     }
 }
 
+// Accept Mut<Node>, not &mut Node or &mut Val: obtaining the latter
+// before the comparison would already trigger Bevy change detection.
+fn set_width_if_changed(node: &mut Mut<Node>, next: Val) {
+    if node.width != next { node.width = next; }
+}
+fn set_right_if_changed(node: &mut Mut<Node>, next: Val) {
+    if node.right != next { node.right = next; }
+}
+fn set_max_height_if_changed(node: &mut Mut<Node>, next: Val) {
+    if node.max_height != next { node.max_height = next; }
+}
+
 fn set_display_if_changed(node: &mut Mut<Node>, next: Display) {
     if node.display != next {
         node.display = next;
@@ -4988,6 +5001,7 @@ fn set_border_if_changed(border: &mut Mut<BorderColor>, next: Color) {
 
 #[derive(SystemParam)]
 pub struct HudReadContext<'w, 's> {
+    mc_ui: Res<'w, crate::ui_mc::McUiState>,
     settings: Res<'w, RuntimeSettings>,
     session: Res<'w, GameSession>,
     menu: Res<'w, MenuState>,
@@ -5047,6 +5061,7 @@ pub fn refresh_hud(
 ) {
     let _cpu_span = crate::cpu_profile::span("refresh_hud");
     let HudReadContext {
+        mc_ui,
         settings,
         session,
         menu,
@@ -5200,8 +5215,18 @@ pub fn refresh_hud(
     let opt_lang = opt_view.ui_language();
     let effective_lang = if menu.options_open { opt_lang } else { lang };
 
+    // Modern panels also contain OptionValue nodes. Refresh immediately on
+    // opening either UI; do not allocate option strings during normal gameplay.
+    let options_visible = menu.options_open || mc_ui.panel.is_some();
     // Update all DynamicText nodes in a single query pass
     for (tag, mut text, text_color) in &mut texts {
+        if !options_visible && matches!(*tag,
+            DynamicText::OptionValue(_) | DynamicText::OptionImpact(_)
+            | DynamicText::GraphicsChunkStatus | DynamicText::GraphicsSolariMode
+            | DynamicText::OptionsRestartNotice | DynamicText::UpscalingFooter
+        ) {
+            continue;
+        }
         match *tag {
             DynamicText::HudInfo => {
                 if session.screen != AppScreen::Playing {
@@ -5911,7 +5936,7 @@ pub fn refresh_hud(
     }
     if let Ok(mut xp_node) = panels.xp_fill.single_mut() {
         let pct = (player.xp_progress.clamp(0.0, 1.0)) * 100.0;
-        xp_node.width = Val::Percent(pct);
+        set_width_if_changed(&mut xp_node, Val::Percent(pct));
     }
 
     // Mining bar
@@ -9083,6 +9108,53 @@ mod tests {
         parse_seed, CatalogCategory,
     };
     use crate::inventory_crafting::{ItemStack, Recipe};
+
+    #[test]
+    fn unchanged_layout_values_do_not_mark_node_changed() {
+        use super::*;
+        let mut world = World::new();
+        let entity = world.spawn(Node {
+            width: Val::Px(120.0), right: Val::Px(8.0),
+            max_height: Val::Px(400.0), display: Display::None, ..default()
+        }).id();
+        world.clear_trackers();
+        {
+            let mut node = world.get_mut::<Node>(entity).unwrap();
+            set_width_if_changed(&mut node, Val::Px(120.0));
+            set_right_if_changed(&mut node, Val::Px(8.0));
+            set_max_height_if_changed(&mut node, Val::Px(400.0));
+            set_display_if_changed(&mut node, Display::None);
+            assert!(!node.is_changed());
+            set_width_if_changed(&mut node, Val::Percent(50.0));
+            assert!(node.is_changed());
+            assert_eq!(node.width, Val::Percent(50.0));
+        }
+        world.clear_trackers();
+        let mut node = world.get_mut::<Node>(entity).unwrap();
+        set_width_if_changed(&mut node, Val::Percent(50.0));
+        assert!(!node.is_changed(), "unchanged XP percentage must not dirty layout");
+    }
+
+    #[test]
+    fn compact_layout_is_idle_until_inputs_change() {
+        use super::*;
+        let mut app = App::new();
+        app.init_resource::<UiScale>()
+            .init_resource::<InventoryUiState>()
+            .insert_resource(RuntimeSettings(GameSettings::default()))
+            .add_systems(Update, layout_compact_inventory);
+        let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+        let card = app.world_mut().spawn((Node::default(), CompactInventoryCard)).id();
+        app.update();
+        app.world_mut().clear_trackers();
+        app.update();
+        // Use a separate query after the system, without taking a mutable Node.
+        assert!(!app.world().get_entity(card).unwrap().get_ref::<Node>().unwrap().is_changed());
+        let before = app.world().get::<Node>(card).unwrap().max_height;
+        app.world_mut().get_mut::<Window>(window).unwrap().resolution.set(1920.0, 500.0);
+        app.update();
+        assert_ne!(app.world().get::<Node>(card).unwrap().max_height, before);
+    }
 
     #[test]
     #[allow(deprecated)]

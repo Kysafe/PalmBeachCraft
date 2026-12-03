@@ -614,6 +614,11 @@ pub(super) fn finish_requested(
     let directory = std::path::Path::new("benchmark-results");
     let report_path = directory.join(&filename);
     let mut report = build_report(&benchmark, &scene.settings.0, &telemetry, timestamp_ms);
+    report.push_str(if std::env::var("PBC_RENDER_DIAGNOSTICS").as_deref() == Ok("0") {
+        "\nRender diagnostics: disabled by PBC_RENDER_DIAGNOSTICS=0 (GPU scopes unavailable)\n"
+    } else {
+        "\nRender diagnostics: enabled\n"
+    });
     report.push_str("\nFSR SDK GPU timing: N/A (raw Vulkan encoder; mixed wgpu/raw timestamp instrumentation disabled)\n");
     report.push_str(&format!(
         "\nStage: {}\nFrame time p95: {} ms\nChunk workers: {}\nPending jobs average / peak: {} / {}\nReady meshes average / peak: {} / {}\nResident chunks average / peak: {} / {}\n",
