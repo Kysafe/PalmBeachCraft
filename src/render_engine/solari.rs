@@ -304,14 +304,18 @@ fn build_rt_materials(
     RtMaterials {
         solari_deferred: materials.add(build_rt_standard_material(source)),
         bvh_water_proxy: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.10, 0.38, 0.72),
-            perceptual_roughness: 0.02,
+            // Woda w TLAS: ciemna, gładka, z fizycznym F0 ~0.02 i transmisją.
+            // Solari shadinguje to jako powierzchnię BRDF; zbyt jasne base_color
+            // dawało wcześniej "mleczne" odbicia zamiast tafli.
+            base_color: Color::srgb(0.035, 0.16, 0.26),
+            perceptual_roughness: 0.035,
             metallic: 0.0,
-            reflectance: 0.92,
-            specular_transmission: 0.85,
-            diffuse_transmission: 0.35,
-            attenuation_color: Color::srgb(0.55, 0.85, 0.98),
-            attenuation_distance: 2.5,
+            reflectance: 0.5,
+            specular_transmission: 0.90,
+            diffuse_transmission: 0.15,
+            attenuation_color: Color::srgb(0.45, 0.80, 0.95),
+            attenuation_distance: 3.0,
+            ior: 1.333,
             ..default()
         }),
         torch_emitter_mat: materials.add(StandardMaterial {
@@ -608,10 +612,12 @@ pub fn update_sky_environment_light(
     time: Res<Time>,
     day_time: Res<crate::DayTime>,
     session: Res<crate::GameSession>,
+    weather: Res<crate::weather::WeatherState>,
+    settings: Res<crate::RuntimeSettings>,
     lights: Query<&DirectionalLight>,
     solari_cameras: Query<Entity, (With<Camera3d>, With<SolariLighting>)>,
     env_cameras: Query<Entity, (With<Camera3d>, With<EnvironmentMapLight>)>,
-    mut last_refresh: Local<Option<(f32, bool, f32)>>,
+    mut last_refresh: Local<Option<(f32, bool, f32, f32, f32)>>,
 ) {
     let in_menu = session.screen != crate::AppScreen::Playing;
 
@@ -625,17 +631,28 @@ pub fn update_sky_environment_light(
 
     let day_t = if in_menu { 1080.0 } else { day_time.0 };
     let sun_factor = crate::lighting::day_factor(day_t, crate::lighting::DAY_LENGTH_SECS);
+    let storm = if in_menu {
+        0.0
+    } else {
+        weather.intensity.clamp(0.0, 1.0)
+            * f32::from(settings.0.storm_darkening.min(100)) / 100.0
+    };
+    let lightning = if in_menu { 0.0 } else { weather.lightning() };
     let now = time.elapsed_secs();
     let needs_refresh = match *last_refresh {
-        Some((factor, menu, at)) => {
-            menu != in_menu || (factor - sun_factor).abs() > 0.01 || (now - at) > 1.0
+        Some((factor, menu, at, old_storm, old_lightning)) => {
+            menu != in_menu
+                || (factor - sun_factor).abs() > 0.01
+                || (storm - old_storm).abs() > 0.02
+                || (lightning - old_lightning).abs() > 0.02
+                || (now - at) > 1.0
         }
         None => true,
     };
     if !needs_refresh {
         return;
     }
-    *last_refresh = Some((sun_factor, in_menu, now));
+    *last_refresh = Some((sun_factor, in_menu, now, storm, lightning));
 
     let (horizon, zenith) = crate::sky::sky_colors(sun_factor);
     let (horizon, zenith) = if in_menu {
@@ -643,15 +660,23 @@ pub fn update_sky_environment_light(
     } else {
         (horizon, zenith)
     };
-    let ground_lin = horizon.to_linear();
-    let ground = Color::linear_rgb(
-        ground_lin.red * 0.30,
-        ground_lin.green * 0.30,
-        ground_lin.blue * 0.34,
-    );
+    let h_lin = horizon.to_linear();
+    let z_lin = zenith.to_linear();
+    // Burza przyciemnia mapę otoczenia, z której Solari zbiera GI.
+    let mut h = Vec3::new(h_lin.red, h_lin.green, h_lin.blue)
+        .lerp(Vec3::new(0.105, 0.125, 0.16), storm * 0.72);
+    let mut z = Vec3::new(z_lin.red, z_lin.green, z_lin.blue)
+        .lerp(Vec3::new(0.075, 0.09, 0.12), storm * 0.80);
+    h += Vec3::new(0.35, 0.40, 0.55) * lightning;
+    z += Vec3::new(0.25, 0.30, 0.50) * lightning;
+    let horizon = Color::linear_rgb(h.x, h.y, h.z);
+    let zenith = Color::linear_rgb(z.x, z.y, z.z);
+    let ground = Color::linear_rgb(h.x * 0.30, h.y * 0.30, h.z * 0.34);
 
     let key_illuminance = lights.iter().map(|l| l.illuminance).fold(0.0_f32, f32::max);
-    let intensity = (key_illuminance * SKY_ENV_INTENSITY_PER_LUX).clamp(2.0, 4000.0);
+    let intensity = (key_illuminance * SKY_ENV_INTENSITY_PER_LUX * (1.0 - storm * 0.78)
+        + lightning * 1800.0)
+        .clamp(0.5, 6000.0);
 
     let env = EnvironmentMapLight::hemispherical_gradient(&mut images, zenith, horizon, ground)
         .with_intensity(intensity);

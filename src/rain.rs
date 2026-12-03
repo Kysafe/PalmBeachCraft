@@ -153,9 +153,9 @@ fn build_rain_mesh(
         let center = origin + right * x + forward * z + Vec3::Y * y;
         let distance = camera.translation.distance(center);
         let distance_fade = 1.0 - smoothstep(25.0, 52.0, distance);
-        let alpha = intensity * distance_fade * (0.10 + opacity_seed * 0.16);
-        let streak_len = 0.12 + size_seed * 0.24;
-        let streak_width = 0.006 + size_seed * 0.012;
+        let alpha = intensity * distance_fade * (0.16 + opacity_seed * 0.22);
+        let streak_len = 0.16 + size_seed * 0.30;
+        let streak_width = 0.008 + size_seed * 0.014;
 
         let fall = Vec3::new(wind.x * 0.055, -1.0, wind.y * 0.055).normalize();
         let to_camera = (camera.translation - center).normalize_or_zero();

@@ -8,6 +8,10 @@ struct SkyUniform {
     time: f32,
     sun_factor: f32,
     storm: f32,
+    lightning: f32,
+    wetness: f32,
+    rain: f32,
+    rt_mode: u32,
     enabled: u32,
     profile_level: u32,
     effects: u32,
@@ -72,6 +76,17 @@ fn blue_noise_jitter(pixel: vec2<f32>, frame: f32) -> f32 {
     return (f32(BLUE_NOISE_8X8[y * 8u + x]) + 0.5) / 64.0;
 }
 
+fn rt_cloud_controls(storm: f32) -> vec4<f32> {
+    let s = clamp(storm, 0.0, 1.0);
+    // Clear weather: fewer, thinner clouds. Storm: denser, lower cloud base.
+    return vec4<f32>(
+        0.34,
+        0.30,
+        sky.rt_cloud_layer.z * (1.0 + s * 0.65),
+        0.52 - s * 0.12,
+    );
+}
+
 fn integrate_rt_clouds(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32,
     pixel_pos: vec2<f32>) -> VolumeOutput {
     let base_y = sky.rt_cloud_layer.x;
@@ -102,7 +117,8 @@ fn integrate_rt_clouds(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32,
     let moon = sun.y < 0.0;
     let light_dir = select(sun, -sun, moon);
     let light_factor = select(sky.sun_factor, 1.0 - sky.sun_factor, moon);
-    let controls = vec4<f32>(0.34, 0.30, sky.rt_cloud_layer.z, 0.48);
+    let storm = clamp(sky.storm, 0.0, 1.0);
+    let controls = rt_cloud_controls(storm);
     for (var i = 0u; i < steps && travel < exit_distance; i++) {
         let ds = min(nominal_step, exit_distance - travel);
         let p = origin + ray * (travel + ds * 0.5);
@@ -120,12 +136,17 @@ fn integrate_rt_clouds(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32,
         let optical_depth = density * ds * 0.052;
         let alpha = 1.0 - exp(-optical_depth);
         let alignment = max(dot(ray, light_dir), 0.0);
-        let silver_lining = pow(alignment, 32.0) * (1.0 - sun_transmittance) * 1.8;
+        let silver_lining = pow(alignment, 32.0) * (1.0 - sun_transmittance) * 1.8
+            * (1.0 - storm * 0.85);
         let multiple_scattering = 1.0 + (1.0 - sun_transmittance) * 0.55;
-        let ambient = mix(vec3<f32>(0.12, 0.15, 0.22), sky.horizon_color.rgb, 0.45);
-        let direct = vec3<f32>(1.0, 0.84, 0.66) * sun_transmittance * (0.25 + pow(alignment, 6.0));
-        let lighting = ambient + direct * light_factor * multiple_scattering
+        let ambient_clear = mix(vec3<f32>(0.12, 0.15, 0.22), sky.horizon_color.rgb, 0.45);
+        let ambient = mix(ambient_clear, vec3<f32>(0.035, 0.042, 0.058), storm);
+        let direct = vec3<f32>(1.0, 0.84, 0.66) * sun_transmittance
+            * (0.25 + pow(alignment, 6.0)) * (1.0 - storm * 0.92);
+        var lighting = ambient + direct * light_factor * multiple_scattering
             + vec3<f32>(1.0, 0.72, 0.46) * silver_lining * light_factor;
+        lighting += vec3<f32>(0.55, 0.65, 1.0) * sky.lightning * 1.6;
+        lighting *= 1.0 - storm * 0.35;
         scattered += transmittance * alpha * lighting;
         transmittance *= exp(-optical_depth);
         if transmittance < 0.01 { break; }
@@ -151,7 +172,8 @@ fn cloud_shadow_map(in: FullscreenInput) -> @location(0) vec4<f32> {
     let mid_y = (base_y + top_y) * 0.5;
     let travel = (mid_y - 64.0) / light_dir.y;
     let cloud_xz = ground_xz + light_dir.xz * travel;
-    let controls = vec4<f32>(0.34, 0.30, sky.rt_cloud_layer.z, 0.48);
+    let storm = clamp(sky.storm, 0.0, 1.0);
+    let controls = rt_cloud_controls(storm);
     let low = cloud_density_layer(vec3<f32>(cloud_xz.x, base_y + (top_y - base_y) * 0.28, cloud_xz.y),
         sky.time, controls, base_y, top_y, sky.rt_cloud_layer.w);
     let high = cloud_density_layer(vec3<f32>(cloud_xz.x, base_y + (top_y - base_y) * 0.72, cloud_xz.y),
@@ -218,8 +240,9 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
                     let overcast_sun = sky.sun_factor * (1.0 - sky.storm * 0.84);
                     let storm_cloud = mix(vec3<f32>(0.035, 0.045, 0.060),
                         vec3<f32>(0.14, 0.17, 0.21), overcast_sun);
-                    let lighting = mix(storm_cloud,
+                    var lighting = mix(storm_cloud,
                         vec3<f32>(0.35, 0.43, 0.55) + glow_tint * direct * (0.8 + pow(sun_dot, 8.0)), overcast_sun);
+                    lighting += vec3<f32>(0.55, 0.65, 1.0) * sky.lightning * 1.4;
                     let alpha = 1.0 - exp(-density * step_size * 0.065);
                     // Haze between the camera and this part of the cloud.
                     let travel = entry + (f32(i) + 0.5) * step_size;
@@ -241,6 +264,104 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
         shafts = cloud_shafts(origin, ray, surface_distance, sun_dir, sky.sun_factor, sky.time, sky.sunshafts_samples, sky.cloud_shape);
     }
     return VolumeOutput(volume, vec4<f32>(shafts * sky.sunshafts_power, 0.0));
+}
+
+fn hash12(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn world_from_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), depth, 1.0);
+    let world = view.world_from_clip * ndc;
+    return world.xyz / world.w;
+}
+
+// Screen-space kałuże dla RT. Teren w Solari to StandardMaterial, więc
+// proceduralne kałuże robimy tutaj: depth -> normalna, szum -> maska tafli,
+// krótki raymarch -> odbicia obiektów. Działa tylko w RT i tylko po deszczu.
+fn rt_puddles(hdr: vec3<f32>, uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    if sky.rt_mode == 0u || sky.wetness <= 0.01 || depth <= 0.0 {
+        return hdr;
+    }
+    let world = world_from_depth(uv, depth);
+    let texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(scene));
+    let uv_right = uv + vec2<f32>(texel.x, 0.0);
+    let uv_left = uv - vec2<f32>(texel.x, 0.0);
+    let uv_down = uv + vec2<f32>(0.0, texel.y);
+    let uv_up = uv - vec2<f32>(0.0, texel.y);
+    let d_right = depth_at(uv_right);
+    let d_left = depth_at(uv_left);
+    let d_down = depth_at(uv_down);
+    let d_up = depth_at(uv_up);
+    // Do not reconstruct positions at the infinite sky depth or across silhouettes.
+    if min(min(d_right, d_left), min(d_down, d_up)) <= 0.000001 {
+        return hdr;
+    }
+    let right = world_from_depth(uv_right, d_right);
+    let left = world_from_depth(uv_left, d_left);
+    let down = world_from_depth(uv_down, d_down);
+    let up_pos = world_from_depth(uv_up, d_up);
+    let normal_raw = cross(right - left, down - up_pos);
+    if length(normal_raw) < 0.000001 {
+        return hdr;
+    }
+    var normal = normalize(normal_raw);
+    if normal.y < 0.0 {
+        normal = -normal;
+    }
+    let up_mask = smoothstep(0.72, 0.94, normal.y);
+    if up_mask <= 0.001 {
+        return hdr;
+    }
+    let broad = hash12(floor(world.xz * 0.18));
+    let detail = hash12(floor(world.xz * 0.70));
+    let noise = broad * 0.65 + detail * 0.35;
+    let coverage = smoothstep(
+        0.58 - sky.wetness * 0.25,
+        0.82 - sky.wetness * 0.20,
+        noise,
+    );
+    let puddle = clamp(coverage * up_mask * sky.wetness, 0.0, 1.0);
+    if puddle <= 0.005 {
+        return hdr;
+    }
+
+    let ripple = sin(world.x * 4.7 + sky.time * 7.3)
+        * sin(world.z * 3.9 - sky.time * 5.8);
+    let ripple_normal = normalize(normal
+        + vec3<f32>(ripple * 0.05 * sky.rain, 0.0, ripple * 0.04 * sky.rain));
+    let view_dir = normalize(world - view.world_position);
+    let ndotv = clamp(dot(ripple_normal, -view_dir), 0.0, 1.0);
+    let fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
+    let reflect_dir = reflect(view_dir, ripple_normal);
+    var reflected = sky.horizon_color.rgb * 0.35;
+    var travel = 0.20;
+    for (var i = 0; i < 10; i++) {
+        let sample_pos = world + reflect_dir * travel;
+        let clip = view.clip_from_world * vec4<f32>(sample_pos, 1.0);
+        if clip.w <= 0.05 {
+            break;
+        }
+        let sample_uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        if any(sample_uv < vec2<f32>(0.0)) || any(sample_uv > vec2<f32>(1.0)) {
+            break;
+        }
+        let ray_depth = clip.z / clip.w;
+        if ray_depth <= 0.0 || ray_depth >= 1.0 {
+            break;
+        }
+        let scene_depth = depth_at(sample_uv);
+        if scene_depth > 0.00001 && scene_depth >= ray_depth {
+            reflected = textureLoad(scene, pixel(sample_uv, textureDimensions(scene)), 0).rgb;
+            break;
+        }
+        travel = travel * 1.55 + 0.12;
+    }
+
+    let strength = puddle * (0.18 + 0.82 * fresnel) * 0.80;
+    return hdr * (1.0 - puddle * 0.38) + reflected * strength;
 }
 
 @fragment
@@ -313,5 +434,7 @@ fn composite(in: FullscreenInput) -> @location(0) vec4<f32> {
             hdr = vec4<f32>(ambient_floor + (hdr.rgb - ambient_floor) * (1.0 - direct_shadow), hdr.a);
         }
     }
-    return vec4<f32>(hdr.rgb * (1.0 - volume.a) + volume.rgb + shafts / max(shaft_total, 0.0001), hdr.a);
+    var color = hdr.rgb * (1.0 - volume.a) + volume.rgb + shafts / max(shaft_total, 0.0001);
+    color = rt_puddles(color, uv, depth);
+    return vec4<f32>(color, hdr.a);
 }

@@ -1373,6 +1373,8 @@ fn setup(
                 overdrive_wetness: 0.0,
                 rain_intensity: 0.0,
                 rt_colored_glass: u32::from(rt_colored_glass),
+                rt_mode: u32::from(render_engine::rt_active()),
+                lightning: 0.0,
             },
             normal_height_atlas: Some(normal_handle.clone()),
             orm_atlas: Some(orm_handle.clone()),
@@ -1397,7 +1399,11 @@ fn setup(
             alpha_mode: AlphaMode::Blend,
             perceptual_roughness: 0.12,
             reflectance: 0.5,
-            specular_transmission: if use_water_ssr { 0.01 } else { 0.0 },
+            specular_transmission: if use_water_ssr || render_engine::rt_active() {
+                0.01
+            } else {
+                0.0
+            },
             ior: 1.333,
             ..default()
         },
@@ -1423,6 +1429,8 @@ fn setup(
                 overdrive_wetness: 0.0,
                 rain_intensity: 0.0,
                 rt_colored_glass: u32::from(rt_colored_glass),
+                rt_mode: u32::from(render_engine::rt_active()),
+                lightning: 0.0,
             },
             normal_height_atlas: Some(normal_handle),
             orm_atlas: Some(orm_handle),
@@ -2423,8 +2431,10 @@ fn update_shader_uniforms(
     mut last_sun: Local<f32>,
     mut last_water_ssr: Local<Option<bool>>,
     mut last_rt_colored_glass: Local<Option<bool>>,
+    mut last_rt_mode: Local<Option<bool>>,
     mut last_wet: Local<f32>,
     mut last_rain: Local<f32>,
+    mut last_lightning: Local<f32>,
 ) {
     let _cpu_span = crate::cpu_profile::span("update_shader_uniforms");
     let sun_factor = lighting::day_factor(day_time.0, lighting::DAY_LENGTH_SECS);
@@ -2437,34 +2447,45 @@ fn update_shader_uniforms(
     let use_water_ssr = shader_state.enabled
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
         && !render_engine::fsr_active_for(&settings.0);
-    let rt_colored_glass = render_engine::rt_active()
+    let rt_mode = render_engine::rt_active();
+    let rt_colored_glass = rt_mode
         && settings
             .0
             .solari_quality(render_engine::active_mode())
             .rt_colored_glass;
-    let use_screen_transmission = use_water_ssr || rt_colored_glass;
+    // W RT woda i szkło zawsze potrzebują tekstury transmisji — to z niej
+    // SSR pobiera kolor odbijanych obiektów.
+    let use_screen_transmission = use_water_ssr || rt_colored_glass || rt_mode;
 
-    // Kałuże: tylko gdy Solari RT preset = Pathtracing Overdrive (Max) + losowy deszcz.
-    // Legacy Overdrive engine też zaliczamy dla migracji.
+    // Kałuże: w RT działają na każdym presecie (Lite/Balance/Max), a w rastrze
+    // zachowują dotychczasowy charakter Overdrive (Max). W RT rysuje je
+    // screen-space pass w cloud_post, bo tamtejszy teren to StandardMaterial.
     let is_overdrive = overdrive_preset_selected(&settings.0);
-    let wet_raw = if is_overdrive { weather.wetness * 0.78 } else { 0.0 };
-    let rain_raw = if is_overdrive { weather.intensity } else { 0.0 };
+    let wetness_active = rt_mode || is_overdrive;
+    let wet_raw = if wetness_active { weather.wetness * 0.78 } else { 0.0 };
+    let rain_raw = if wetness_active { weather.intensity } else { 0.0 };
     let wet_changed = (wet_raw - *last_wet).abs() >= 0.005;
     let rain_changed = (rain_raw - *last_rain).abs() >= 0.005;
+    let lightning_now = weather.lightning();
+    let lightning_changed = (lightning_now - *last_lightning).abs() >= 0.01;
 
     if shader_state.is_changed()
         || settings.is_changed()
         || wet_changed
         || rain_changed
+        || lightning_changed
         || *last_water_ssr != Some(use_water_ssr)
         || *last_rt_colored_glass != Some(rt_colored_glass)
+        || *last_rt_mode != Some(rt_mode)
         || (sun_factor - *last_sun).abs() >= 0.002
     {
         *last_sun = sun_factor;
         *last_water_ssr = Some(use_water_ssr);
         *last_rt_colored_glass = Some(rt_colored_glass);
+        *last_rt_mode = Some(rt_mode);
         *last_wet = wet_raw;
         *last_rain = rain_raw;
+        *last_lightning = lightning_now;
         // Water SSR samples the screen-space transmission texture, which Bevy only
         // populates (and binds as `view_transmission_texture`) when the camera has
         // `ScreenSpaceTransmission`.
@@ -2513,6 +2534,8 @@ fn update_shader_uniforms(
                 mat.extension.settings.overdrive_wetness = wet;
                 mat.extension.settings.rain_intensity = rain;
                 mat.extension.settings.rt_colored_glass = u32::from(rt_colored_glass);
+                mat.extension.settings.rt_mode = u32::from(rt_mode);
+                mat.extension.settings.lightning = lightning_now;
                 if mat.extension.settings.is_water != 0 {
                     mat.base.specular_transmission =
                         if use_screen_transmission { 0.01 } else { 0.0 };
@@ -2673,6 +2696,11 @@ fn update_day_night(
     };
     *storm_level += (target_storm - *storm_level) * (1.0 - (-1.6 * update_dt).exp());
     let storm = *storm_level;
+    let lightning = if in_menu_scene {
+        0.0
+    } else {
+        weather.lightning()
+    };
     let benchmark2 = world.0.seed == world::BENCHMARK2_SEED;
     if benchmark2 {
         day_time.0 = 1080.0;
@@ -2691,13 +2719,14 @@ fn update_day_night(
     }
     let horizon_linear = horizon.to_linear();
     let storm_sky = Vec3::new(horizon_linear.red, horizon_linear.green, horizon_linear.blue)
-        .lerp(Vec3::new(0.09, 0.105, 0.13), storm * 0.62);
+        .lerp(Vec3::new(0.09, 0.105, 0.13), storm * 0.62)
+        + Vec3::new(0.35, 0.40, 0.55) * lightning;
     clear_color.0 = Color::linear_rgb(storm_sky.x, storm_sky.y, storm_sky.z);
     let ambient_mul = settings.0.ambient_light.clamp(0.0, 2.0);
     ambient.brightness = if in_menu_scene {
         220.0 * ambient_mul
     } else {
-        (14.0 + 186.0 * factor) * ambient_mul * (1.0 - storm * 0.55)
+        (14.0 + 186.0 * factor) * ambient_mul * (1.0 - storm * 0.55) + lightning * 500.0
     };
 
     let golden = (1.0 - (factor - 0.55).abs() * 3.5).clamp(0.0, 1.0);
@@ -2739,12 +2768,18 @@ fn update_day_night(
                 * (1.0 - storm * 0.78)
         } else {
             95.0 * moon_fade * (1.0 - storm * 0.28)
-        };
-        light.color = if in_menu_scene || sun_dir.y <= 0.0 {
+        } + lightning * 35_000.0;
+        let base_light_color = if in_menu_scene || sun_dir.y <= 0.0 {
             Color::srgb(0.55, 0.68, 0.96)
         } else {
             sun_col
         };
+        let base_linear = base_light_color.to_linear();
+        light.color = Color::linear_rgb(
+            base_linear.red + (0.72 - base_linear.red) * lightning,
+            base_linear.green + (0.80 - base_linear.green) * lightning,
+            base_linear.blue + (1.00 - base_linear.blue) * lightning,
+        );
         let up = if light_dir.y.abs() < 0.9 {
             Vec3::Y
         } else {
