@@ -28,6 +28,12 @@ pub struct RtMaterials {
     pub revision: u64,
 }
 
+// Keep the emitter entirely above the torch mesh (which ends at 10/16 block).
+// A buried emitter is shadowed by the torch itself in the ray-traced scene.
+const TORCH_RT_EMITTER_HEIGHT: f32 = 0.73;
+const TORCH_RT_EMITTER_SIZE_Y: f32 = 0.16;
+const TORCH_RT_STRENGTH_MULTIPLIER: f32 = 4.0;
+
 #[derive(Component)]
 pub struct TorchRtLight;
 
@@ -74,7 +80,7 @@ pub(super) fn sync_held_rt_light(
     if assets.profile != Some(profile) {
         let (level, color) = profile;
         let rgb = Color::srgb(color[0], color[1], color[2]).to_linear();
-        let strength = 85_000.0 * (f32::from(level) / 14.0).powi(2);
+        let strength = 85_000.0 * TORCH_RT_STRENGTH_MULTIPLIER * (f32::from(level) / 14.0).powi(2);
         if let Some(mut material) = materials.get_mut(&assets.material) {
             material.base_color = Color::WHITE;
             material.emissive = LinearRgba::rgb(rgb.red * strength, rgb.green * strength, rgb.blue * strength);
@@ -384,11 +390,13 @@ fn build_rt_materials(
         }),
         torch_emitter_mat: materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.78, 0.42),
-            // Solari emissive radiance is absolute (cd/m^2): the Bevy solari
-            // example pairs a 100k-lux sun with ~1M-radiance lamps. Scaled to
-            // our 8k-lux sun that lands near 80k, which puts a warm ~1-2klux
-            // pool at 1m - MC-torch strong at night, still visible by day.
-            emissive: LinearRgba::rgb(85_000.0, 47_000.0, 14_000.0),
+            // Increase emitted radiance, keeping the warm color and physical
+            // distance falloff. The separate emitter is above the torch mesh.
+            emissive: LinearRgba::rgb(
+                85_000.0 * TORCH_RT_STRENGTH_MULTIPLIER,
+                47_000.0 * TORCH_RT_STRENGTH_MULTIPLIER,
+                14_000.0 * TORCH_RT_STRENGTH_MULTIPLIER,
+            ),
             perceptual_roughness: 0.9,
             opaque_render_method: bevy::material::OpaqueRendererMethod::Deferred,
             ..default()
@@ -406,7 +414,7 @@ fn build_rt_materials(
             .iter()
             .map(|s| materials.add(glow_material(s, source)))
             .collect(),
-        torch_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.14, 0.16, 0.14))),
+        torch_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.14, TORCH_RT_EMITTER_SIZE_Y, 0.14))),
         lava_emitter_mesh: meshes.add(build_emitter_box_mesh(Vec3::new(0.92, 0.06, 0.92))),
         glow_meshes: build_glow_meshes(texture_layout, meshes),
         revision: 0,
@@ -533,7 +541,7 @@ pub fn sync_chunks(
                                     MeshMaterial3d(rt_mats.torch_emitter_mat.clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
-                                        y as f32 + 0.545,
+                                        y as f32 + TORCH_RT_EMITTER_HEIGHT,
                                         z as f32 + 0.5,
                                     ),
                                     ChildOf(entity),
@@ -762,6 +770,14 @@ pub fn update_sky_environment_light(
     for cam in &solari_cameras {
         commands.entity(cam).insert(env.clone());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn torch_rt_emitter_is_above_torch_geometry() {
+    assert!(TORCH_RT_EMITTER_HEIGHT - TORCH_RT_EMITTER_SIZE_Y * 0.5 > 10.0 / 16.0);
+    assert!(TORCH_RT_EMITTER_HEIGHT + TORCH_RT_EMITTER_SIZE_Y * 0.5 < 1.0);
+    assert!(TORCH_RT_STRENGTH_MULTIPLIER > 1.0);
 }
 
 #[cfg(test)]

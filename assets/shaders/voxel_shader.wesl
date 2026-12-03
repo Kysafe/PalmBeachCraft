@@ -454,7 +454,7 @@ fn fragment(
             var env = sky_environment(reflect_dir, env_rough, shader_cfg.sun_factor) * sky_curve;
             // SSR dla wody: w RT zawsze aktywne, dłuższe promienie i mocniejsza
             // mieszanka, żeby odbijać gracza, bloki, pochodnie i niebo.
-            if (effect_enabled(10u) && shader_cfg.profile_level >= 1u) || rt_mode {
+            if effect_enabled(10u) && (shader_cfg.profile_level >= 1u || rt_mode) {
                 let ssr = water_ssr(wp, reflect_dir, env);
                 let mix_factor = select(
                     select(0.88, 0.95, shader_cfg.profile_level >= 2u),
