@@ -8,6 +8,10 @@ struct SkyUniform {
     time: f32,
     sun_factor: f32,
     storm: f32,
+    lightning: f32,
+    wetness: f32,
+    rain: f32,
+    rt_mode: u32,
     enabled: u32,
     profile_level: u32,
     effects: u32,
@@ -31,6 +35,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // 1. Horizon -> Zenith gradient
     let h_factor = pow(1.0 - clamp(up, 0.0, 1.0), 2.6);
     var col = mix(sky.zenith_color.rgb, sky.horizon_color.rgb, h_factor);
+
+    if sky.lightning > 0.001 {
+        col += vec3<f32>(0.62, 0.70, 1.0) * sky.lightning * (0.30 + 0.70 * h_factor);
+    }
 
     if sky.enabled == 0u {
         return vec4<f32>(col, 1.0);

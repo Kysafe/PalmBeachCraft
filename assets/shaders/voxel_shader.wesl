@@ -119,8 +119,16 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
         var prev_t = 0.25;
         var hit_t = 0.25;
         var hit_uv = vec2<f32>(0.5);
-        for (var i = 0; i < 20; i = i + 1) {
-            let ray_t = 0.25 + f32(i + 1) * (0.55 + f32(i) * 0.14);
+        let rt_mode = shader_cfg.rt_mode != 0u;
+        let max_steps = select(20, 32, rt_mode);
+        for (var i = 0; i < 32; i = i + 1) {
+            if i >= max_steps { break; }
+            let step_i = f32(i);
+            let ray_t = select(
+                0.25 + f32(i + 1) * (0.55 + step_i * 0.14),
+                0.20 + f32(i + 1) * (0.42 + step_i * 0.10),
+                rt_mode,
+            );
             let sample_pos = origin + reflect_dir * ray_t;
             let clip = view_bindings::view.clip_from_world * vec4<f32>(sample_pos, 1.0);
             if clip.w <= 0.05 { break; }
@@ -160,7 +168,8 @@ fn water_ssr(origin: vec3<f32>, reflect_dir: vec3<f32>, fallback: vec3<f32>) -> 
             }
         }
         let edge = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
-        let fade = smoothstep(0.0, 0.09, edge) * (1.0 - smoothstep(26.0, 62.0, high));
+        let fade_far = select(62.0, 110.0, rt_mode);
+        let fade = smoothstep(0.0, 0.09, edge) * (1.0 - smoothstep(26.0, fade_far, high));
         @if(VIEW_TRANSMISSION_TEXTURE) {
             let tx_dims = max(vec2<f32>(textureDimensions(view_bindings::view_transmission_texture)), vec2<f32>(1.0));
             let color = textureSampleLevel(
@@ -405,6 +414,7 @@ fn fragment(
     let torch_glow = smooth_torch_falloff(block_light);
     // Albedo (texture colour + vertex AO) saved before base_color is adjusted below.
     let albedo = pbr_input.material.base_color.rgb;
+    let rt_mode = shader_cfg.rt_mode != 0u;
     var contact_ao = 1.0;
     var water_reflection = vec3<f32>(0.0);
     var surface_emissive = vec3<f32>(0.0);
@@ -413,40 +423,61 @@ fn fragment(
     var overdrive_puddle = 0.0;
     var overdrive_puddle_n = pbr_input.N;
 
-    if shader_cfg.enabled != 0u {
+    if shader_cfg.enabled != 0u || rt_mode {
         let t = view_bindings::globals.time;
 
         if is_water_surface {
             var perturbed_n = normalize(pbr_input.N);
-            if effect_enabled(8u) {
+            if effect_enabled(8u) || rt_mode {
                 perturbed_n = water_normal_map(wp, pbr_input.N, t);
             }
             pbr_input.N = perturbed_n;
             pbr_input.world_normal = perturbed_n;
 
             let ndotv = clamp(dot(perturbed_n, pbr_input.V), 0.0, 1.0);
-            // Fotorealistyczna woda dla RT Photo Mode: bazowy F0 wody 0.02 (IOR 1.33), ale w trybach High/Ultra podbijamy do 0.04
-            // żeby przy patrzeniu z góry nadal było widać odbicia nieba/chmur i obiektów (gracz/pochodnia/diamenty)
-            let f0_water = select(0.02, 0.04, shader_cfg.profile_level >= 2u);
+            // Fotorealistyczna woda: F0 0.02 (IOR 1.33). W RT zostawiamy
+            // fizyczne 0.02, a odbicia obiektów i tak daje SSR.
+            let f0_water = select(
+                select(0.02, 0.04, shader_cfg.profile_level >= 2u),
+                0.02,
+                rt_mode,
+            );
             let fresnel = f0_water + (1.0 - f0_water) * pow(1.0 - ndotv, 5.0);
             let reflect_dir = reflect(-pbr_input.V, perturbed_n);
             // W RT chropowatość wody bliska 0 — ostre odbicia mirror-like dla zdjęć
-            let env_rough = select(0.04, 0.01, shader_cfg.profile_level >= 2u);
+            let env_rough = select(
+                select(0.04, 0.01, shader_cfg.profile_level >= 2u),
+                0.008,
+                rt_mode,
+            );
             var env = sky_environment(reflect_dir, env_rough, shader_cfg.sun_factor) * sky_curve;
-            // SSR dla wody: High/Ultra = dłuższe promienie i mocniejsza mieszanka, żeby odbijać wszystko (gracz, bloki, pochodnie)
-            if effect_enabled(10u) && shader_cfg.profile_level >= 1u {
+            // SSR dla wody: w RT zawsze aktywne, dłuższe promienie i mocniejsza
+            // mieszanka, żeby odbijać gracza, bloki, pochodnie i niebo.
+            if (effect_enabled(10u) && shader_cfg.profile_level >= 1u) || rt_mode {
                 let ssr = water_ssr(wp, reflect_dir, env);
-                // W fototrybie RT mieszamy 95% SSR + 5% tła, w niższych 88%
-                let mix_factor = select(0.88, 0.95, shader_cfg.profile_level >= 2u);
+                let mix_factor = select(
+                    select(0.88, 0.95, shader_cfg.profile_level >= 2u),
+                    0.96,
+                    rt_mode,
+                );
                 env = mix(env, ssr, mix_factor);
             }
+            // Piorun odbija się w tafli nawet gdy nie ma go w kadrze.
+            env += vec3<f32>(0.55, 0.65, 1.0) * shader_cfg.lightning * 0.8 * sky_curve;
             // Sun specular highlight na wodzie — fotorealistyczny błysk słońca/księżyca
             let sun_dir_ws = normalize(view_bindings::view.world_position - wp + vec3<f32>(200.0, 400.0, 150.0) * shader_cfg.sun_factor);
             let half_dir = normalize(pbr_input.V + sun_dir_ws);
-            let sun_spec = pow(max(dot(perturbed_n, half_dir), 0.0), select(64.0, 180.0, shader_cfg.profile_level >= 2u)) * 0.8 * sky_curve;
+            let sun_spec = pow(
+                max(dot(perturbed_n, half_dir), 0.0),
+                select(select(64.0, 180.0, shader_cfg.profile_level >= 2u), 220.0, rt_mode),
+            ) * 0.8 * sky_curve;
             env = env + vec3<f32>(sun_spec);
             let view_path = water_depth / max(abs(pbr_input.V.y), 0.30);
-            let depth_factor = select(0.45, 1.0 - exp(-view_path * 0.24), effect_enabled(22u));
+            let depth_factor = select(
+                0.45,
+                1.0 - exp(-view_path * 0.24),
+                effect_enabled(22u) || rt_mode,
+            );
             // Fizyczniejsze Beer's law: płytka woda turkusowa, głęboka granatowa + absorbancja
             let shallow = pbr_input.material.base_color.rgb * vec3<f32>(0.28, 0.62, 0.64) * sky_curve;
             let deep = vec3<f32>(0.006, 0.028, 0.055) * sky_curve;
@@ -454,14 +485,21 @@ fn fragment(
             let alpha = select(
                 pbr_input.material.base_color.a,
                 clamp(mix(0.38, 0.88, depth_factor) + fresnel * 0.32, 0.35, 0.98),
-                effect_enabled(22u),
+                effect_enabled(22u) || rt_mode,
             );
             // W RT woda zawsze odbija (env*fresnel), nawet jeśli Environment off — do zdjęć
-            let reflect_enabled = effect_enabled(7u) || effect_enabled(10u) || shader_cfg.profile_level >= 2u;
+            let reflect_enabled = effect_enabled(7u)
+                || effect_enabled(10u)
+                || shader_cfg.profile_level >= 2u
+                || rt_mode;
             water_reflection = select(vec3<f32>(0.0), env * fresnel, reflect_enabled);
             pbr_input.material.base_color = vec4<f32>(absorb * (1.0 - fresnel), alpha);
             // Fotorealistyczna gładkość wody w RT High/Ultra — lustro
-            pbr_input.material.perceptual_roughness = select(0.05, 0.02, shader_cfg.profile_level >= 2u);
+            pbr_input.material.perceptual_roughness = select(
+                select(0.05, 0.02, shader_cfg.profile_level >= 2u),
+                0.015,
+                rt_mode,
+            );
             pbr_input.material.reflectance = vec3<f32>(0.42);
             pbr_input.diffuse_occlusion *= vec3<f32>(sky_curve);
             pbr_input.specular_occlusion *= sky_curve;
@@ -605,23 +643,25 @@ fn fragment(
     // Szkło i szyby: przeźroczyste bloki raytracing źle łapał, teraz kolorowe szkło jest farbowane kolorem obramówki
     // i daje odbicie RT (gracz, pochodnia, diamenty). Wykrywamy szkło po alfa < 0.98 (stained/clear glass, tinted_glass, pane).
     // SSR dla szkła używa tej samej trasy co woda, żeby odbijać obiekty w kadrze.
-    if shader_cfg.enabled != 0u && (shader_cfg.is_water == 0u || is_glass) && !is_vegetation && (is_glass || voxel_color.a < 0.98) {
+    if (shader_cfg.enabled != 0u || rt_mode) && (shader_cfg.is_water == 0u || is_glass) && !is_vegetation && (is_glass || voxel_color.a < 0.98) {
         let ndotv_g = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
         // Niska chropowatość szkła — szkło ma być gładkie i częściowo odbijające
-        let glass_rough = 0.08;
+        let glass_rough = select(0.08, 0.03, rt_mode);
         let glass_f0 = 0.04 + 0.02 * length(albedo - vec3<f32>(0.5)); // lekki tint F0 od koloru obramówki (barwione szkło)
         let fresnel_g = glass_f0 + (1.0 - glass_f0) * pow(1.0 - ndotv_g, 5.0);
         let reflect_dir_g = reflect(-pbr_input.V, pbr_input.N);
         var env_g = sky_environment(reflect_dir_g, glass_rough, shader_cfg.sun_factor);
-        if effect_enabled(10u) && shader_cfg.profile_level >= 1u {
+        if (effect_enabled(10u) && shader_cfg.profile_level >= 1u) || rt_mode {
             env_g = water_ssr(wp, reflect_dir_g, env_g);
         }
+        env_g += vec3<f32>(0.55, 0.65, 1.0) * shader_cfg.lightning * 0.8;
         // Barwienie odbicia kolorem szkła (ramka) + lekka poświata dla kolorowego szkła
         let tint = mix(vec3<f32>(1.0), albedo, 0.22);
         let glass_alpha = clamp(1.0 - voxel_color.a, 0.15, 0.65);
-        glass_reflection = env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * 0.55 * pbr_input.specular_occlusion;
+        let reflection_strength = select(0.55, 0.90, rt_mode);
+        glass_reflection = env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * reflection_strength * pbr_input.specular_occlusion;
         glass_fresnel = fresnel_g;
-        out.color = vec4<f32>(out.color.rgb + env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * 0.55 * pbr_input.specular_occlusion, out.color.a);
+        out.color = vec4<f32>(out.color.rgb + env_g * vec3<f32>(fresnel_g) * tint * glass_alpha * reflection_strength * pbr_input.specular_occlusion, out.color.a);
         // Delikatne podbicie emisyjności dla powierzchni szkła przy świetle pochodni — diamenty/pochodnie lepiej się odbijają
         if torch_glow > 0.001 {
             out.color = vec4<f32>(out.color.rgb + tint * torch_glow * 0.06, out.color.a);

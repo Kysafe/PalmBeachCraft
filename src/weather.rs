@@ -26,6 +26,11 @@ pub struct WeatherState {
     rng: u64,
     /// Ile razy padało (statystyka / debug)
     pub rain_count: u32,
+    /// Chwilowy rozbłysk pioruna 0..1.
+    lightning: f32,
+    lightning_age: f32,
+    lightning_duration: f32,
+    lightning_next: f32,
     frozen_clear: bool,
 }
 
@@ -45,6 +50,10 @@ impl Default for WeatherState {
             next_check: 8.0, // pierwsze sprawdzenie po 8s od startu — nie od razu
             rng: seed,
             rain_count: 0,
+            lightning: 0.0,
+            lightning_age: 0.0,
+            lightning_duration: 0.0,
+            lightning_next: 6.0,
             frozen_clear: false,
         }
     }
@@ -61,6 +70,11 @@ impl WeatherState {
     /// Zawilgocenie do shadera: 0..1 (kałuże). Po deszczu powoli spada.
     pub fn wetness(&self) -> f32 {
         self.wetness
+    }
+
+    /// Chwilowy rozbłysk pioruna 0..1 (RT lightning).
+    pub fn lightning(&self) -> f32 {
+        self.lightning
     }
 
     /// Ile sekund do kolejnego losowania (UI F3)
@@ -80,6 +94,9 @@ impl WeatherState {
         self.intensity = 0.0;
         self.timer = 10.0;
         self.next_check = 12.0;
+        self.lightning = 0.0;
+        self.lightning_age = 0.0;
+        self.lightning_duration = 0.0;
     }
 
     pub fn set_frozen_clear(&mut self, frozen: bool) {
@@ -116,6 +133,7 @@ impl WeatherState {
         self.is_raining = true;
         self.timer = duration;
         self.rain_count += 1;
+        self.lightning_next = self.rng_range(4.0, 10.0);
         info!(
             "Weather: deszcz start (#{}) na {:.0}s — kałuże Overdrive aktywne",
             self.rain_count, duration
@@ -124,12 +142,47 @@ impl WeatherState {
 
     fn stop_rain(&mut self) {
         self.is_raining = false;
+        self.lightning = 0.0;
+        self.lightning_age = 0.0;
+        self.lightning_duration = 0.0;
         // po deszczu daj cooldown 60–150s zanim znów losujemy
         self.next_check = self.rng_range(30.0, 75.0);
         info!(
             "Weather: deszcz koniec — schnięcie kałuż, kolejny check za {:.0}s",
             self.next_check
         );
+    }
+
+    /// Losowe, kilkusekundowe rozbłyski podczas mocnego deszczu. Obwiednia
+    /// składa się z trzech impulsów, więc wygląda jak prawdziwy piorun,
+    /// a nie jak przełącznik światła.
+    fn update_lightning(&mut self, dt: f32) {
+        if self.lightning_age < self.lightning_duration {
+            self.lightning_age += dt;
+            let t = self.lightning_age;
+            let pulse = |center: f32, width: f32, amplitude: f32| {
+                let x = (t - center) / width;
+                amplitude * (-x * x).exp()
+            };
+            self.lightning = (pulse(0.0, 0.055, 1.0)
+                + pulse(0.16, 0.045, 0.75)
+                + pulse(0.34, 0.070, 0.55))
+                .clamp(0.0, 1.0);
+            if self.lightning_age >= self.lightning_duration {
+                self.lightning = 0.0;
+            }
+            return;
+        }
+
+        self.lightning = 0.0;
+        if self.is_raining && self.intensity > 0.45 {
+            self.lightning_next -= dt;
+            if self.lightning_next <= 0.0 {
+                self.lightning_age = 0.0;
+                self.lightning_duration = 0.55;
+                self.lightning_next = self.rng_range(6.0, 16.0);
+            }
+        }
     }
 }
 
@@ -170,6 +223,7 @@ pub fn update_weather(
     if session.screen != crate::AppScreen::Playing {
         return;
     }
+    weather.update_lightning(dt);
 
     const CHECK_INTERVAL: f32 = 30.0;
     const RAIN_CHANCE: f32 = 0.22; // 22% co 30s → średnio co ~2.3 min przerwy
@@ -228,6 +282,22 @@ mod tests {
         assert!(!w.is_raining);
         assert_eq!(w.intensity, 0.0);
         assert_eq!(w.wetness, 0.0);
+        assert_eq!(w.lightning(), 0.0);
+    }
+
+    #[test]
+    fn lightning_only_triggers_in_rain_and_clear_resets_it() {
+        let mut w = WeatherState::default();
+        w.lightning_next = 0.0;
+        w.update_lightning(0.1);
+        assert_eq!(w.lightning(), 0.0);
+        w.force_rain(10.0);
+        w.lightning_next = 0.0;
+        w.update_lightning(0.01);
+        w.update_lightning(0.01);
+        assert!(w.lightning() > 0.0);
+        w.force_clear();
+        assert_eq!(w.lightning(), 0.0);
     }
 
     #[test]

@@ -7411,7 +7411,7 @@ pub fn options_actions(
                             [(index + if forward { 1 } else { levels.len() - 1 }) % levels.len()];
                     }
                     OptionId::RainDensity => {
-                        let levels = [0, 50, 100, 150, 200];
+                        let levels = [0, 50, 100, 150, 175, 200];
                         let index = levels
                             .iter()
                             .position(|&n| n == draft.rain_density)

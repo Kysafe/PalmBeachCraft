@@ -208,9 +208,12 @@ fn prepare(
 ) {
     for (entity, view, settings, prepass, existing) in &views {
         let rt_clouds = settings.rt_cloud_quality.z > 0.5;
+        let rt_mode = settings.rt_mode != 0;
         let raster_clouds = settings.effects & crate::settings::ShaderEffect::Clouds.bit() != 0
             && settings.profile_level >= 1;
-        if (!rt_clouds && !raster_clouds) || prepass.depth_only_view().is_none() {
+        // W RT pass zostaje nawet przy wyłączonych chmurach: composite rysuje
+        // screen-space kałuże i odbicia na mokrym terenie.
+        if (!rt_clouds && !raster_clouds && !rt_mode) || prepass.depth_only_view().is_none() {
             commands.entity(entity).remove::<CloudTarget>();
             continue;
         }

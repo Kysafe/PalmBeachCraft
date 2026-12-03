@@ -21,6 +21,14 @@ pub struct SkyUniform {
     pub time: f32,
     pub sun_factor: f32,
     pub storm: f32,
+    /// Chwilowy rozbłysk pioruna 0..1.
+    pub lightning: f32,
+    /// Zawilgocenie podłoża 0..1 (kałuże RT).
+    pub wetness: f32,
+    /// Intensywność deszczu 0..1 (zmarszczki kałuż).
+    pub rain: f32,
+    /// 1 gdy aktywny jest renderer Solari RT/PT.
+    pub rt_mode: u32,
     pub enabled: u32,
     pub profile_level: u32,
     pub effects: u32,
@@ -43,6 +51,10 @@ impl Default for SkyUniform {
             time: 0.0,
             sun_factor: 1.0,
             storm: 0.0,
+            lightning: 0.0,
+            wetness: 0.0,
+            rain: 0.0,
+            rt_mode: 0,
             enabled: 1,
             profile_level: 2,
             effects: u32::MAX,
@@ -169,6 +181,12 @@ pub fn update_sky_dome(
     };
     *storm_level += (target_storm - *storm_level) * (1.0 - (-1.6 * update_dt).exp());
     let storm = *storm_level;
+    let rt_active = crate::render_engine::rt_active();
+    let lightning = if session.screen == AppScreen::Playing {
+        weather.lightning()
+    } else {
+        0.0
+    };
     let (horizon, zenith) = sky_colors(sun_factor);
     let h_lin = horizon.to_linear();
     let z_lin = zenith.to_linear();
@@ -185,6 +203,10 @@ pub fn update_sky_dome(
         time: time.elapsed_secs(),
         sun_factor,
         storm,
+        lightning,
+        wetness: if rt_active { weather.wetness() } else { 0.0 },
+        rain: weather.intensity,
+        rt_mode: u32::from(rt_active),
         enabled: u32::from(effects != 0),
         profile_level,
         effects,

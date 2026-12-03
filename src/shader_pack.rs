@@ -142,7 +142,7 @@ fn selecting_a_shader_preset_restores_managed_tuning_and_clears_custom() {
     ShaderProfile::Low.apply_to(&mut settings);
     assert!(!settings.shader_profile_custom);
     assert_eq!(settings.shader_profile, "Low");
-    assert_eq!(settings.cloud_density, 100);
+    assert_eq!(settings.cloud_density, GameSettings::default().cloud_density);
     assert_eq!(settings.shadow_budget, ShadowBudget::Near);
     assert_eq!(settings.shader_effects & ShaderEffect::Clouds.bit(), 0);
     ShaderProfile::High.apply_to(&mut settings);
@@ -284,6 +284,11 @@ pub struct VoxelShaderUniform {
     pub overdrive_wetness: f32,
     pub rain_intensity: f32,
     pub rt_colored_glass: u32,
+    // --- Solari RT ---
+    /// 1 when the Solari raytracing renderer is active.
+    pub rt_mode: u32,
+    /// Current lightning flash 0..1 for RT water/glass reflections.
+    pub lightning: f32,
 }
 
 impl Default for VoxelShaderUniform {
@@ -309,6 +314,8 @@ impl Default for VoxelShaderUniform {
             overdrive_wetness: 0.0,
             rain_intensity: 0.0,
             rt_colored_glass: 0,
+            rt_mode: 0,
+            lightning: 0.0,
         }
     }
 }
