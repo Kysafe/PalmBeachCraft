@@ -157,7 +157,32 @@ Added pure label regression tests for selection changes and fallback identity.
 Tree-sitter syntax and `git diff --check` passed; cargo tests and Windows visual
 checks remain unexecuted because this workspace has no Rust toolchain.
 
-## Provider ABI correction and SDK GPU measurement
+## Crash hotfix: raw/wgpu encoder isolation
+
+The SDK GPU timestamp instrumentation introduced in `5ff0f9a` is WITHDRAWN.
+A user switching FSR 1 to FSR 3 hit wgpu 30's panic: "Mixing the wgpu encoding
+API with the raw encoding API is not permitted". Bevy's time_span writes through
+wgpu into the same encoder subsequently accessed through as_hal_mut for SDK
+Vulkan commands. Ending the span is also an invalid mixing of encoding APIs.
+The unclosed diagnostic scope and swapchain destruction panic followed during
+unwinding; do not treat the latter as an independently established driver bug.
+
+The hotfix removes these timestamps and their sample collector. Benchmark reports
+explicitly say SDK GPU timing is N/A, not zero. FFX command encoders remain raw-only;
+wgpu resource transitions stay on RenderContext's separate encoder. Failed SDK
+buffers are again discarded instead of submitting partially recorded commands.
+The provider override ABI fix and existing CPU/wait diagnostics remain in place.
+Future GPU timing needs a separately validated raw Vulkan query lifecycle or
+separate wgpu-only timestamp command buffers; do not reintroduce wgpu writes into
+the SDK encoder. No FPS or GPU measurement claim is made by this hotfix.
+
+Validation: `python3 tests/check_ffx_encoder_isolation.py`, Rust syntax parsing,
+and diff whitespace checks passed. The source regression guard rejects wgpu
+encoder methods/helpers in the raw SDK block and requires success-only submission.
+No cargo build or Windows GPU run was possible here. Runtime smoke test: cycle
+FSR 1 -> 3 -> 4 -> Off repeatedly, then run both benchmark stages and exit normally.
+
+## Provider ABI correction and SDK GPU measurement (historical; timing withdrawn above)
 
 Follow-up audit against AMD's public headers found a concrete API integration bug:
 `ffxCreateContextDescUpscaleVersion.version` is the **32-bit API compatibility

@@ -47,7 +47,6 @@ mod imp {
     use ash::vk::{self, Handle};
     use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
     use bevy::render::{
-        diagnostic::RecordDiagnostics,
         render_resource::TextureUsages,
         renderer::{
             raw_vulkan_init::{AdditionalVulkanFeatures, RawVulkanInitSettings},
@@ -1757,11 +1756,10 @@ mod imp {
                     label: Some("palmbeach_ffx_upscale"),
                 });
 
-            // Timestamp the dedicated SDK command buffer itself. No blocking
-            // readback: Bevy resolves diagnostics asynchronously with other scopes.
-            let diagnostics = render_context.diagnostic_recorder();
-            let recorder = diagnostics.as_deref();
-            let sdk_span = recorder.time_span(&mut ffx_encoder, "ffx_sdk_upscale");
+            // RAW-ONLY encoder: wgpu 30 forbids mixing encoding APIs on one
+            // encoder. Do not add wgpu timestamps, passes, copies or diagnostic
+            // spans here, including before/after as_hal_mut. Resource transitions
+            // above belong to RenderContext's separate, wgpu-only encoder.
             let mut dispatch_ok = false;
             unsafe {
                 ffx_encoder.as_hal_mut::<Vulkan, _, _>(|hal_encoder| {
@@ -1845,13 +1843,11 @@ mod imp {
                 });
             }
 
-            sdk_span.end(&mut ffx_encoder);
-            // Submit even a failed dispatch's buffer to keep timestamp queries
-            // paired and execute any SDK commands already recorded before failure.
-            render_context.add_command_buffer(ffx_encoder.finish());
             if dispatch_ok {
+                render_context.add_command_buffer(ffx_encoder.finish());
                 view_ctx.pending_reset = false;
             }
+            // Discard a failed SDK buffer; do not submit partially encoded work.
             dispatch_ok
         }
     }

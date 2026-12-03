@@ -94,8 +94,6 @@ struct Measurements {
     process_ram_gib: Vec<f64>,
     system_ram_percent: Vec<f64>,
     gpu_ms: Vec<f64>,
-    fsr_sdk_gpu_ms: Vec<f64>,
-    fsr_sdk_seen: std::collections::HashMap<String, bevy::platform::time::Instant>,
     gpu_busy_percent: Vec<f64>,
     cpu_work_ms_per_frame: Vec<f64>,
     last_cpu_work_sample_id: u64,
@@ -616,13 +614,12 @@ pub(super) fn finish_requested(
     let directory = std::path::Path::new("benchmark-results");
     let report_path = directory.join(&filename);
     let mut report = build_report(&benchmark, &scene.settings.0, &telemetry, timestamp_ms);
-    report.push_str(&format!(
-        "\nFSR SDK GPU scope average / p99 / peak: {} / {} / {} ms | {} delivered samples (async timestamps around SDK commands and output barrier; not total frame time)\n",
-        optional(average(&benchmark.measurements.fsr_sdk_gpu_ms)),
-        optional(percentile(&benchmark.measurements.fsr_sdk_gpu_ms, 0.99)),
-        optional(maximum(&benchmark.measurements.fsr_sdk_gpu_ms)),
-        benchmark.measurements.fsr_sdk_gpu_ms.len(),
-    ));
+    report.push_str(if std::env::var("PBC_RENDER_DIAGNOSTICS").as_deref() == Ok("0") {
+        "\nRender diagnostics: disabled by PBC_RENDER_DIAGNOSTICS=0 (GPU scopes unavailable)\n"
+    } else {
+        "\nRender diagnostics: enabled\n"
+    });
+    report.push_str("\nFSR SDK GPU timing: N/A (raw Vulkan encoder; mixed wgpu/raw timestamp instrumentation disabled)\n");
     report.push_str(&format!(
         "\nStage: {}\nFrame time p95: {} ms\nChunk workers: {}\nPending jobs average / peak: {} / {}\nReady meshes average / peak: {} / {}\nResident chunks average / peak: {} / {}\n",
         benchmark.stage.label(),
@@ -887,19 +884,6 @@ fn sample_telemetry(samples: &mut Measurements, telemetry: &TelemetryParams) {
             diagnostics,
             &SystemInformationDiagnosticsPlugin::SYSTEM_MEM_USAGE,
         );
-
-        // Collect each delivered SDK measurement once, not a sum of nested scopes.
-        // Old diagnostics survive after FSR is disabled: reject stale measurements.
-        for diagnostic in diagnostics.iter().filter(|d| d.path().as_str().ends_with("/ffx_sdk_upscale/elapsed_gpu")) {
-            let Some(measurement) = diagnostic.measurement() else { continue; };
-            if measurement.time.elapsed().as_secs_f64() > 0.5 { continue; }
-            let path = diagnostic.path().as_str();
-            if samples.fsr_sdk_seen.get(path) == Some(&measurement.time) { continue; }
-            samples.fsr_sdk_seen.insert(path.to_string(), measurement.time);
-            if measurement.value.is_finite() && measurement.value >= 0.0 {
-                samples.fsr_sdk_gpu_ms.push(measurement.value);
-            }
-        }
 
         let gpu_ms = render_engine::timestamped_gpu_span_ms(diagnostics);
         if gpu_ms > 0.0 {

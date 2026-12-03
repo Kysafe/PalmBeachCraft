@@ -744,7 +744,8 @@ fn main() {
     };
     let manual_gui_scale = ui_mc::gui_manual_scale(settings.gui_scale_step);
 
-    App::new()
+    let mut app = App::new();
+    app
         .insert_resource(rt_config)
         .insert_resource(RuntimeSettings(settings))
         .insert_resource(ui_mc::GuiScaleMode { manual_scale: manual_gui_scale })
@@ -837,7 +838,6 @@ fn main() {
             bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
             ui_hud::PerformanceMonitorPlugin,
             bevy::diagnostic::SystemInformationDiagnosticsPlugin,
-            bevy::render::diagnostic::RenderDiagnosticsPlugin,
             bevy::render::diagnostic::MeshAllocatorDiagnosticPlugin,
         ))
         .add_observer(ui_hud::handle_world_card_scroll)
@@ -996,8 +996,13 @@ fn main() {
                 .before(stream_chunks),
         )
         .add_systems(First, profile_frame_interval)
-        .add_systems(Last, pace_frame_rate)
-        .run();
+        .add_systems(Last, pace_frame_rate);
+    // Startup-only A/B switch. Keep CPU/RAM/VRAM telemetry and default benchmark
+    // behavior intact; plugin hot-unloading at F3 toggles is not supported.
+    if std::env::var("PBC_RENDER_DIAGNOSTICS").as_deref() != Ok("0") {
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+    }
+    app.run();
 }
 
 fn render_backends(settings: &GameSettings) -> Backends {
