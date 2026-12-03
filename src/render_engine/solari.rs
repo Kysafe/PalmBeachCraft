@@ -36,9 +36,9 @@ pub struct RtBvhProxy;
 
 /// Invisible raster proxy, but a real emissive area light in Solari's TLAS.
 #[derive(Component)]
-struct HeldRtEmitter;
+pub(super) struct HeldRtEmitter;
 
-struct HeldRtAssets {
+pub(super) struct HeldRtAssets {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     profile: Option<(u8, [f32; 3])>,
@@ -46,7 +46,7 @@ struct HeldRtAssets {
 
 /// Solari samples emissive meshes and directional lights, not Bevy PointLight.
 /// Keep a small emissive mesh at the held light's world position for RT GI.
-pub fn sync_held_rt_light(
+pub(super) fn sync_held_rt_light(
     mut commands: Commands,
     inventory: Res<crate::InventoryState>,
     held_light: Query<(&PointLight, &Transform), (With<crate::player::HeldTorchLight>, Without<HeldRtEmitter>)>,
