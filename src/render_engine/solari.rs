@@ -671,7 +671,7 @@ pub fn reset_camera_history(
 
 /// Solari samples the environment on ray misses, so this controls actual
 /// indirect sky light rather than applying a screen-space brightness lift.
-const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.46;
+const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.85;
 
 fn sky_environment_intensity(key_lux: f32, sun_factor: f32, storm: f32, lightning: f32, ambient: f32) -> f32 {
     // The directional light is already dimmed by the weather system. Avoid
@@ -680,7 +680,7 @@ fn sky_environment_intensity(key_lux: f32, sun_factor: f32, storm: f32, lightnin
         + sun_factor.clamp(0.0, 1.0) * 300.0)
         * (1.0 - storm.clamp(0.0, 1.0) * 0.35);
     (sky_fill * ambient.clamp(0.0, 2.0) + lightning.clamp(0.0, 1.0) * 1800.0)
-        .clamp(0.0, 6000.0)
+        .clamp(0.0, 11000.0)
 }
 
 /// Keeps a hemispherical sky-gradient `EnvironmentMapLight` on the Solari
@@ -789,7 +789,8 @@ mod sky_fill_tests {
         let clear = sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 1.0);
         let storm = sky_environment_intensity(8000.0 * (1.0 - 0.85 * 0.78), 1.0, 0.85, 0.0, 1.0);
         let night = sky_environment_intensity(95.0, 0.0, 0.0, 0.0, 1.0);
-        assert!(clear > 8000.0 * 0.40);
+        assert!(clear > 8000.0 * 0.80);
+        assert!(clear < 11000.0);
         assert!(storm < clear * 0.6);
         assert!(night < clear * 0.05);
         assert_eq!(sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 0.0), 0.0);
