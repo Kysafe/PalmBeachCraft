@@ -28,6 +28,10 @@ pub struct SkyUniform {
     pub sunshafts_samples: u32,
     pub sunshafts_blur: u32,
     pub cloud_shape: Vec4,
+    /// Dedicated Solari RT cloud controls: base, top, density multiplier, wind speed.
+    pub rt_cloud_layer: Vec4,
+    /// RT cloud controls: max steps, shadow strength, enabled flag, shadow map world extent.
+    pub rt_cloud_quality: Vec4,
 }
 
 impl Default for SkyUniform {
@@ -46,6 +50,8 @@ impl Default for SkyUniform {
             sunshafts_samples: 8,
             sunshafts_blur: 2,
             cloud_shape: Vec4::new(0.28, 0.28, 1.0, 0.48),
+            rt_cloud_layer: Vec4::new(140.0, 220.0, 1.0, 0.7),
+            rt_cloud_quality: Vec4::new(24.0, 0.55, 0.0, 512.0),
         }
     }
 }
@@ -157,9 +163,7 @@ pub fn update_sky_dome(
     let sun_dir = sun_direction(day_time.0);
 
     let target_storm = if session.screen == AppScreen::Playing {
-        weather.intensity.clamp(0.0, 1.0)
-            * f32::from(settings.0.storm_darkening.min(100))
-            / 100.0
+        weather.intensity.clamp(0.0, 1.0) * f32::from(settings.0.storm_darkening.min(100)) / 100.0
     } else {
         0.0
     };
@@ -168,14 +172,10 @@ pub fn update_sky_dome(
     let (horizon, zenith) = sky_colors(sun_factor);
     let h_lin = horizon.to_linear();
     let z_lin = zenith.to_linear();
-    let h = Vec3::new(h_lin.red, h_lin.green, h_lin.blue).lerp(
-        Vec3::new(0.105, 0.125, 0.16),
-        storm * 0.68,
-    );
-    let z = Vec3::new(z_lin.red, z_lin.green, z_lin.blue).lerp(
-        Vec3::new(0.075, 0.09, 0.12),
-        storm * 0.76,
-    );
+    let h = Vec3::new(h_lin.red, h_lin.green, h_lin.blue)
+        .lerp(Vec3::new(0.105, 0.125, 0.16), storm * 0.68);
+    let z = Vec3::new(z_lin.red, z_lin.green, z_lin.blue)
+        .lerp(Vec3::new(0.075, 0.09, 0.12), storm * 0.76);
     let (_, _, _, profile_level) = shader_state.profile.extended_params();
     let effects = settings.0.active_shader_effects();
     let uniform = SkyUniform {
@@ -194,12 +194,26 @@ pub fn update_sky_dome(
         cloud_shape: Vec4::new(
             f32::from(settings.0.cloud_voronoi.min(100)) / 100.0,
             f32::from(settings.0.cloud_perlin.min(100)) / 100.0,
-            (f32::from(settings.0.cloud_density.clamp(25, 200)) / 100.0
-                * (1.0 + storm * 0.55))
+            (f32::from(settings.0.cloud_density.clamp(25, 200)) / 100.0 * (1.0 + storm * 0.55))
                 .clamp(0.25, 2.0),
-            (f32::from(settings.0.cloud_density_threshold.clamp(20, 80)) / 100.0
-                - storm * 0.12)
+            (f32::from(settings.0.cloud_density_threshold.clamp(20, 80)) / 100.0 - storm * 0.12)
                 .clamp(0.20, 0.80),
+        ),
+        rt_cloud_layer: Vec4::new(
+            f32::from(settings.0.rt_cloud_base),
+            f32::from(settings.0.rt_cloud_top),
+            f32::from(settings.0.rt_cloud_density) / 100.0,
+            f32::from(settings.0.rt_cloud_wind_speed) / 100.0,
+        ),
+        rt_cloud_quality: Vec4::new(
+            f32::from(settings.0.rt_cloud_steps),
+            f32::from(settings.0.rt_cloud_shadow_strength) / 100.0,
+            if settings.0.rt_clouds_enabled && crate::render_engine::rt_active() {
+                1.0
+            } else {
+                0.0
+            },
+            512.0,
         ),
     };
 

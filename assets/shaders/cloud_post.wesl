@@ -1,5 +1,5 @@
 import bevy_render::view::View;
-import package::shaders::cloud_volume::{cloud_density, cloud_shafts};
+import package::shaders::cloud_volume::{cloud_density, cloud_density_layer, cloud_shafts};
 
 struct SkyUniform {
     sun_dir: vec4<f32>,
@@ -15,6 +15,8 @@ struct SkyUniform {
     sunshafts_samples: u32,
     sunshafts_blur: u32,
     cloud_shape: vec4<f32>,
+    rt_cloud_layer: vec4<f32>,
+    rt_cloud_quality: vec4<f32>,
 }
 
 struct FullscreenInput {
@@ -27,6 +29,10 @@ struct FullscreenInput {
 @group(1) @binding(0) var low_volume: texture_2d<f32>;
 @group(1) @binding(1) var scene: texture_2d<f32>;
 @group(1) @binding(2) var low_shafts: texture_2d<f32>;
+@group(1) @binding(3) var cloud_shadow: texture_2d<f32>;
+@group(1) @binding(4) var current_volume: texture_2d<f32>;
+@group(1) @binding(5) var previous_volume: texture_2d<f32>;
+@group(1) @binding(6) var motion_vectors: texture_2d<f32>;
 
 fn pixel(uv: vec2<f32>, size: vec2<u32>) -> vec2<i32> {
     return clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), vec2<i32>(size) - 1);
@@ -46,6 +52,134 @@ struct VolumeOutput {
     @location(1) shafts: vec4<f32>,
 }
 
+// Progressive 8x8 blue-noise rank tile; frame shifts decorrelate ray starts over time.
+const BLUE_NOISE_8X8: array<u32, 64> = array<u32, 64>(
+    11u, 42u, 4u, 38u, 9u, 62u, 7u, 52u,
+    41u, 22u, 45u, 28u, 36u, 23u, 56u, 20u,
+    2u, 54u, 14u, 60u, 0u, 44u, 15u, 53u,
+    35u, 16u, 37u, 27u, 50u, 31u, 46u, 30u,
+    8u, 61u, 6u, 57u, 13u, 32u, 5u, 49u,
+    34u, 17u, 59u, 26u, 43u, 24u, 58u, 18u,
+    1u, 51u, 12u, 47u, 3u, 48u, 10u, 39u,
+    40u, 29u, 55u, 25u, 63u, 21u, 33u, 19u,
+);
+
+fn blue_noise_jitter(pixel: vec2<f32>, frame: f32) -> f32 {
+    let frame_index = u32(frame);
+    let p = vec2<u32>(pixel);
+    let x = (p.x + frame_index * 3u) % 8u;
+    let y = (p.y + frame_index * 5u) % 8u;
+    return (f32(BLUE_NOISE_8X8[y * 8u + x]) + 0.5) / 64.0;
+}
+
+fn integrate_rt_clouds(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32,
+    pixel_pos: vec2<f32>) -> VolumeOutput {
+    let base_y = sky.rt_cloud_layer.x;
+    let top_y = max(sky.rt_cloud_layer.y, base_y + 16.0);
+    var entry = 0.0;
+    var exit_distance = surface_distance;
+    if abs(ray.y) <= 0.0001 {
+        if origin.y < base_y || origin.y > top_y {
+            return VolumeOutput(vec4<f32>(0.0), vec4<f32>(0.0));
+        }
+    } else {
+        let a = (base_y - origin.y) / ray.y;
+        let b = (top_y - origin.y) / ray.y;
+        entry = max(min(a, b), 0.0);
+        exit_distance = min(max(a, b), min(surface_distance, 2600.0));
+    }
+    if exit_distance <= entry {
+        return VolumeOutput(vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+
+    let steps = u32(clamp(sky.rt_cloud_quality.x, 8.0, 48.0));
+    let nominal_step = (exit_distance - entry) / f32(steps);
+    let jitter = blue_noise_jitter(pixel_pos, floor(sky.time * 30.0));
+    var travel = entry + jitter * nominal_step;
+    var transmittance = 1.0;
+    var scattered = vec3<f32>(0.0);
+    let sun = normalize(sky.sun_dir.xyz);
+    let moon = sun.y < 0.0;
+    let light_dir = select(sun, -sun, moon);
+    let light_factor = select(sky.sun_factor, 1.0 - sky.sun_factor, moon);
+    let controls = vec4<f32>(0.34, 0.30, sky.rt_cloud_layer.z, 0.48);
+    for (var i = 0u; i < steps && travel < exit_distance; i++) {
+        let ds = min(nominal_step, exit_distance - travel);
+        let p = origin + ray * (travel + ds * 0.5);
+        let density = cloud_density_layer(p, sky.time, controls, base_y, top_y, sky.rt_cloud_layer.w);
+        if density < 0.012 {
+            // Empty space is cheap: jump over two nominal samples. Density regions keep the fine step.
+            travel += ds * 2.5;
+            i += 1u;
+            continue;
+        }
+
+        let sun_probe = cloud_density_layer(p + light_dir * 18.0, sky.time, controls,
+            base_y, top_y, sky.rt_cloud_layer.w);
+        let sun_transmittance = exp(-(density + sun_probe * 0.7) * 1.35);
+        let optical_depth = density * ds * 0.052;
+        let alpha = 1.0 - exp(-optical_depth);
+        let alignment = max(dot(ray, light_dir), 0.0);
+        let silver_lining = pow(alignment, 32.0) * (1.0 - sun_transmittance) * 1.8;
+        let multiple_scattering = 1.0 + (1.0 - sun_transmittance) * 0.55;
+        let ambient = mix(vec3<f32>(0.12, 0.15, 0.22), sky.horizon_color.rgb, 0.45);
+        let direct = vec3<f32>(1.0, 0.84, 0.66) * sun_transmittance * (0.25 + pow(alignment, 6.0));
+        let lighting = ambient + direct * light_factor * multiple_scattering
+            + vec3<f32>(1.0, 0.72, 0.46) * silver_lining * light_factor;
+        scattered += transmittance * alpha * lighting;
+        transmittance *= exp(-optical_depth);
+        if transmittance < 0.01 { break; }
+        travel += ds;
+    }
+    return VolumeOutput(vec4<f32>(scattered, 1.0 - transmittance), vec4<f32>(0.0));
+}
+
+@fragment
+fn cloud_shadow_map(in: FullscreenInput) -> @location(0) vec4<f32> {
+    if sky.rt_cloud_quality.z < 0.5 || sky.rt_cloud_quality.y <= 0.0 {
+        return vec4<f32>(1.0);
+    }
+    let extent = max(sky.rt_cloud_quality.w, 64.0);
+    let ground_xz = view.world_position.xz + (in.uv - vec2<f32>(0.5)) * extent;
+    let sun = normalize(sky.sun_dir.xyz);
+    let light_dir = select(sun, -sun, sun.y < 0.0);
+    if light_dir.y < 0.025 {
+        return vec4<f32>(1.0);
+    }
+    let base_y = sky.rt_cloud_layer.x;
+    let top_y = max(sky.rt_cloud_layer.y, base_y + 16.0);
+    let mid_y = (base_y + top_y) * 0.5;
+    let travel = (mid_y - 64.0) / light_dir.y;
+    let cloud_xz = ground_xz + light_dir.xz * travel;
+    let controls = vec4<f32>(0.34, 0.30, sky.rt_cloud_layer.z, 0.48);
+    let low = cloud_density_layer(vec3<f32>(cloud_xz.x, base_y + (top_y - base_y) * 0.28, cloud_xz.y),
+        sky.time, controls, base_y, top_y, sky.rt_cloud_layer.w);
+    let high = cloud_density_layer(vec3<f32>(cloud_xz.x, base_y + (top_y - base_y) * 0.72, cloud_xz.y),
+        sky.time, controls, base_y, top_y, sky.rt_cloud_layer.w);
+    let optical_depth = (low + high) * (top_y - base_y) * 0.5 / max(light_dir.y, 0.10) * 0.008;
+    let transmittance = exp(-optical_depth);
+    return vec4<f32>(transmittance, transmittance, transmittance, 1.0);
+}
+
+@fragment
+fn temporal_reproject(in: FullscreenInput) -> @location(0) vec4<f32> {
+    let current_size = textureDimensions(current_volume);
+    let p = pixel(in.uv, current_size);
+    let current = textureLoad(current_volume, p, 0);
+    let mv_size = textureDimensions(motion_vectors);
+    let mv = textureLoad(motion_vectors, pixel(in.uv, mv_size), 0).xy;
+    // Bevy motion vectors are in NDC units; convert to normalized UV displacement.
+    let previous_uv = in.uv - mv * 0.5;
+    if any(previous_uv < vec2<f32>(0.0)) || any(previous_uv > vec2<f32>(1.0)) {
+        return current;
+    }
+    let old = textureLoad(previous_volume, pixel(previous_uv, textureDimensions(previous_volume)), 0);
+    let motion = length(mv);
+    let agreement = 1.0 - smoothstep(0.06, 0.20, abs(current.a - old.a));
+    let history_weight = 0.86 * agreement * (1.0 - smoothstep(0.12, 0.65, motion));
+    return mix(current, old, history_weight);
+}
+
 @fragment
 fn integrate(in: FullscreenInput) -> VolumeOutput {
     let ndc = in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
@@ -55,6 +189,9 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
     let delta = endpoint.xyz / endpoint.w - origin;
     let ray = normalize(delta);
     let surface_distance = select(2200.0, length(delta), depth > 0.0);
+    if sky.rt_cloud_quality.z > 0.5 {
+        return integrate_rt_clouds(origin, ray, surface_distance, in.position.xy);
+    }
     let sun_dir = normalize(sky.sun_dir.xyz);
     let sun_dot = max(dot(ray, sun_dir), 0.0);
     let golden = clamp(1.0 - abs(sky.sun_factor - 0.55) * 3.5, 0.0, 1.0);
@@ -108,7 +245,7 @@ fn integrate(in: FullscreenInput) -> VolumeOutput {
 
 @fragment
 fn composite(in: FullscreenInput) -> @location(0) vec4<f32> {
-    let hdr = textureLoad(scene, pixel(in.uv, textureDimensions(scene)), 0);
+    var hdr = textureLoad(scene, pixel(in.uv, textureDimensions(scene)), 0);
     let uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(0.999999));
     let size = textureDimensions(low_volume);
     let low_pos = uv * vec2<f32>(size) - 0.5;
@@ -148,6 +285,32 @@ fn composite(in: FullscreenInput) -> @location(0) vec4<f32> {
         if relative < 0.18 {
             shafts = textureLoad(low_shafts, p, 0).rgb;
             shaft_total = 1.0;
+        }
+    }
+    if sky.rt_cloud_quality.z > 0.5 && depth > 0.0 {
+        let world_clip = view.world_from_clip * vec4<f32>(
+            in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), max(depth, 0.000001), 1.0);
+        let world = world_clip.xyz / world_clip.w;
+        let extent = max(sky.rt_cloud_quality.w, 64.0);
+        let shadow_uv = (world.xz - view.world_position.xz) / extent + vec2<f32>(0.5);
+        if all(shadow_uv >= vec2<f32>(0.0)) && all(shadow_uv <= vec2<f32>(1.0)) {
+            let shadow_size = textureDimensions(cloud_shadow);
+            let shadow_pos = shadow_uv * vec2<f32>(shadow_size) - 0.5;
+            let shadow_base = vec2<i32>(floor(shadow_pos));
+            let f = fract(shadow_pos);
+            let hi = vec2<i32>(shadow_size) - 1;
+            let s00 = textureLoad(cloud_shadow, clamp(shadow_base, vec2<i32>(0), hi), 0).r;
+            let s10 = textureLoad(cloud_shadow, clamp(shadow_base + vec2<i32>(1, 0), vec2<i32>(0), hi), 0).r;
+            let s01 = textureLoad(cloud_shadow, clamp(shadow_base + vec2<i32>(0, 1), vec2<i32>(0), hi), 0).r;
+            let s11 = textureLoad(cloud_shadow, clamp(shadow_base + vec2<i32>(1, 1), vec2<i32>(0), hi), 0).r;
+            let transmittance = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+            let moon = sky.sun_dir.y < 0.0;
+            let direct_light = select(sky.sun_factor, 1.0 - sky.sun_factor, moon);
+            let direct_shadow = (1.0 - transmittance) * sky.rt_cloud_quality.y * direct_light;
+            // Solari does not expose a direct-light buffer here; approximate direct attenuation
+            // while retaining a fixed ambient contribution. This is a screen-space compromise.
+            let ambient_floor = hdr.rgb * 0.24;
+            hdr = vec4<f32>(ambient_floor + (hdr.rgb - ambient_floor) * (1.0 - direct_shadow), hdr.a);
         }
     }
     return vec4<f32>(hdr.rgb * (1.0 - volume.a) + volume.rgb + shafts / max(shaft_total, 0.0001), hdr.a);

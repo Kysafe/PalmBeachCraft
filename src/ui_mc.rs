@@ -67,6 +67,9 @@ pub struct McButton;
 #[derive(Component)]
 pub struct McSliderLook;
 
+#[derive(Component)]
+pub(crate) struct McNavLabel(McNav);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum McPanel {
     Options,
@@ -85,6 +88,10 @@ pub enum McPanel {
     /// "Smugi słońca i księżyca" — legacy "Sun / Moon Shafts" tab.
     /// "Woda" — legacy "Water" tab.
     Water,
+    RtShaders,
+    RtClouds,
+    RtFx,
+    RtWater,
 }
 
 #[derive(Resource, Default)]
@@ -1082,6 +1089,9 @@ pub fn spawn_video_panel(commands: &mut Commands) {
         mc_row(root, Shadows, Bloom);
         mc_row(root, MotionBlur, ChunkThreads);
         mc_setting_btn(root, DeferChunkUpdates, FULL, false, 0.0);
+        if crate::render_engine::anti_lag_supported() {
+            mc_setting_btn(root, AntiLag, FULL, false, 0.0);
+        }
         settings_note(root, DynamicText::GraphicsChunkStatus);
         mc_performance_legend(root);
 
@@ -1093,6 +1103,28 @@ pub fn spawn_video_panel(commands: &mut Commands) {
     });
 }
 
+pub fn update_mc_nav_labels(
+    settings: Res<RuntimeSettings>, menu: Res<MenuState>,
+    mut labels: Query<(&McNavLabel, &mut Text)>,
+) {
+    let s = menu.draft_settings.as_ref().unwrap_or(&settings.0);
+    let rt = s.render_engine_mode().uses_raytracing();
+    for (label, mut text) in &mut labels {
+        let next = match (rt, label.0) {
+            (true, McNav::OpenShaders) => "Raytracing - Shaders…",
+            (true, McNav::OpenClouds) => "Raytracing - Clouds…",
+            (true, McNav::OpenRayTracing) => "Raytracing - FX…",
+            (true, McNav::OpenWater) => "Raytracing - Water…",
+            (false, McNav::OpenShaders) => "Shadery i Post FX…",
+            (false, McNav::OpenClouds) => "Chmury…",
+            (false, McNav::OpenRayTracing) => "Śledzenie promieni…",
+            (false, McNav::OpenWater) => "Woda…",
+            _ => continue,
+        };
+        if text.0 != next { text.0 = next.to_owned(); }
+    }
+}
+
 fn slider_row(root: &mut ChildSpawnerCommands, left: GraphicsSlider, right: GraphicsSlider) {
     root.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
         graphics_slider(row, left);
@@ -1102,9 +1134,18 @@ fn slider_row(root: &mut ChildSpawnerCommands, left: GraphicsSlider, right: Grap
 
 fn nav_row(root: &mut ChildSpawnerCommands, left: (&str, McNav), right: (&str, McNav)) {
     root.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|row| {
-        mc_action_btn(row, left.0, HALF, left.1);
-        mc_action_btn(row, right.0, HALF, right.1);
+        mc_nav_btn(row, left.0, left.1);
+        mc_nav_btn(row, right.0, right.1);
     });
+}
+
+#[allow(deprecated)]
+fn mc_nav_btn(parent: &mut ChildSpawnerCommands, label: &str, nav: McNav) {
+    parent.spawn((McButton, Button, Interaction::None, nav, Node {
+        width: Val::Px(HALF), height: Val::Px(40.0), border: UiRect::all(Val::Px(2.0)),
+        justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default()
+    }, BackgroundColor(BTN), BorderColor::all(Color::BLACK)))
+    .with_child((McNavLabel(nav), mc_label(label, 22.0)));
 }
 
 fn settings_note(root: &mut ChildSpawnerCommands, kind: DynamicText) {
@@ -1280,6 +1321,45 @@ pub fn spawn_water_panel(commands: &mut Commands) {
     });
 }
 
+fn spawn_rt_panels(commands: &mut Commands) {
+    use crate::ui_hud::{RtCloudOption as C, RtFxOption as F};
+    use OptionId::*;
+    spawn_mc_settings_panel(commands, McPanel::RtShaders, "Raytracing - Shaders", |root| {
+        mc_performance_legend(root);
+        settings_note(root, DynamicText::GraphicsSolariMode);
+        root.spawn(mc_label("Shadery rastrowe są wyłączone w trybie RT.", 16.0));
+        header(root, "Śledzenie promieni");
+        mc_row(root, SolariPreset, SolariDenoiser);
+        mc_row(root, SolariPrimary, SolariSecondary);
+        mc_row(root, SolariBounces, SolariRestir);
+        mc_row(root, SolariWorldCache, SolariGiDistance);
+        mc_row(root, SolariRtShadows, SolariRtReflections);
+        mc_setting_btn(root, SolariColoredGlass, FULL, false, 0.0);
+        mc_done(root, McNav::BackToVideo);
+    });
+    spawn_mc_settings_panel(commands, McPanel::RtClouds, "Raytracing - Clouds", |root| {
+        mc_performance_legend(root);
+        mc_row(root, RtCloud(C::Enabled), RtCloud(C::BaseHeight));
+        mc_row(root, RtCloud(C::TopHeight), RtCloud(C::Density));
+        mc_row(root, RtCloud(C::WindSpeed), RtCloud(C::ShadowStrength));
+        mc_setting_btn(root, RtCloud(C::Steps), FULL, false, 0.0);
+        mc_done(root, McNav::BackToVideo);
+    });
+    spawn_mc_settings_panel(commands, McPanel::RtFx, "Raytracing - FX", |root| {
+        mc_performance_legend(root);
+        mc_row(root, RtFx(F::Tonemapper), RtFx(F::Bloom));
+        mc_row(root, RtFx(F::BloomStrength), RtFx(F::DepthOfField));
+        mc_row(root, RtFx(F::FocusDistance), RtFx(F::ColorGrade));
+        mc_done(root, McNav::BackToVideo);
+    });
+    spawn_mc_settings_panel(commands, McPanel::RtWater, "Raytracing - Water", |root| {
+        mc_performance_legend(root);
+        root.spawn(mc_label("Odbicia RT i kolorowe szkło", 16.0));
+        mc_row(root, SolariRtReflections, SolariColoredGlass);
+        mc_done(root, McNav::BackToVideo);
+    });
+}
+
 // ── "Sterowanie", layout 1:1 from TODO/aaa.txt ──────────────────────────
 
 pub fn spawn_controls_panel(commands: &mut Commands) {
@@ -1364,6 +1444,7 @@ pub fn setup_mc_panels(mut commands: Commands) {
     spawn_clouds_panel(&mut commands);
     spawn_raytracing_panel(&mut commands);
     spawn_water_panel(&mut commands);
+    spawn_rt_panels(&mut commands);
 
     // Standalone, click-through overlay: settings scroll containers cannot clip it.
     commands
@@ -1485,7 +1566,11 @@ pub fn esc_back(state: &mut McUiState) {
         Some(McPanel::Shaders)
         | Some(McPanel::Clouds)
         | Some(McPanel::RayTracing)
-        | Some(McPanel::Water) => Some(McPanel::Video),
+        | Some(McPanel::Water)
+        | Some(McPanel::RtShaders)
+        | Some(McPanel::RtClouds)
+        | Some(McPanel::RtFx)
+        | Some(McPanel::RtWater) => Some(McPanel::Video),
         _ => None,
     };
 }
@@ -1548,6 +1633,7 @@ pub fn mc_nav_actions(
     if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
+    let view = menu.draft_settings.as_ref().unwrap_or(&settings.0);
     for (interaction, nav) in &btns {
         if *interaction != Interaction::Pressed || nav_disabled_reason(*nav, &settings.0).is_some() {
             continue;
@@ -1562,10 +1648,10 @@ pub fn mc_nav_actions(
             McNav::OpenControls => state.panel = Some(McPanel::Controls),
             McNav::OpenAudio => state.panel = Some(McPanel::Audio),
             McNav::OpenPacks => state.panel = Some(McPanel::Packs),
-            McNav::OpenShaders => state.panel = Some(McPanel::Shaders),
-            McNav::OpenClouds => state.panel = Some(McPanel::Clouds),
-            McNav::OpenRayTracing => state.panel = Some(McPanel::RayTracing),
-            McNav::OpenWater => state.panel = Some(McPanel::Water),
+            McNav::OpenShaders => state.panel = Some(if view.render_engine_mode().uses_raytracing() { McPanel::RtShaders } else { McPanel::Shaders }),
+            McNav::OpenClouds => state.panel = Some(if view.render_engine_mode().uses_raytracing() { McPanel::RtClouds } else { McPanel::Clouds }),
+            McNav::OpenRayTracing => state.panel = Some(if view.render_engine_mode().uses_raytracing() { McPanel::RtFx } else { McPanel::RayTracing }),
+            McNav::OpenWater => state.panel = Some(if view.render_engine_mode().uses_raytracing() { McPanel::RtWater } else { McPanel::Water }),
             McNav::Back => state.panel = Some(McPanel::Options),
             McNav::BackToVideo => state.panel = Some(McPanel::Video),
             McNav::CloseAll => state.panel = None,

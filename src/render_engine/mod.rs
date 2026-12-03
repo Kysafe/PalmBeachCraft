@@ -23,17 +23,21 @@ use bevy::{
     anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, smaa::Smaa},
     camera::CameraMainTextureUsages,
     core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
+    core_pipeline::tonemapping::Tonemapping,
     ecs::system::EntityCommands,
+    post_process::{bloom::Bloom, dof::{DepthOfField, DepthOfFieldMode}},
     prelude::*,
     render::{
         camera::{MipBias, TemporalJitter},
         render_resource::TextureUsages,
+        view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
     },
 };
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 static GL_COMPATIBILITY: AtomicBool = AtomicBool::new(false);
 static RT_HW_SUPPORTED: AtomicBool = AtomicBool::new(false);
+static ANTI_LAG_SUPPORTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ENGINE_MODE: AtomicU8 = AtomicU8::new(0);
 
 fn encode_mode(mode: RenderEngineMode) -> u8 {
@@ -59,6 +63,11 @@ fn decode_mode(code: u8) -> RenderEngineMode {
 /// True when the active GPU + backend support hardware `VK_KHR_ray_query` + BVH acceleration structures.
 pub fn rt_hardware_supported() -> bool {
     RT_HW_SUPPORTED.load(Ordering::Relaxed)
+}
+
+/// True when Vulkan `VK_AMD_anti_lag` is supported, enabled on the device, and `vkAntiLagUpdateAMD` resolved.
+pub fn anti_lag_supported() -> bool {
+    ANTI_LAG_SUPPORTED.load(Ordering::Relaxed)
 }
 
 /// On OpenGL the compatibility mode is mandatory; don't overwrite the user's saved engine.
@@ -164,10 +173,16 @@ pub struct RenderEngineSyncSet;
 impl Plugin for RenderEnginePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
-            bsl_post::BslPostPlugin,
             cloud_post::CloudPostPlugin,
             fsr::FsrUpscalePlugin,
-        ))
+        ));
+        // Opt-in A/B switch for measuring the full-screen BSL display transform.
+        // Normal gameplay keeps the pass enabled; setting PBC_BSL_POST=0 omits it
+        // at startup so the benchmark can isolate its cost without live hot-unload.
+        if std::env::var("PBC_BSL_POST").as_deref() != Ok("0") {
+            app.add_plugins(bsl_post::BslPostPlugin);
+        }
+        app
         .add_systems(
             Update,
             (
@@ -177,6 +192,32 @@ impl Plugin for RenderEnginePlugin {
                 reset_fsr_temporal_history,
             ),
         );
+        #[cfg(target_os = "windows")]
+        {
+            app.add_systems(
+                Update,
+                sync_anti_lag_settings
+                    .after(crate::ui_hud::options_actions)
+                    .in_set(RenderEngineSyncSet),
+            );
+            if let Some(extract_app) =
+                app.get_sub_app_mut(bevy::render::pipelined_rendering::RenderExtractApp)
+            {
+                extract_app.add_systems(Main, anti_lag_input_stage);
+            } else {
+                app.add_systems(First, anti_lag_input_stage);
+            }
+            if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+                render_app
+                    .init_resource::<ffx_vk::AntiLagExtractedFrame>()
+                    .add_systems(bevy::render::ExtractSchedule, extract_anti_lag_frame)
+                    .add_systems(
+                        bevy::render::renderer::RenderGraph,
+                        anti_lag_present_stage
+                            .in_set(bevy::render::renderer::RenderGraphSystems::Finish),
+                    );
+            }
+        }
         #[cfg(feature = "solari")]
         if app.world().resource::<RayTracingConfig>().allow_hardware_rt {
             app.add_plugins(bevy::solari::SolariPlugins);
@@ -195,6 +236,107 @@ impl Plugin for RenderEnginePlugin {
                 ),
             );
         }
+    }
+
+    fn finish(&self, app: &mut App) {
+        #[cfg(target_os = "windows")]
+        {
+            let runtime = {
+                let Some(render_app) = app.get_sub_app(bevy::render::RenderApp) else {
+                    ANTI_LAG_SUPPORTED.store(false, Ordering::Relaxed);
+                    return;
+                };
+                let world = render_app.world();
+                match (
+                    world.get_resource::<bevy::render::renderer::RenderDevice>(),
+                    world.get_resource::<bevy::render::renderer::RenderAdapterInfo>(),
+                ) {
+                    (Some(device), Some(info)) => ffx_vk::AntiLagRuntime::try_init(
+                        device,
+                        info,
+                        world.get_resource::<bevy::render::renderer::raw_vulkan_init::AdditionalVulkanFeatures>(),
+                    ),
+                    _ => None,
+                }
+            };
+            if let Some(runtime) = runtime {
+                ANTI_LAG_SUPPORTED.store(true, Ordering::Relaxed);
+                if let Some(settings) = app.world().get_resource::<crate::RuntimeSettings>() {
+                    runtime.set_mode(settings.0.anti_lag_mode());
+                }
+                app.insert_resource(runtime.clone());
+                if let Some(extract_app) =
+                    app.get_sub_app_mut(bevy::render::pipelined_rendering::RenderExtractApp)
+                {
+                    extract_app.insert_resource(runtime.clone());
+                }
+                if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+                    render_app.insert_resource(runtime);
+                }
+            } else {
+                ANTI_LAG_SUPPORTED.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_anti_lag_settings(
+    settings: Res<crate::RuntimeSettings>,
+    runtime: Option<Res<ffx_vk::AntiLagRuntime>>,
+) {
+    if !settings.is_changed() {
+        return;
+    }
+    if let Some(runtime) = runtime {
+        runtime.set_mode(settings.0.anti_lag_mode());
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn anti_lag_input_stage(runtime: Option<Res<ffx_vk::AntiLagRuntime>>) {
+    if let Some(runtime) = runtime {
+        runtime.update_input_stage();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn extract_anti_lag_frame(
+    runtime: Option<Res<ffx_vk::AntiLagRuntime>>,
+    mut extracted: ResMut<ffx_vk::AntiLagExtractedFrame>,
+) {
+    if let Some(runtime) = runtime {
+        *extracted = runtime.take_extracted_frame();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn anti_lag_present_stage(
+    runtime: Option<Res<ffx_vk::AntiLagRuntime>>,
+    extracted: Res<ffx_vk::AntiLagExtractedFrame>,
+    views: Query<(
+        &bevy::render::view::ViewTarget,
+        &bevy::render::camera::ExtractedCamera,
+    )>,
+    windows: Query<(
+        bevy::render::sync_world::MainEntity,
+        &bevy::render::view::ExtractedWindow,
+    )>,
+) {
+    let Some(runtime) = runtime else {
+        return;
+    };
+    let will_present = windows.iter().any(|(window_entity, window)| {
+        window.needs_initial_present
+            || views.iter().any(|(view_target, camera)| {
+                matches!(
+                    camera.target,
+                    Some(bevy::camera::NormalizedRenderTarget::Window(w)) if w.entity() == window_entity
+                ) && view_target.needs_present()
+            })
+    });
+    if will_present {
+        runtime.update_present_stage(*extracted);
     }
 }
 
@@ -228,9 +370,10 @@ pub fn initialize(
         );
     }
     info!(
-        "PalmBeach Engine initialized: mode={}, hw_rt_supported={}, fsr={}",
+        "PalmBeach Engine initialized: mode={}, hw_rt_supported={}, anti_lag_supported={}, fsr={}",
         effective_mode.as_str(),
         supported,
+        anti_lag_supported(),
         settings.0.fsr_mode_enum().as_str()
     );
 }
@@ -314,6 +457,10 @@ fn sync_post_settings(
         &mut bsl_post::BslPostSettings,
         Option<&mut ContrastAdaptiveSharpening>,
         Option<&mut fsr::FsrUpscale>,
+        Option<&mut Bloom>,
+        Option<&mut Tonemapping>,
+        Option<&mut ColorGrading>,
+        Option<&mut DepthOfField>,
         Has<TemporalJitter>,
         Has<Smaa>,
         RtCameraQueryData,
@@ -418,7 +565,8 @@ fn sync_post_settings(
     let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
     let shaders_on = settings.0.active_shader_effects() != 0;
 
-    for (entity, mut post, cas, mut fsr, has_jitter, has_smaa, rt_cam_data) in &mut cameras {
+    for (entity, mut post, cas, mut fsr, mut bloom, mut tonemapping, mut color_grading,
+        mut dof, has_jitter, has_smaa, rt_cam_data) in &mut cameras {
         post.exposure = exposure;
         post.gamma = gamma;
         post.saturation = saturation;
@@ -432,6 +580,72 @@ fn sync_post_settings(
         } else {
             0.0
         };
+        let rt_active = eff_mode.uses_solari_gi();
+        let target_tonemapping = if rt_active {
+            match settings.0.rt_fx_tonemapper {
+                crate::settings::RtTonemapper::Aces => Tonemapping::AcesFitted,
+                crate::settings::RtTonemapper::AgX => Tonemapping::AgX,
+            }
+        } else {
+            Tonemapping::None
+        };
+        if let Some(current) = tonemapping.as_mut() {
+            **current = target_tonemapping;
+        } else {
+            commands.entity(entity).insert(target_tonemapping);
+        }
+        if rt_active {
+            let target_grade = rt_color_grading(settings.0.rt_fx_color_grade);
+            if let Some(current) = color_grading.as_mut() {
+                **current = target_grade;
+            } else {
+                commands.entity(entity).insert(target_grade);
+            }
+        } else if color_grading.is_some() {
+            commands.entity(entity).remove::<ColorGrading>();
+        }
+        let want_dof = if rt_active {
+            settings.0.rt_fx_dof_enabled
+        } else {
+            !use_fsr
+                && state.enabled
+                && state.profile.use_dof()
+                && settings.0.shader_effect(ShaderEffect::DepthOfField)
+        };
+        if want_dof {
+            let focal_distance = if rt_active { f32::from(settings.0.rt_fx_focus_distance) } else { 28.0 };
+            let aperture_f_stops = if rt_active { 16.0 } else { 11.0 };
+            let max_circle_of_confusion_diameter = if rt_active { 1.5 } else { 4.0 };
+            if let Some(current) = dof.as_mut() {
+                if rt_active {
+                    current.focal_distance = focal_distance;
+                    current.aperture_f_stops = aperture_f_stops;
+                    current.max_circle_of_confusion_diameter = max_circle_of_confusion_diameter;
+                }
+            } else {
+                commands.entity(entity).insert(DepthOfField {
+                    mode: DepthOfFieldMode::Gaussian,
+                    focal_distance,
+                    aperture_f_stops,
+                    max_circle_of_confusion_diameter,
+                    max_depth: 180.0,
+                    ..default()
+                });
+            }
+        } else if dof.is_some() {
+            commands.entity(entity).remove::<DepthOfField>();
+        }
+        if let Some(bloom) = bloom.as_mut() {
+            bloom.intensity = if rt_active && settings.0.rt_fx_bloom_enabled {
+                f32::from(settings.0.rt_fx_bloom_strength) / 100.0
+            } else if rt_active {
+                0.0
+            } else if state.enabled && settings.0.bloom_enabled && eff_mode != RenderEngineMode::UltraPerformance {
+                state.profile.params().4
+            } else {
+                0.0
+            };
+        }
         if let Some(mut cas) = cas {
             cas.sharpening_strength = if eff_mode == RenderEngineMode::UltraPerformance || ffx_temporal || !settings.0.post_process_preset.camera_cas() {
                 0.0
@@ -537,6 +751,28 @@ fn sync_post_settings(
             ec.remove::<Smaa>();
         }
     }
+}
+
+fn rt_color_grading(preset: crate::settings::RtColorGrade) -> ColorGrading {
+    use crate::settings::RtColorGrade::*;
+    let (exposure, temperature, tint, saturation, contrast) = match preset {
+        Neutral => (0.0, 0.0, 0.0, 1.0, 1.0),
+        Warm => (0.0, 0.035, 0.0, 1.04, 1.02),
+        Cool => (0.0, -0.035, -0.01, 0.98, 1.02),
+        Cinematic => (-0.04, 0.015, 0.0, 0.94, 1.06),
+    };
+    let global = ColorGradingGlobal {
+        exposure,
+        temperature,
+        tint,
+        ..default()
+    };
+    let section = ColorGradingSection {
+        saturation,
+        contrast,
+        ..default()
+    };
+    ColorGrading::with_identical_sections(global, section)
 }
 
 /// Resets FSR temporal accumulation history on world switches, respawns, or camera teleports.

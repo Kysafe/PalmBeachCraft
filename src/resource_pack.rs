@@ -1,5 +1,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::log::info;
 use bevy::prelude::{Assets, Handle, Image, Resource};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use image::{DynamicImage, ImageReader, RgbaImage};
@@ -43,6 +44,48 @@ pub struct BlockAtlas {
     pub animation_image: Image,
     pub tile_size: u32,
     pub texture_layout: BlockTextureLayout,
+}
+
+impl BlockAtlas {
+    /// Compress the four sampled colour/material atlases to BC7 when the active GPU supports it.
+    /// Animation metadata remains uncompressed because shaders read its channels as exact bytes.
+    pub fn compress_bc7(&mut self, supported: bool) {
+        if !supported {
+            return;
+        }
+
+        let compressed = compress_image_bc7(&mut self.image, true)
+            + compress_image_bc7(&mut self.normal_height_image, false)
+            + compress_image_bc7(&mut self.orm_image, false)
+            + compress_image_bc7(&mut self.specular_image, false);
+        info!("Compressed {compressed}/4 resource-pack atlases to BC7");
+    }
+}
+
+fn compress_image_bc7(image: &mut Image, srgb: bool) -> usize {
+    let Some(data) = image.data.as_ref() else {
+        return 0;
+    };
+    let width = image.texture_descriptor.size.width;
+    let height = image.texture_descriptor.size.height;
+    let Ok(view) = texture_compressor::ImageView::rgba8(data, width, height, width as usize * 4)
+    else {
+        return 0;
+    };
+    let settings = texture_compressor::Settings::new(
+        texture_compressor::Format::Bc7,
+        texture_compressor::Effort::Fast,
+    );
+    let Ok(blocks) = texture_compressor::encode_parallel(view, &settings) else {
+        return 0;
+    };
+    image.data = Some(blocks);
+    image.texture_descriptor.format = if srgb {
+        TextureFormat::Bc7RgbaUnormSrgb
+    } else {
+        TextureFormat::Bc7RgbaUnorm
+    };
+    1
 }
 
 #[derive(Clone)]

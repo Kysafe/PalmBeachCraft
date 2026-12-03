@@ -1,10 +1,66 @@
 //! Linear HDR sky and linear normal data; neither texture uses sRGB decoding.
 use bevy::{
     asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    image::{
+        CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
+        ImageSamplerDescriptor, ImageType,
+    },
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+
+pub fn load_starmap(
+    images: &mut Assets<Image>,
+    supported_formats: CompressedImageFormats,
+) -> Handle<Image> {
+    if supported_formats.contains(CompressedImageFormats::BC) {
+        let relative = std::path::Path::new("assets/textures/environment")
+            .join("starmap_2020_4k_bc6h.dds");
+        let path = if relative.is_file() {
+            relative
+        } else {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
+        };
+        let decoded = std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                Image::from_buffer(
+                    &bytes,
+                    ImageType::Extension("dds"),
+                    supported_formats,
+                    false,
+                    ImageSampler::Default,
+                    RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+                )
+                .map_err(|error| error.to_string())
+            });
+        match decoded {
+            Ok(mut image) => {
+                image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    address_mode_u: ImageAddressMode::Repeat,
+                    address_mode_v: ImageAddressMode::ClampToEdge,
+                    mag_filter: ImageFilterMode::Linear,
+                    min_filter: ImageFilterMode::Linear,
+                    ..default()
+                });
+                info!(
+                    "Environment texture starmap_2020_4k_bc6h.dds: {}x{} (BC6H)",
+                    image.texture_descriptor.size.width,
+                    image.texture_descriptor.size.height
+                );
+                return images.add(image);
+            }
+            Err(error) => warn!(
+                "Could not load BC6H starmap {}: {error}; falling back to EXR",
+                path.display()
+            ),
+        }
+    } else {
+        info!("GPU does not support BC texture compression; loading the EXR starmap");
+    }
+
+    load(images, "starmap_2020_4k.exr", true)
+}
 
 pub fn load(images: &mut Assets<Image>, name: &str, hdr: bool) -> Handle<Image> {
     let relative = std::path::Path::new("assets/textures/environment").join(name);

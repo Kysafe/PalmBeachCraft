@@ -52,6 +52,7 @@ enum Stage {
     #[default]
     Graphics,
     Streaming,
+    EmptyWorld,
 }
 
 impl Stage {
@@ -59,6 +60,7 @@ impl Stage {
         match self {
             Self::Graphics => "1/2 GPU showcase",
             Self::Streaming => "2/2 CPU streaming",
+            Self::EmptyWorld => "Empty world flight",
         }
     }
 
@@ -66,6 +68,7 @@ impl Stage {
         match self {
             Self::Graphics => "gpu",
             Self::Streaming => "cpu-streaming",
+            Self::EmptyWorld => "empty-world",
         }
     }
 }
@@ -121,6 +124,8 @@ pub struct BenchmarkState {
     measurements: Measurements,
     blocks_tested: usize,
     route_y: f32,
+    empty_world_completed: bool,
+    empty_world_weather_frozen: bool,
 }
 
 impl Default for BenchmarkState {
@@ -142,6 +147,8 @@ impl Default for BenchmarkState {
             measurements: Measurements::default(),
             blocks_tested: 0,
             route_y: 11.25,
+            empty_world_completed: false,
+            empty_world_weather_frozen: false,
         }
     }
 }
@@ -453,6 +460,7 @@ pub(super) fn tick(
     cpu_threads: Res<crate::ui_hud::CpuThreadTracker>,
     mut session: ResMut<GameSession>,
     mut menu: ResMut<MenuState>,
+    mut weather: ResMut<crate::weather::WeatherState>,
     mut day_time: ResMut<DayTime>,
     mut player: Query<(&mut Transform, &mut Player), With<Player>>,
     telemetry: TelemetryParams,
@@ -461,13 +469,43 @@ pub(super) fn tick(
     world: Res<WorldState>,
     mut benchmark: ResMut<BenchmarkState>,
 ) {
+    if world.0.seed != crate::world::BENCHMARK2_SEED {
+        benchmark.empty_world_completed = false;
+        if benchmark.empty_world_weather_frozen {
+            weather.set_frozen_clear(false);
+            benchmark.empty_world_weather_frozen = false;
+        }
+    } else if !benchmark.active
+        && !benchmark.empty_world_completed
+        && session.screen == AppScreen::Playing
+    {
+        weather.set_frozen_clear(true);
+        benchmark.empty_world_weather_frozen = true;
+        benchmark.active = true;
+        benchmark.finish_requested = false;
+        benchmark.stage = Stage::EmptyWorld;
+        benchmark.phase = Phase::Warmup;
+        benchmark.warmup_elapsed = 0.0;
+        benchmark.elapsed = 0.0;
+        benchmark.telemetry_elapsed = 0.0;
+        benchmark.status_elapsed = 0.0;
+        benchmark.measurements = Measurements::default();
+        benchmark.measurements.last_cpu_work_sample_id = cpu_threads.cpu_work_sample_id();
+        benchmark.finish_reason = "Completed".to_string();
+        benchmark.status =
+            "benchmark2: leć swobodnie; 5 s stabilizacji, potem 60 s pomiaru.".to_string();
+        session.status_message = benchmark.status.clone();
+    }
     if !benchmark.active {
         return;
     }
 
-    session.screen = AppScreen::Playing;
-    menu.open = true;
-    menu.options_open = false;
+    let empty_world_run = benchmark.stage == Stage::EmptyWorld;
+    if !empty_world_run {
+        session.screen = AppScreen::Playing;
+        menu.open = true;
+        menu.options_open = false;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         benchmark.finish_reason = "Aborted by user".to_string();
         benchmark.finish_requested = true;
@@ -507,6 +545,8 @@ pub(super) fn tick(
     benchmark.telemetry_elapsed += delta;
     day_time.0 = if benchmark.streaming_active() {
         0.0
+    } else if empty_world_run {
+        1080.0
     } else {
         benchmark_day_time(benchmark.elapsed)
     };
@@ -521,7 +561,9 @@ pub(super) fn tick(
         }
     }
     if let Ok((mut transform, mut player)) = player.single_mut() {
-        if benchmark.streaming_active() {
+        if empty_world_run {
+            // Leave movement and looking under player control for the flight sample.
+        } else if benchmark.streaming_active() {
             transform.translation = Vec3::new(
                 CPU_FLIGHT_X,
                 CPU_FLIGHT_Y,
@@ -535,9 +577,11 @@ pub(super) fn tick(
             player.yaw = std::f32::consts::FRAC_PI_2;
             player.pitch = 0.0;
         }
-        transform.rotation =
-            Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
-        player.velocity = Vec3::ZERO;
+        if !empty_world_run {
+            transform.rotation =
+                Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
+            player.velocity = Vec3::ZERO;
+        }
     } else {
         benchmark.finish_reason = "Aborted: player camera was lost".to_string();
         benchmark.finish_requested = true;
@@ -550,7 +594,7 @@ pub(super) fn tick(
     if benchmark.telemetry_elapsed >= TELEMETRY_SAMPLE_SECONDS {
         benchmark.telemetry_elapsed %= TELEMETRY_SAMPLE_SECONDS;
         sample_telemetry(&mut benchmark.measurements, &telemetry);
-        if benchmark.streaming_active() {
+        if benchmark.streaming_active() || empty_world_run {
             benchmark
                 .measurements
                 .active_workers
@@ -590,6 +634,9 @@ pub(super) fn tick(
                 benchmark.elapsed.floor(),
                 RUN_SECONDS as u32
             );
+            if empty_world_run {
+                session.status_message = benchmark.status.clone();
+            }
         }
     }
 }
@@ -618,6 +665,11 @@ pub(super) fn finish_requested(
         "\nRender diagnostics: disabled by PBC_RENDER_DIAGNOSTICS=0 (GPU scopes unavailable)\n"
     } else {
         "\nRender diagnostics: enabled\n"
+    });
+    report.push_str(if std::env::var("PBC_BSL_POST").as_deref() == Ok("0") {
+        "BSL display transform: disabled at startup by PBC_BSL_POST=0 (A/B performance run; image output differs)\n"
+    } else {
+        "BSL display transform: enabled\n"
     });
     report.push_str("\nFSR SDK GPU timing: N/A (raw Vulkan encoder; mixed wgpu/raw timestamp instrumentation disabled)\n");
     report.push_str(&format!(
@@ -675,6 +727,16 @@ pub(super) fn finish_requested(
             )
         }
     };
+
+    if benchmark.stage == Stage::EmptyWorld {
+        benchmark.status = summary.clone();
+        benchmark.finish_requested = false;
+        benchmark.active = false;
+        benchmark.phase = Phase::Idle;
+        benchmark.empty_world_completed = true;
+        scene.session.status_message = summary;
+        return;
+    }
 
     if benchmark.stage == Stage::Graphics && benchmark.finish_reason == "Completed" {
         benchmark.graphics_summary = summary;
@@ -958,6 +1020,11 @@ fn build_report(
         .single()
         .map(|window| format!("{}x{}", window.physical_width(), window.physical_height()))
         .unwrap_or_else(|_| "Unavailable".to_string());
+    let window_presentation = telemetry
+        .primary_window
+        .single()
+        .map(|window| format!("mode={:?}, configured present_mode={:?}", window.mode, window.present_mode))
+        .unwrap_or_else(|_| "Unavailable".to_string());
     let adapter = telemetry
         .adapter_info
         .as_deref()
@@ -987,22 +1054,32 @@ fn build_report(
         })
         .unwrap_or_else(|| "Unavailable".to_string());
     let streaming = benchmark.stage == Stage::Streaming;
+    let empty_world = benchmark.stage == Stage::EmptyWorld;
     let streaming_description = if streaming {
         "on (normal gameplay budgets; fresh temporary terrain)"
     } else {
         "off (fixed benchmark scene)"
     };
-    let scene_description = if streaming {
+    let streaming_description = if empty_world {
+        "on (all-air chunks; no terrain meshes or fluids)"
+    } else {
+        streaming_description
+    };
+    let scene_description = if empty_world {
+        "empty void; player-controlled creative flight, all-air chunks, no terrain meshes or fluids, weather frozen clear"
+    } else if streaming {
         "procedural terrain generated during fast camera flight (CPU + streaming workload; GPU rendering remains active)"
     } else {
         "generated terrain with an illuminated metal showcase tunnel and translucent stained-glass panels"
     };
-    let route_description = if streaming {
+    let route_description = if empty_world {
+        "player-controlled flight during measurement; no forced camera route"
+    } else if streaming {
         "straight flight at 64 blocks/s, X=4096, Y=256, Z=4096 to 256; 5s stationary warm-up; fixed daytime"
     } else {
         "fixed 64-block line through the tunnel, back and forth"
     };
-    let blocks_description = if streaming {
+    let blocks_description = if empty_world || streaming {
         "N/A (procedural terrain, not a block catalog)".to_string()
     } else {
         format!(
@@ -1018,6 +1095,7 @@ fn build_report(
          Duration measured: {:.2} s\n\
          Display: {display}\n\
          Window output: {window_size}\n\
+         Window mode and requested present mode: {window_presentation}\n\
          CPU: {cpu_name} ({cpu_cores} cores)\n\
          System RAM total: {system_memory}\n\
          GPU: {adapter}\n\
@@ -1054,7 +1132,7 @@ fn build_report(
          Timestamped GPU spans average / peak: {} / {} ms\n\
          App VRAM allocated peak: {}\n\
          App VRAM reserved peak: {}\n\
-         Notes: CPU work is accumulated process CPU time divided by sampled frames, so it may exceed frame time on multi-threaded workloads. CPU and GPU timings can overlap and are not additive frame-time components. Timestamped GPU spans are the sum of Bevy RenderDiagnostics scopes, not a full-frame GPU busy measurement; uninstrumented work, external providers, or spans beyond Bevy's 256-query-per-frame limit may be omitted. GPU utilization uses Windows WDDM process-engine counters or Linux DRM system counters when available. VRAM allocator values cover this app only. The temporary benchmark scene is discarded when the run finishes or is aborted; it is not saved to a world.\n",
+         Notes: CPU work is accumulated process CPU time divided by sampled frames, so it may exceed frame time on multi-threaded workloads. CPU and GPU timings can overlap and are not additive frame-time components. Timestamped GPU spans are the sum of Bevy RenderDiagnostics scopes, not a full-frame GPU busy measurement; uninstrumented work, external providers, or spans beyond Bevy's 256-query-per-frame limit may be omitted. GPU utilization uses Windows WDDM process-engine counters or Linux DRM system counters when available. VRAM allocator values cover this app only. benchmark2 is not saved; its empty world remains open after the measurement until you leave it.\n",
         benchmark.finish_reason,
         benchmark.elapsed,
         settings.render_engine_mode().as_str(),
@@ -1080,7 +1158,11 @@ fn build_report(
         settings.shadow_budget,
         settings.shadows_enabled,
         settings.frame_limit_label(),
-        SHOWCASE_SEED,
+        if benchmark.stage == Stage::EmptyWorld {
+            crate::world::BENCHMARK2_SEED
+        } else {
+            SHOWCASE_SEED
+        },
         WARMUP_SECONDS,
         RUN_SECONDS,
         frame_ms.len(),

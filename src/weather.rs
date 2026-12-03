@@ -26,6 +26,7 @@ pub struct WeatherState {
     rng: u64,
     /// Ile razy padało (statystyka / debug)
     pub rain_count: u32,
+    frozen_clear: bool,
 }
 
 impl Default for WeatherState {
@@ -44,6 +45,7 @@ impl Default for WeatherState {
             next_check: 8.0, // pierwsze sprawdzenie po 8s od startu — nie od razu
             rng: seed,
             rain_count: 0,
+            frozen_clear: false,
         }
     }
 }
@@ -78,6 +80,14 @@ impl WeatherState {
         self.intensity = 0.0;
         self.timer = 10.0;
         self.next_check = 12.0;
+    }
+
+    pub fn set_frozen_clear(&mut self, frozen: bool) {
+        self.frozen_clear = frozen;
+        if frozen {
+            self.force_clear();
+            self.wetness = 0.0;
+        }
     }
 
     // ——— internals ———
@@ -132,6 +142,14 @@ pub fn update_weather(
 ) {
     let _cpu_span = crate::cpu_profile::span("update_weather");
     let dt = time.delta_secs();
+
+    if weather.frozen_clear {
+        if weather.is_raining || weather.intensity > 0.0 {
+            weather.force_clear();
+            weather.wetness = 0.0;
+        }
+        return;
+    }
 
     // Debug toggle: Alt+R = wymuś deszcz / przerwij (tylko w grze, nie koliduje z F6 Dawn)
     if session.screen == crate::AppScreen::Playing

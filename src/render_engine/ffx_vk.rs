@@ -34,11 +34,43 @@ pub fn build_render_creation(
     chosen_backends: Backends,
     power_preference: PowerPreference,
 ) -> RenderCreation {
-    RenderCreation::Automatic(Box::new(WgpuSettings {
+    let mut settings = WgpuSettings {
         backends: Some(chosen_backends),
         power_preference,
         ..default()
-    }))
+    };
+    settings.features |= supported_bc_compression(chosen_backends, power_preference);
+    RenderCreation::Automatic(Box::new(settings))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn supported_bc_compression(
+    backends: Backends,
+    power_preference: PowerPreference,
+) -> wgpu::Features {
+    if backends.contains(Backends::GL)
+        || !(backends.contains(Backends::VULKAN) || backends.contains(Backends::DX12))
+    {
+        return wgpu::Features::empty();
+    }
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = backends;
+    let instance = wgpu::Instance::new(descriptor);
+    let adapter = bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        apply_limit_buckets: false,
+    }));
+    adapter
+        .ok()
+        .filter(|adapter| {
+            adapter
+                .features()
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        })
+        .map(|_| wgpu::Features::TEXTURE_COMPRESSION_BC)
+        .unwrap_or_else(wgpu::Features::empty)
 }
 
 #[cfg(target_os = "windows")]
@@ -59,9 +91,43 @@ mod imp {
     use std::ffi::{c_char, c_void, CStr};
     use std::path::{Path, PathBuf};
     use std::ptr;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex,
+    };
     use std::time::Instant;
     use wgpu::hal::api::Vulkan;
+
+    fn supported_bc_compression(
+        backends: Backends,
+        power_preference: PowerPreference,
+    ) -> wgpu::Features {
+        if backends.contains(Backends::GL)
+            || !(backends.contains(Backends::VULKAN) || backends.contains(Backends::DX12))
+        {
+            return wgpu::Features::empty();
+        }
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = bevy::tasks::block_on(instance.request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            },
+        ));
+        adapter
+            .ok()
+            .filter(|adapter| {
+                adapter
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+            })
+            .map(|_| wgpu::Features::TEXTURE_COMPRESSION_BC)
+            .unwrap_or_else(wgpu::Features::empty)
+    }
 
     const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
     const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
@@ -109,14 +175,59 @@ mod imp {
         synchronization2: vk::Bool32,
     }
 
+    #[repr(C)]
+    struct VkPhysicalDeviceAntiLagFeaturesAMD {
+        s_type: vk::StructureType,
+        p_next: *mut c_void,
+        anti_lag: vk::Bool32,
+    }
+
+    #[repr(C)]
+    struct VkAntiLagPresentationInfoAMD {
+        s_type: vk::StructureType,
+        p_next: *mut c_void,
+        stage: u32,
+        frame_index: u64,
+    }
+
+    #[repr(C)]
+    struct VkAntiLagDataAMD {
+        s_type: vk::StructureType,
+        p_next: *const c_void,
+        mode: u32,
+        max_fps: u32,
+        p_presentation_info: *const VkAntiLagPresentationInfoAMD,
+    }
+
+    const _: () = assert!(std::mem::size_of::<VkPhysicalDeviceAntiLagFeaturesAMD>() == 24);
+    const _: () = assert!(std::mem::size_of::<VkAntiLagPresentationInfoAMD>() == 32);
+    const _: () = assert!(std::mem::size_of::<VkAntiLagDataAMD>() == 32);
+
     const STYPE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR: vk::StructureType =
         vk::StructureType::from_raw(1_000_201_000);
     const STYPE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES: vk::StructureType =
         vk::StructureType::from_raw(1_000_276_000);
     const STYPE_SYNCHRONIZATION_2_FEATURES: vk::StructureType =
         vk::StructureType::from_raw(1_000_314_007);
+    const STYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD: vk::StructureType =
+        vk::StructureType::from_raw(1_000_476_000);
+    const STYPE_ANTI_LAG_DATA_AMD: vk::StructureType =
+        vk::StructureType::from_raw(1_000_476_001);
+    const STYPE_ANTI_LAG_PRESENTATION_INFO_AMD: vk::StructureType =
+        vk::StructureType::from_raw(1_000_476_002);
     const STYPE_SHADER_FLOAT8_FEATURES_EXT: vk::StructureType =
         vk::StructureType::from_raw(1_000_567_000);
+
+    const VK_ANTI_LAG_MODE_OFF_AMD: u32 = 2;
+    const VK_ANTI_LAG_STAGE_INPUT_AMD: u32 = 0;
+    const VK_ANTI_LAG_STAGE_PRESENT_AMD: u32 = 1;
+
+    type PfnVkAntiLagUpdateAMD =
+        unsafe extern "system" fn(device: vk::Device, p_data: *const VkAntiLagDataAMD);
+
+    /// Marker recorded in `AdditionalVulkanFeatures` when `VK_AMD_anti_lag` and
+    /// `VkPhysicalDeviceAntiLagFeaturesAMD::antiLag` were both detected and enabled on the device.
+    pub struct AmdAntiLagDeviceEnabled;
 
     impl Plugin for FfxVulkanInitPlugin {
         fn build(&self, app: &mut App) {
@@ -128,7 +239,7 @@ mod imp {
             // physical device via vkEnumerateDeviceExtensionProperties + vkGetPhysicalDeviceFeatures2,
             // and never disable any feature requested by wgpu.
             unsafe {
-                raw_vk.add_create_device_callback(|args, raw_adapter, _extra_features| {
+                raw_vk.add_create_device_callback(|args, raw_adapter, extra_features| {
                     let raw_instance = raw_adapter.shared_instance().raw_instance();
                     let phys_device = raw_adapter.raw_physical_device();
 
@@ -155,6 +266,9 @@ mod imp {
                     let support_fp8 = has_ext(c"VK_EXT_shader_float8");
                     let support_demote = has_ext(c"VK_EXT_shader_demote_to_helper_invocation");
                     let support_sync2 = has_ext(c"VK_KHR_synchronization2");
+                    let support_anti_lag = std::env::var("PBC_DISABLE_ANTI_LAG").as_deref()
+                        != Ok("1")
+                        && has_ext(c"VK_AMD_anti_lag");
 
                     let mut q_deriv = VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR {
                         s_type: STYPE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR,
@@ -178,6 +292,11 @@ mod imp {
                         p_next: ptr::null_mut(),
                         synchronization2: 0,
                     };
+                    let mut q_anti_lag = VkPhysicalDeviceAntiLagFeaturesAMD {
+                        s_type: STYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD,
+                        p_next: ptr::null_mut(),
+                        anti_lag: 0,
+                    };
 
                     let mut query_head: *mut c_void = ptr::null_mut();
                     if support_deriv {
@@ -195,6 +314,10 @@ mod imp {
                     if support_sync2 {
                         q_sync2.p_next = query_head;
                         query_head = (&mut q_sync2 as *mut _) as *mut c_void;
+                    }
+                    if support_anti_lag {
+                        q_anti_lag.p_next = query_head;
+                        query_head = (&mut q_anti_lag as *mut _) as *mut c_void;
                     }
 
                     if !query_head.is_null() {
@@ -276,6 +399,17 @@ mod imp {
                     if has_ext(c"VK_AMD_buffer_marker") {
                         push_ext(c"VK_AMD_buffer_marker");
                     }
+                    if support_anti_lag && q_anti_lag.anti_lag != 0 {
+                        push_ext(c"VK_AMD_anti_lag");
+                        let leaked = Box::leak(Box::new(VkPhysicalDeviceAntiLagFeaturesAMD {
+                            s_type: STYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD,
+                            p_next: args.create_info.p_next as *mut c_void,
+                            anti_lag: vk::TRUE,
+                        }));
+                        args.create_info.p_next =
+                            (leaked as *mut VkPhysicalDeviceAntiLagFeaturesAMD).cast::<c_void>();
+                        extra_features.insert::<AmdAntiLagDeviceEnabled>();
+                    }
                 });
             }
         }
@@ -291,11 +425,13 @@ mod imp {
         power_preference: PowerPreference,
     ) -> RenderCreation {
         if chosen_backends.contains(Backends::VULKAN) {
-            return RenderCreation::Automatic(Box::new(WgpuSettings {
+            let mut settings = WgpuSettings {
                 backends: Some(chosen_backends),
                 power_preference,
                 ..default()
-            }));
+            };
+            settings.features |= supported_bc_compression(chosen_backends, power_preference);
+            return RenderCreation::Automatic(Box::new(settings));
         }
 
         let mut options = WgpuSettings {
@@ -344,6 +480,15 @@ mod imp {
                 .ok()?;
 
             let adapter_info = adapter.get_info();
+            if (chosen_backends.contains(Backends::VULKAN)
+                || chosen_backends.contains(Backends::DX12))
+                && !chosen_backends.contains(Backends::GL)
+                && adapter
+                .features()
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+            {
+                options.features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+            }
             let mut features = wgpu::Features::empty();
             let mut limits = options.limits.clone();
             if matches!(options.priority, WgpuSettingsPriority::Functionality) {
@@ -387,11 +532,14 @@ mod imp {
                 "Requested non-Vulkan backend ({:?}) unavailable; falling back to Vulkan.",
                 chosen_backends
             );
-            RenderCreation::Automatic(Box::new(WgpuSettings {
+            let mut settings = WgpuSettings {
                 backends: Some(Backends::VULKAN),
                 power_preference,
                 ..default()
-            }))
+            };
+            settings.features |=
+                supported_bc_compression(Backends::VULKAN, power_preference);
+            RenderCreation::Automatic(Box::new(settings))
         }
     }
 
@@ -1851,7 +1999,172 @@ mod imp {
             dispatch_ok
         }
     }
+
+    struct AntiLagShared {
+        _wgpu_device: wgpu::Device,
+        vk_device: vk::Device,
+        update_fn: PfnVkAntiLagUpdateAMD,
+        requested_mode: AtomicU32,
+        last_sent_mode: AtomicU32,
+        next_frame_id: AtomicU64,
+        pending_input_frame: AtomicU64,
+        pending_input_mode: AtomicU32,
+    }
+
+    // SAFETY: `vkAntiLagUpdateAMD` operates on a valid `VkDevice` kept alive by `_wgpu_device`,
+    // and cross-thread coordination uses atomics without holding locks across driver pacing waits.
+    unsafe impl Send for AntiLagShared {}
+    unsafe impl Sync for AntiLagShared {}
+
+    #[derive(Resource, Clone)]
+    pub struct AntiLagRuntime {
+        shared: Arc<AntiLagShared>,
+    }
+
+    #[derive(Resource, Clone, Copy, Default)]
+    pub struct AntiLagExtractedFrame {
+        pub frame_index: u64,
+        pub mode: u32,
+    }
+
+    impl AntiLagRuntime {
+        pub fn try_init(
+            render_device: &RenderDevice,
+            adapter_info: &RenderAdapterInfo,
+            additional_features: Option<&AdditionalVulkanFeatures>,
+        ) -> Option<Self> {
+            if std::env::var("PBC_DISABLE_ANTI_LAG").as_deref() == Ok("1") {
+                info!("VK_AMD_anti_lag disabled by PBC_DISABLE_ANTI_LAG=1");
+                return None;
+            }
+            if adapter_info.backend != wgpu::Backend::Vulkan {
+                return None;
+            }
+            if !additional_features.is_some_and(|f| f.has::<AmdAntiLagDeviceEnabled>()) {
+                return None;
+            }
+
+            let wgpu_device = render_device.wgpu_device().clone();
+            let (vk_device, update_fn) = unsafe {
+                let hal_dev = wgpu_device.as_hal::<Vulkan>()?;
+                let raw_instance = hal_dev.shared_instance().raw_instance();
+                let vk_device = hal_dev.raw_device().handle();
+                let get_device_proc = raw_instance.fp_v1_0().get_device_proc_addr;
+                let proc_ptr = get_device_proc(vk_device, c"vkAntiLagUpdateAMD".as_ptr());
+                let Some(proc_fn) = proc_ptr else {
+                    warn!("VK_AMD_anti_lag was enabled on the device, but vkAntiLagUpdateAMD is missing");
+                    return None;
+                };
+                let update_fn: PfnVkAntiLagUpdateAMD = std::mem::transmute(proc_fn);
+                (vk_device, update_fn)
+            };
+
+            info!(
+                "VK_AMD_anti_lag active on '{}' (driver: {})",
+                adapter_info.name, adapter_info.driver_info
+            );
+
+            Some(Self {
+                shared: Arc::new(AntiLagShared {
+                    _wgpu_device: wgpu_device,
+                    vk_device,
+                    update_fn,
+                    requested_mode: AtomicU32::new(crate::settings::AntiLagMode::Driver.vk_mode()),
+                    last_sent_mode: AtomicU32::new(u32::MAX),
+                    next_frame_id: AtomicU64::new(1),
+                    pending_input_frame: AtomicU64::new(0),
+                    pending_input_mode: AtomicU32::new(0),
+                }),
+            })
+        }
+
+        pub fn set_mode(&self, mode: crate::settings::AntiLagMode) {
+            self.shared
+                .requested_mode
+                .store(mode.vk_mode(), Ordering::Release);
+        }
+
+        /// Called immediately before winit / input processing for the upcoming frame.
+        pub fn update_input_stage(&self) {
+            let mode = self.shared.requested_mode.load(Ordering::Acquire);
+            if mode == VK_ANTI_LAG_MODE_OFF_AMD {
+                self.shared.pending_input_frame.store(0, Ordering::Release);
+                if self.shared.last_sent_mode.swap(mode, Ordering::AcqRel) != mode {
+                    let data = VkAntiLagDataAMD {
+                        s_type: STYPE_ANTI_LAG_DATA_AMD,
+                        p_next: ptr::null(),
+                        mode: VK_ANTI_LAG_MODE_OFF_AMD,
+                        max_fps: 0,
+                        p_presentation_info: ptr::null(),
+                    };
+                    unsafe {
+                        (self.shared.update_fn)(self.shared.vk_device, &data);
+                    }
+                }
+                return;
+            }
+
+            let _cpu_span = crate::cpu_profile::span("anti_lag_input");
+            let frame_index = self.shared.next_frame_id.fetch_add(1, Ordering::Relaxed).max(1);
+            let pres_info = VkAntiLagPresentationInfoAMD {
+                s_type: STYPE_ANTI_LAG_PRESENTATION_INFO_AMD,
+                p_next: ptr::null_mut(),
+                stage: VK_ANTI_LAG_STAGE_INPUT_AMD,
+                frame_index,
+            };
+            let data = VkAntiLagDataAMD {
+                s_type: STYPE_ANTI_LAG_DATA_AMD,
+                p_next: ptr::null(),
+                mode,
+                max_fps: 0,
+                p_presentation_info: &pres_info,
+            };
+            unsafe {
+                (self.shared.update_fn)(self.shared.vk_device, &data);
+            }
+            self.shared.last_sent_mode.store(mode, Ordering::Release);
+            self.shared
+                .pending_input_mode
+                .store(mode, Ordering::Release);
+            self.shared
+                .pending_input_frame
+                .store(frame_index, Ordering::Release);
+        }
+
+        /// Consumes the frame tag recorded before input so `ExtractSchedule` forwards it to `RenderApp`.
+        pub fn take_extracted_frame(&self) -> AntiLagExtractedFrame {
+            let frame_index = self.shared.pending_input_frame.swap(0, Ordering::AcqRel);
+            let mode = self.shared.pending_input_mode.load(Ordering::Acquire);
+            AntiLagExtractedFrame { frame_index, mode }
+        }
+
+        /// Called at the end of `RenderGraph` (`RenderGraphSystems::Finish`) immediately before `present_frames`.
+        pub fn update_present_stage(&self, extracted: AntiLagExtractedFrame) {
+            if extracted.frame_index == 0 || extracted.mode == VK_ANTI_LAG_MODE_OFF_AMD {
+                return;
+            }
+            let pres_info = VkAntiLagPresentationInfoAMD {
+                s_type: STYPE_ANTI_LAG_PRESENTATION_INFO_AMD,
+                p_next: ptr::null_mut(),
+                stage: VK_ANTI_LAG_STAGE_PRESENT_AMD,
+                frame_index: extracted.frame_index,
+            };
+            let data = VkAntiLagDataAMD {
+                s_type: STYPE_ANTI_LAG_DATA_AMD,
+                p_next: ptr::null(),
+                mode: extracted.mode,
+                max_fps: 0,
+                p_presentation_info: &pres_info,
+            };
+            unsafe {
+                (self.shared.update_fn)(self.shared.vk_device, &data);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{build_render_creation, FfxDispatchInputs, FfxVulkanRuntime};
+pub use imp::{
+    build_render_creation, AntiLagExtractedFrame, AntiLagRuntime, FfxDispatchInputs,
+    FfxVulkanRuntime,
+};

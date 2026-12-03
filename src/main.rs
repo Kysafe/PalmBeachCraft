@@ -1,5 +1,6 @@
 use crate::settings::ShaderEffect;
 use bevy::gizmos::AppGizmoBuilder;
+use bevy::image::CompressedImageFormats;
 mod audio;
 mod benchmark;
 mod cpu_profile;
@@ -466,6 +467,7 @@ enum ChunkResult {
         cz: i32,
         generation: u64,
         data: ChunkData,
+        blocks_are_air: bool,
         mesh: PreparedStreamMeshes,
     },
     Rebuilt {
@@ -568,37 +570,48 @@ impl ChunkStreamer {
                             simplified,
                         } => {
                             let generator = VoxelWorld::new(seed, Default::default());
-                            let data = if let Some(mut cached) = cached {
-                                // The old light arrays include incoming light from the previous
-                                // neighbours. Start with local light and stitch the current borders
-                                // after insertion, rather than retaining old torches/sky shadows.
-                                lighting::compute_chunk_light(&mut cached);
-                                cached
-                            } else {
-                                server_address
-                                    .as_deref()
-                                    .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
-                                    .unwrap_or_else(|| {
-                                        save_load::generate_or_load_chunk(
-                                            world_id.as_deref(), &generator, cx, cz,
-                                        )
-                                    })
+                            let data = {
+                                let _profile =
+                                    crate::cpu_profile::span("chunk_worker_generate_or_load");
+                                if let Some(mut cached) = cached {
+                                    // The old light arrays include incoming light from the previous
+                                    // neighbours. Start with local light and stitch the current borders
+                                    // after insertion, rather than retaining old torches/sky shadows.
+                                    lighting::compute_chunk_light(&mut cached);
+                                    cached
+                                } else {
+                                    server_address
+                                        .as_deref()
+                                        .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
+                                        .unwrap_or_else(|| {
+                                            save_load::generate_or_load_chunk(
+                                                world_id.as_deref(), &generator, cx, cz,
+                                            )
+                                        })
+                                }
                             };
                             // Generation/loading may finish after a world switch.
                             // Avoid spending CPU on meshing a result we must discard.
                             if generation != current_generation.load(Ordering::Relaxed) {
                                 continue;
                             }
-                            let mesh = if data.blocks.iter().all(|b| *b == world::Block::AIR) {
+                            let blocks_are_air =
+                                data.blocks.iter().all(|b| *b == world::Block::AIR);
+                            let mesh = if blocks_are_air {
                                 PreparedStreamMeshes { simplified, opaque: None, water: None }
                             } else {
-                                let mesh = world::build_stream_chunk_mesh(
-                                    &data,
-                                    &generator,
-                                    tile_size,
-                                    texture_layout.as_ref(),
-                                    simplified,
-                                );
+                                let mesh = {
+                                    let _profile =
+                                        crate::cpu_profile::span("chunk_worker_mesh_build");
+                                    world::build_stream_chunk_mesh(
+                                        &data,
+                                        &generator,
+                                        tile_size,
+                                        texture_layout.as_ref(),
+                                        simplified,
+                                    )
+                                };
+                                let _profile = crate::cpu_profile::span("chunk_worker_mesh_prepare");
                                 PreparedStreamMeshes::new(mesh, mesh_signature, simplified)
                             };
                             ChunkResult::Generated {
@@ -606,6 +619,7 @@ impl ChunkStreamer {
                                 cz,
                                 generation,
                                 data,
+                                blocks_are_air,
                                 mesh,
                             }
                         }
@@ -621,13 +635,18 @@ impl ChunkStreamer {
                             center,
                             borders,
                         } => {
-                            let mesh = world::build_chunk_mesh_with_borders(
-                                &center,
-                                &borders,
-                                tile_size,
-                                texture_layout.as_ref(),
-                                simplified,
-                            );
+                            let mesh = {
+                                let _profile =
+                                    crate::cpu_profile::span("chunk_worker_rebuild_mesh");
+                                world::build_chunk_mesh_with_borders(
+                                    &center,
+                                    &borders,
+                                    tile_size,
+                                    texture_layout.as_ref(),
+                                    simplified,
+                                )
+                            };
+                            let _profile = crate::cpu_profile::span("chunk_worker_rebuild_prepare");
                             let mesh = PreparedStreamMeshes::new(mesh, mesh_signature, simplified);
                             ChunkResult::Rebuilt {
                                 cx,
@@ -876,7 +895,8 @@ fn main() {
                     .after(benchmark::start_requested)
                     .after(benchmark::finish_requested)
                     .after(ui_hud::handle_hotbar)
-                    .after(ui_hud::inventory_interactions),
+                    .after(ui_hud::inventory_interactions)
+                    .after(ui_hud::refresh_hud),
                 ui_hud::update_photo_mode_hud,
                 ui_mc::play_logo_splash.before(ui_hud::update_loading_screen),
                 ui_mc::mc_button_hover,
@@ -891,6 +911,7 @@ fn main() {
                 ui_hud::apply_fov,
             ),
         )
+        .add_systems(Update, ui_mc::update_mc_nav_labels)
         .add_systems(Update, (
             ui_mc::sync_graphics_sliders.after(ui_mc::sync_mc_visibility),
             ui_mc::scroll_settings_panel.after(ui_mc::sync_mc_visibility),
@@ -902,7 +923,9 @@ fn main() {
         .add_systems(
             Update,
             (
-                ui_hud::sync_inventory_catalog.after(ui_hud::inventory_ui_interactions),
+                ui_hud::sync_inventory_catalog
+                    .after(ui_hud::inventory_ui_interactions)
+                    .after(ui_hud::scroll_creative_catalog),
                 ui_hud::layout_compact_inventory.after(ui_hud::inventory_ui_interactions),
             ),
         )
@@ -1007,16 +1030,18 @@ fn main() {
 
 fn render_backends(settings: &GameSettings) -> Backends {
     if let Ok(requested) = std::env::var("VOXEL_WGPU_BACKEND") {
-        return match requested.to_ascii_lowercase().as_str() {
-            "vulkan" | "vk" => Backends::VULKAN,
-            "dx12" | "directx12" => Backends::DX12,
-            "gl" | "opengl" => Backends::GL,
-            "auto" | "primary" => Backends::PRIMARY,
+        match requested.to_ascii_lowercase().as_str() {
+            "vulkan" | "vk" => return Backends::VULKAN,
+            "dx12" | "directx12" => return Backends::DX12,
+            "gl" | "opengl" => return Backends::GL,
+            // Resolve auto through the same explicit adapter probe below so BC formats can be
+            // enabled only after selecting Vulkan/DX12; PRIMARY could silently choose OpenGL.
+            "auto" | "primary" => {}
             other => {
                 eprintln!("Unknown VOXEL_WGPU_BACKEND='{other}', defaulting to Vulkan");
-                Backends::VULKAN
+                return Backends::VULKAN;
             }
-        };
+        }
     }
     let requested = match settings.graphics_api_enum() {
         GraphicsApi::Vulkan => Backends::VULKAN,
@@ -1065,6 +1090,7 @@ fn setup(
     mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut sky_materials: ResMut<Assets<sky::SkyMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    compressed_image_formats: Res<bevy::image::CompressedImageFormatSupport>,
     mut world: ResMut<WorldState>,
     mut entity_map: ResMut<ChunkEntityMap>,
     settings: Res<RuntimeSettings>,
@@ -1115,7 +1141,14 @@ fn setup(
         sky::SkyUniform::default(),
         Transform::from_translation(cam_pos).looking_at(cam_look, Vec3::Y),
         Msaa::Off,
-        Tonemapping::None,
+        if render_engine::active_mode().uses_solari_gi() {
+            match settings.0.rt_fx_tonemapper {
+                crate::settings::RtTonemapper::Aces => Tonemapping::AcesFitted,
+                crate::settings::RtTonemapper::AgX => Tonemapping::AgX,
+            }
+        } else {
+            Tonemapping::None
+        },
         bevy::render::view::DebandDither::Disabled,
         bevy::camera::Hdr,
         render_engine::bsl_post::BslPostSettings {
@@ -1135,8 +1168,13 @@ fn setup(
             ..default()
         },
         Bloom {
-            intensity: if shader_state.enabled
+            intensity: if render_engine::rt_active() && settings.0.rt_fx_bloom_enabled {
+                f32::from(settings.0.rt_fx_bloom_strength) / 100.0
+            } else if render_engine::rt_active() {
+                0.0
+            } else if shader_state.enabled
                 && settings.0.bloom_enabled
+                && !settings.0.render_engine_mode().uses_raytracing()
                 && !render_engine::ultra_active()
             {
                 bloom_intensity
@@ -1166,7 +1204,11 @@ fn setup(
     render_engine::configure_camera(&mut cam, &settings.0);
     let fsr_active = render_engine::fsr_active_for(&settings.0);
     let mb_mode = settings.0.motion_blur_mode();
-    if !fsr_active && mb_mode != MotionBlurMode::Off && !render_engine::ultra_active() {
+    if !fsr_active
+        && mb_mode != MotionBlurMode::Off
+        && !render_engine::ultra_active()
+        && !settings.0.render_engine_mode().uses_raytracing()
+    {
         cam.insert(MotionBlur {
             shutter_angle: mb_mode.shutter_angle(),
             samples: mb_mode.samples(),
@@ -1200,7 +1242,9 @@ fn setup(
         });
     }
 
-    let sun_shadows = settings.0.shadows_enabled && !render_engine::ultra_active();
+    let sun_shadows = settings.0.shadows_enabled
+        && !render_engine::ultra_active()
+        && !settings.0.render_engine_mode().uses_raytracing();
     let mut sun = commands.spawn((
         DirectionalLight {
             illuminance: 6000.0,
@@ -1244,8 +1288,10 @@ fn setup(
         Transform::from_translation(cam_pos).with_scale(Vec3::new(160.0, 96.0, 160.0)),
     ));
 
-    let star_map =
-        render_engine::environment_textures::load(&mut images, "starmap_2020_4k.exr", true);
+    let star_map = render_engine::environment_textures::load_starmap(
+        &mut images,
+        compressed_image_formats.0,
+    );
     let water_normal =
         render_engine::environment_textures::load(&mut images, "water_normal.jpg", false);
     sky::spawn_sky_dome(
@@ -1275,7 +1321,8 @@ fn setup(
     commands.insert_resource(crack_assets);
     commands.insert_resource(audio::AudioBank::load(&asset_server));
 
-    let atlas = pack.build_block_atlas(&settings.0.pbr_format);
+    let mut atlas = pack.build_block_atlas(&settings.0.pbr_format);
+    atlas.compress_bc7(compressed_image_formats.0.contains(CompressedImageFormats::BC));
     let atlas_cell = atlas.tile_size;
     let texture_layout = Arc::new(atlas.texture_layout);
     let texture_handle = images.add(atlas.image);
@@ -1728,6 +1775,7 @@ pub fn reload_resource_pack_assets(
     hud_sprites: &mut resource_pack::HudSpriteAssets,
     render_assets: &mut ChunkRenderAssets,
     images: &mut Assets<Image>,
+    compressed_formats: bevy::image::CompressedImageFormats,
     materials: &mut Assets<shader_pack::VoxelMaterial>,
     std_materials: &mut Assets<StandardMaterial>,
 ) {
@@ -1739,7 +1787,8 @@ pub fn reload_resource_pack_assets(
     *pack =
         resource_pack::ResourcePack::load_selected(&pack_dir, settings.selected_pack.as_deref());
 
-    let atlas = pack.build_block_atlas(&settings.pbr_format);
+    let mut atlas = pack.build_block_atlas(&settings.pbr_format);
+    atlas.compress_bc7(compressed_formats.contains(CompressedImageFormats::BC));
     render_assets.tile_size = atlas.tile_size;
     render_assets.texture_layout = Arc::new(atlas.texture_layout);
     render_assets.texture_layout_revision = render_assets.texture_layout_revision.wrapping_add(1);
@@ -1970,13 +2019,17 @@ pub fn enter_world(
     world.0.clear_fluid_updates();
     streamer.reset();
     entity_map.clear();
-    entity_map.last_world_id = Some(meta.id.clone());
-
     world.0.seed = meta.seed;
     // Stan struktur (własność wiosek: wieśniacy / gracz-Pan) — z zapisu.
     world.0.structure_meta = meta.structures.clone();
-    settings.0.creative = meta.creative;
-    day_time.0 = meta.day_time;
+    let is_benchmark2 = meta.seed == world::BENCHMARK2_SEED;
+    entity_map.last_world_id = (!is_benchmark2).then(|| meta.id.clone());
+    settings.0.creative = meta.creative || is_benchmark2;
+    if is_benchmark2 {
+        day_time.0 = 1080.0;
+    } else {
+        day_time.0 = meta.day_time;
+    }
 
     let center_cx = (meta.player_pos[0] / 16.0).floor() as i32;
     let center_cz = (meta.player_pos[2] / 16.0).floor() as i32;
@@ -1990,7 +2043,12 @@ pub fn enter_world(
                 .as_deref()
                 .and_then(|address| server::fetch_chunk(address, cx, cz).ok())
                 .unwrap_or_else(|| {
-                    save_load::generate_or_load_chunk(Some(&meta.id), &world.0, cx, cz)
+                    save_load::generate_or_load_chunk(
+                        (!is_benchmark2).then_some(meta.id.as_str()),
+                        &world.0,
+                        cx,
+                        cz,
+                    )
                 });
             if world.0.insert_streamed_chunk(data, session.connected_server.is_none()) {
                 world.0.activate_fluid_updates_in_chunk(cx, cz);
@@ -2012,7 +2070,9 @@ pub fn enter_world(
 
     let is_debug_showcase = meta.seed == world::DEBUG_SHOWCASE_SEED;
     let use_debug_spawn = is_new_world && is_debug_showcase;
-    let spawn_pos = if use_debug_spawn {
+    let spawn_pos = if is_benchmark2 {
+        Vec3::from_array(meta.player_pos)
+    } else if use_debug_spawn {
         Vec3::from_array(world::DEBUG_SHOWCASE_SPAWN)
     } else if is_new_world {
         find_surface_spawn(&world.0, 0, 1)
@@ -2059,9 +2119,12 @@ pub fn enter_world(
     saved_meta.player_yaw = spawn_yaw;
     saved_meta.player_pitch = spawn_pitch;
     saved_meta.last_played_epoch = save_load::current_epoch();
-    let _ = save_load::save_world_meta(&saved_meta);
+    saved_meta.creative = settings.0.creative;
+    if !is_benchmark2 {
+        let _ = save_load::save_world_meta(&saved_meta);
+    }
 
-    session.active_world = Some(saved_meta);
+    session.active_world = if is_benchmark2 { None } else { Some(saved_meta) };
     session.worlds_cache = save_load::list_worlds();
     session.screen = AppScreen::Playing;
     session.photo_mode_active = false;
@@ -2460,8 +2523,13 @@ fn update_shader_uniforms(
 
     if shader_state.is_changed() || settings.is_changed() {
         if let Ok(mut bloom) = blooms.single_mut() {
-            bloom.intensity = if shader_state.enabled
+            bloom.intensity = if render_engine::rt_active() && settings.0.rt_fx_bloom_enabled {
+                f32::from(settings.0.rt_fx_bloom_strength) / 100.0
+            } else if render_engine::rt_active() {
+                0.0
+            } else if shader_state.enabled
                 && settings.0.bloom_enabled
+                && !settings.0.render_engine_mode().uses_raytracing()
                 && !render_engine::ultra_active()
             {
                 bloom_intensity
@@ -2605,7 +2673,10 @@ fn update_day_night(
     };
     *storm_level += (target_storm - *storm_level) * (1.0 - (-1.6 * update_dt).exp());
     let storm = *storm_level;
-    if !in_menu_scene && !session.photo_mode_active && !menu.open && !menu.options_open {
+    let benchmark2 = world.0.seed == world::BENCHMARK2_SEED;
+    if benchmark2 {
+        day_time.0 = 1080.0;
+    } else if !in_menu_scene && !session.photo_mode_active && !menu.open && !menu.options_open {
         day_time.0 += update_dt * settings.0.day_speed;
     } else if in_menu_scene {
         // Keep the main menu backdrop atmospheric at midnight.
@@ -2762,7 +2833,11 @@ fn sync_quality_profile(
         let mut ec = commands.entity(cam_entity);
         ec.insert(shadow_filter(settings.0.shadow_budget));
 
-        if !fsr_active && mb_mode != MotionBlurMode::Off && !render_engine::ultra_active() {
+        if !fsr_active
+            && mb_mode != MotionBlurMode::Off
+            && !render_engine::ultra_active()
+            && !settings.0.render_engine_mode().uses_raytracing()
+        {
             ec.insert(MotionBlur {
                 shutter_angle: mb_mode.shutter_angle(),
                 samples: mb_mode.samples(),
@@ -2786,16 +2861,21 @@ fn sync_quality_profile(
             ec.remove::<VolumetricFog>();
         }
 
-        if !fsr_active
-            && shader_state.enabled
-            && shader_state.profile.use_dof()
-            && settings.0.shader_effect(ShaderEffect::DepthOfField)
-        {
+        let rt_active = crate::render_engine::active_mode().uses_solari_gi();
+        let want_dof = if rt_active {
+            settings.0.rt_fx_dof_enabled
+        } else {
+            !fsr_active
+                && shader_state.enabled
+                && shader_state.profile.use_dof()
+                && settings.0.shader_effect(ShaderEffect::DepthOfField)
+        };
+        if want_dof {
             ec.insert(DepthOfField {
                 mode: DepthOfFieldMode::Gaussian,
-                focal_distance: 28.0,
-                aperture_f_stops: 11.0,
-                max_circle_of_confusion_diameter: 4.0,
+                focal_distance: if rt_active { f32::from(settings.0.rt_fx_focus_distance) } else { 28.0 },
+                aperture_f_stops: if rt_active { 16.0 } else { 11.0 },
+                max_circle_of_confusion_diameter: if rt_active { 1.5 } else { 4.0 },
                 max_depth: 180.0,
                 ..default()
             });
@@ -2804,7 +2884,9 @@ fn sync_quality_profile(
         }
     }
 
-    let sun_shadows = settings.0.shadows_enabled && !render_engine::ultra_active();
+    let sun_shadows = settings.0.shadows_enabled
+        && !render_engine::ultra_active()
+        && !settings.0.render_engine_mode().uses_raytracing();
     for (sun_entity, mut light) in &mut suns {
         // In Solari RT/PT modes sun shadows come from the ray-traced lighting,
         // and in Ultra Performance the shadow pass is skipped entirely — in both
@@ -3289,6 +3371,7 @@ fn stream_chunks(
         }
     }
 
+    let eviction_profile = crate::cpu_profile::span("stream_chunks_evict_residents");
     if entity_map.last_evict_chunk != Some((player_cx, player_cz))
         || entity_map.last_evict_radius != radius
     {
@@ -3359,6 +3442,7 @@ fn stream_chunks(
         }
     }
 
+    drop(eviction_profile);
     let lod_origin = ((player_cx, player_cz), lod_radius);
     if entity_map.last_lod_origin != Some(lod_origin) {
         entity_map.last_lod_origin = Some(lod_origin);
@@ -3384,6 +3468,7 @@ fn stream_chunks(
                     cz,
                     generation,
                     data,
+                    blocks_are_air,
                     mesh,
                 } => {
                     if generation != streamer_mut.generation {
@@ -3393,8 +3478,18 @@ fn stream_chunks(
                     streamer_mut.pending.remove(&key);
                     let dx = cx - player_cx;
                     let dz = cz - player_cz;
+                    let in_retained_area = dx * dx + dz * dz <= retain_sq;
                     if !world.0.is_chunk_known(key)
-                        && dx * dx + dz * dz <= retain_sq
+                        && in_retained_area
+                        && world.0.try_store_empty_marker(
+                            &data,
+                            session.connected_server.is_none(),
+                            blocks_are_air,
+                        )
+                    {
+                        apply_profile.count("generated_empty_markers", 1);
+                    } else if !world.0.is_chunk_known(key)
+                        && in_retained_area
                         && streamer_mut.ready_set.insert(key)
                     {
                         streamer_mut
@@ -3619,17 +3714,22 @@ fn stream_chunks(
             paused || in_interior(key),
         )
     };
+    let rebuild_queue_profile = crate::cpu_profile::span("stream_chunks_rebuild_queue");
     if !entity_map.deferred_rebuilds.is_empty() {
-        let deferred = std::mem::take(&mut entity_map.deferred_rebuilds);
-        for key in deferred {
+        let mut newly_eligible = Vec::with_capacity(entity_map.deferred_rebuilds.len());
+        entity_map.deferred_rebuilds.retain(|&key| {
             if !world.0.loaded.contains_key(&key) {
-                continue;
+                return false;
             }
             if eligible(key) {
-                entity_map.queue_rebuild(key);
+                newly_eligible.push(key);
+                false
             } else {
-                entity_map.deferred_rebuilds.insert(key);
+                true
             }
+        });
+        for key in newly_eligible {
+            entity_map.queue_rebuild(key);
         }
     }
     if !entity_map.rebuild_queue.is_empty() {
@@ -3647,12 +3747,15 @@ fn stream_chunks(
                 entity_map.deferred_rebuilds.insert(key);
             }
         }
-        in_view.sort_unstable_by_key(|&key| priority(key, &entity_map));
+        // Frustum intersection is relatively expensive; compute each priority
+        // once instead of recalculating it in every comparison during sorting.
+        in_view.sort_by_cached_key(|&key| priority(key, &entity_map));
         for key in in_view {
             entity_map.rebuild_queue.push_back(key);
         }
     }
 
+    drop(rebuild_queue_profile);
     // Even with deferred updates, repair close light/borders and visible detail
     // upgrades. In pause, allow the rest of the rebuild queue to catch up.
     let defer_active = !paused && settings.0.defer_chunk_updates
@@ -3713,7 +3816,7 @@ fn stream_chunks(
     apply_profile.elapsed("rebuild_snapshot_dispatch", dispatch_started);
     apply_profile.count("rebuilds_dispatched", dispatched);
     // Apply the closest finished repairs first, not in reverse completion order.
-    streamer.ready_rebuilds.sort_unstable_by_key(|r| {
+    streamer.ready_rebuilds.sort_by_cached_key(|r| {
         std::cmp::Reverse(priority((r.cx, r.cz), &entity_map))
     });
     let mut uploaded_urgent = false;
@@ -3844,6 +3947,8 @@ fn stream_chunks(
             .sort_unstable_by_key(|&(dx, dz)| dx * dx + dz * dz);
     }
 
+    let dispatch_candidates_profile =
+        crate::cpu_profile::span("stream_chunks_dispatch_candidates");
     if entity_map.all_loaded_at != Some((player_cx, player_cz, radius))
         && streamer.pending.len() + streamer.ready.len() < pending_limit
         && frame_start.elapsed() < stream_budget
@@ -3882,8 +3987,12 @@ fn stream_chunks(
                     score + 4096.0
                 };
                 if score < best[free_slots - 1].2 {
-                    best[free_slots - 1] = (cx, cz, score);
-                    best.sort_by(|a, b| a.2.total_cmp(&b.2));
+                    let mut insert_at = free_slots - 1;
+                    while insert_at > 0 && score < best[insert_at - 1].2 {
+                        best[insert_at] = best[insert_at - 1];
+                        insert_at -= 1;
+                    }
+                    best[insert_at] = (cx, cz, score);
                 }
             }
         }
@@ -3918,6 +4027,7 @@ fn stream_chunks(
             entity_map.all_loaded_at = Some((player_cx, player_cz, radius));
         }
     }
+    drop(dispatch_candidates_profile);
     apply_profile.report(
         streamer.ready.len(), streamer.ready_rebuilds.len(), spawn_limit, stream_budget,
     );

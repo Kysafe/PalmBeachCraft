@@ -35,6 +35,8 @@ const DEBUG_SHOWCASE_SPACING: i32 = 2;
 /// floating island with an oak tree and a small pond — a minimal FPS test bed.
 /// The hexadecimal bytes spell `PBSKYISL`.
 pub const SKYBLOCK_SEED: u64 = 0x5042_534B_5949_534C;
+/// Fixed empty world used for a reproducible 60-second performance run.
+pub const BENCHMARK2_SEED: u64 = 0x5042_4342_454E_4332;
 pub const SKYBLOCK_ISLAND_TOP_Y: usize = 70;
 /// Safe respawn column (block coords) on the island — used for death/void
 /// respawn so falling off the island does not loop the fall.
@@ -731,30 +733,50 @@ impl VoxelWorld {
     /// Only compact fully loaded/generated results; never bypass saved deltas.
     pub fn insert_streamed_chunk(&mut self, data: ChunkData, compact: bool) -> bool {
         let key = (data.cx, data.cz);
-        if !compact || self.seed != SKYBLOCK_SEED {
+        if !compact || !matches!(self.seed, SKYBLOCK_SEED | BENCHMARK2_SEED) {
             self.known_empty.remove(&key);
             self.loaded.insert(key, data);
             return true;
         }
         let empty = data.blocks.iter().all(|b| *b == Block::AIR);
+        if self.try_store_empty_marker(&data, compact, empty) {
+            return false;
+        }
+        self.known_empty.remove(&key);
+        self.loaded.insert(key, data);
+        if !empty {
+            self.materialize_empty_neighbours(key);
+        }
+        true
+    }
+
+    /// Record a completed all-air generation result immediately, avoiding the
+    /// ready-chunk queue when its untouched light data is safe to compact.
+    pub fn try_store_empty_marker(
+        &mut self,
+        data: &ChunkData,
+        compact: bool,
+        blocks_are_air: bool,
+    ) -> bool {
+        let key = (data.cx, data.cz);
+        if !compact || !matches!(self.seed, SKYBLOCK_SEED | BENCHMARK2_SEED) || !blocks_are_air {
+            return false;
+        }
         let near_content = (-1..=1).any(|dz| (-1..=1).any(|dx| {
             self.loaded.get(&(key.0 + dx, key.1 + dz)).is_some_and(|c| {
                 // Conservative hint: stale maxima keep a halo rather than losing light.
                 c.max_nonair_y > 0 || c.blocks[..W * D].iter().any(|b| *b != Block::AIR)
             })
         }));
-        if empty && !near_content
+        if !near_content
             && data.sky.iter().all(|v| *v == 15)
             && data.block_light.iter().all(|v| *v == 0)
         {
             self.loaded.remove(&key);
             self.known_empty.insert(key);
-            return false;
+            return true;
         }
-        self.known_empty.remove(&key);
-        self.loaded.insert(key, data);
-        if !empty { self.materialize_empty_neighbours(key); }
-        true
+        false
     }
 
     pub fn clear_fluid_updates(&mut self) {
@@ -825,16 +847,43 @@ impl VoxelWorld {
         let min_z = cz * D as i32;
         let max_x = min_x + W as i32 - 1;
         let max_z = min_z + D as i32 - 1;
+        // Resolve each neighboring chunk once. Calling block_at_world for every
+        // border cell repeats the same HashMap lookup 24,576 times per chunk.
+        let west = self.loaded.get(&(cx - 1, cz));
+        let east = self.loaded.get(&(cx + 1, cz));
+        let north = self.loaded.get(&(cx, cz - 1));
+        let south = self.loaded.get(&(cx, cz + 1));
+        let pending = &mut self.pending_fluid_updates;
+        let queued = &mut self.queued_fluid_updates;
         for y in 0..H as i32 {
             for offset in 0..W as i32 {
-                for (nx, nz) in [
-                    (min_x - 1, min_z + offset),
-                    (max_x + 1, min_z + offset),
-                    (min_x + offset, min_z - 1),
-                    (min_x + offset, max_z + 1),
+                for (nx, nz, block) in [
+                    (
+                        min_x - 1,
+                        min_z + offset,
+                        west.map(|chunk| chunk.get((W - 1) as i32, y, offset)),
+                    ),
+                    (
+                        max_x + 1,
+                        min_z + offset,
+                        east.map(|chunk| chunk.get(0, y, offset)),
+                    ),
+                    (
+                        min_x + offset,
+                        min_z - 1,
+                        north.map(|chunk| chunk.get(offset, y, (D - 1) as i32)),
+                    ),
+                    (
+                        min_x + offset,
+                        max_z + 1,
+                        south.map(|chunk| chunk.get(offset, y, 0)),
+                    ),
                 ] {
-                    if self.block_at_world(nx, y, nz).is_fluid() {
-                        self.enqueue_fluid_update(nx, y, nz);
+                    if block.is_some_and(Block::is_fluid) {
+                        let pos = (nx, y, nz);
+                        if queued.insert(pos) {
+                            pending.push_back(pos);
+                        }
                     }
                 }
             }
@@ -1122,6 +1171,11 @@ impl VoxelWorld {
     }
 
     pub fn generate_chunk(&self, cx: i32, cz: i32) -> ChunkData {
+        if self.seed == BENCHMARK2_SEED {
+            let mut chunk = ChunkData::new(cx, cz);
+            chunk.sky.fill(15);
+            return chunk;
+        }
         if self.seed == DEBUG_SHOWCASE_SEED {
             return self.generate_debug_showcase_chunk(cx, cz);
         }

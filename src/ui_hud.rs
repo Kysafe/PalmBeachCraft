@@ -1,10 +1,7 @@
 use bevy::{
     app::{AppExit, MainScheduleOrder},
     asset::RenderAssetUsages,
-    diagnostic::{
-        DiagnosticsStore, FrameTimeDiagnosticsPlugin, SystemInfo,
-        SystemInformationDiagnosticsPlugin,
-    },
+    diagnostic::{DiagnosticsStore, SystemInfo, SystemInformationDiagnosticsPlugin},
     ecs::{schedule::ScheduleLabel, system::SystemParam},
     image::{CompressedImageFormats, ImageSampler, ImageType},
     input::mouse::{MouseScrollUnit, MouseWheel},
@@ -14,10 +11,7 @@ use bevy::{
     },
     picking::hover::HoverMap,
     prelude::*,
-    render::{
-        diagnostic::MeshAllocatorDiagnosticPlugin,
-        renderer::{RenderAdapterInfo, RenderDevice},
-    },
+    render::renderer::{RenderAdapterInfo, RenderDevice},
     ui_widgets::Button,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -448,6 +442,7 @@ pub fn sync_world_cards(
 }
 
 const PERF_FRAME_HISTORY: usize = 240;
+const PERF_CHART_HISTORY: usize = 48;
 const VRAM_POLL_SECONDS: f32 = 2.0;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -493,6 +488,9 @@ pub struct FpsTracker {
     pub elapsed: f32,
     pub frames: u32,
     pub displayed_fps: f32,
+    rolling_avg_fps: f32,
+    rolling_frame_times: VecDeque<f64>,
+    rolling_elapsed_secs: f64,
     pub debug_open: bool,
     pub vram_poll_elapsed: f32,
     pub cached_vram_alloc_bytes: Option<u64>,
@@ -500,6 +498,10 @@ pub struct FpsTracker {
     pub f3_hold_elapsed: f32,
     pub performance_open: bool,
     performance_frames_ms: VecDeque<f64>,
+    performance_fps_history: VecDeque<f64>,
+    performance_cpu_history: VecDeque<f64>,
+    performance_gpu_history: VecDeque<f64>,
+    performance_chart_elapsed: f32,
     hide_core_usage: bool,
     /// Throttle for the heavy HUD/debug text block (~10 Hz rebuilds).
     pub hud_text_refresh: f32,
@@ -514,6 +516,7 @@ fn update_f3_overlay(
 ) {
     if !available {
         tracker.f3_hold_elapsed = 0.0;
+        tracker.debug_open = false;
         tracker.performance_open = false;
         return;
     }
@@ -539,6 +542,10 @@ fn update_f3_overlay(
         tracker.f3_hold_elapsed = 0.0;
     } else {
         tracker.f3_hold_elapsed = 0.0;
+    }
+
+    if tracker.performance_open {
+        tracker.debug_open = false;
     }
 }
 
@@ -579,6 +586,9 @@ fn sanitize_ascii(input: &str, max_len: usize) -> String {
 
 #[derive(Component)]
 pub struct GameplayHud;
+
+#[derive(Component)]
+pub struct F3StatsPanel;
 
 #[derive(Component)]
 pub struct BenchmarkOverlay;
@@ -647,6 +657,15 @@ pub struct CreativeCatalogScroll;
 
 #[derive(Component)]
 pub struct CreativeCatalogBtn(pub usize);
+
+#[derive(Component)]
+pub(crate) struct CatalogVirtualCell(usize);
+
+#[derive(Component)]
+pub(crate) struct CatalogVirtualIcon(usize);
+
+#[derive(Component)]
+pub(crate) struct CatalogVirtualSpacer;
 
 #[derive(Component)]
 pub struct CatalogSearchField;
@@ -718,9 +737,31 @@ pub struct OptionsPage(SettingsTab);
 pub enum SettingsTab {
     General,
     Shaders,
+    RtFx,
     Clouds,
     Shafts,
     Water,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RtCloudOption {
+    Enabled,
+    BaseHeight,
+    TopHeight,
+    Density,
+    WindSpeed,
+    ShadowStrength,
+    Steps,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RtFxOption {
+    Tonemapper,
+    Bloom,
+    BloomStrength,
+    DepthOfField,
+    FocusDistance,
+    ColorGrade,
 }
 
 #[derive(Component)]
@@ -875,6 +916,7 @@ pub enum StoneTextKey {
     ApplyChanges,
     GeneralOptions,
     ShaderOptions,
+    RtFxOptions,
     CloudOptions,
     ShaftOptions,
     WaterOptions,
@@ -946,6 +988,7 @@ pub enum OptionId {
     ShadowBudget,
     Fsr,
     FsrVersion,
+    AntiLag,
     MotionBlur,
     Resolution,
     DisplayMode,
@@ -958,6 +1001,8 @@ pub enum OptionId {
     ResourcePack,
     ShaderPack,
     ShaderEffect(ShaderEffect),
+    RtCloud(RtCloudOption),
+    RtFx(RtFxOption),
     SunshaftsSamples,
     SunshaftsBlur,
     CloudVoronoi,
@@ -1008,10 +1053,10 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
     let lang = s.ui_language();
     let mode = s.render_engine_mode();
     let compatibility = mode == RenderEngineMode::UltraPerformance;
-    if id == Resolution && !s.fullscreen {
+    if id == Resolution && s.fullscreen {
         return Some(tr(lang,
-            "In Windowed mode, resolution automatically matches the window size.",
-            "W trybie Okno rozdzielczość automatycznie dopasowuje się do rozmiaru okna."));
+            "Borderless fullscreen uses the primary display resolution.",
+            "Pełny ekran bez ramek używa rozdzielczości głównego monitora."));
     }
     if compatibility && matches!(id, FsrVersion | Shadows | Bloom | MotionBlur
         | ShaderPack | ShaderProfile | PbrFormat | TerrainLighting | PostProcessPreset
@@ -1020,9 +1065,35 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
         | CausticsBrightness | CausticsSpeed) {
         return Some(tr(lang, "Unavailable in Compatibility Mode.", "Niedostępne w trybie kompatybilności."));
     }
+    if mode.uses_raytracing() && matches!(id,
+        ShaderEffect(_) | CloudVoronoi | CloudPerlin | CloudDensity | CloudThreshold) {
+        return Some(tr(lang,
+            "Raster shader option disabled in Solari RT; RT-specific controls will live here.",
+            "Opcja shadera rasterowego wyłączona w Solari RT; tutaj znajdą się ustawienia RT."));
+    }
+    if matches!(id, RtCloud(_)) && (!mode.uses_raytracing() || !crate::render_engine::rt_hardware_supported()) {
+        return Some(tr(lang, "Requires Solari RT on a supported GPU.", "Wymaga Solari RT na obsługiwanej karcie graficznej."));
+    }
+    if matches!(id, RtFx(_)) && (!mode.uses_raytracing() || !crate::render_engine::rt_hardware_supported()) {
+        return Some(tr(lang, "Requires Solari RT on a supported GPU.", "Wymaga Solari RT na obsługiwanej karcie graficznej."));
+    }
+    if mode.uses_raytracing() && matches!(id, Shadows | Bloom | MotionBlur
+        | ShaderPack | ShaderProfile | TerrainLighting | PostProcessPreset | ShadowBudget
+        | SunshaftsSamples | SunshaftsBlur | CausticsThreshold | CausticsBrightness
+        | CausticsSpeed) {
+        return Some(tr(lang, "Unavailable in RT mode (raster shaders are disabled).",
+            "Niedostępne w trybie RT (shadery rasterowe są wyłączone)."));
+    }
     if id == RenderEngine && crate::render_engine::compatibility_backend() {
         return Some(tr(lang, "OpenGL uses Compatibility Mode. Change the graphics API and restart to switch modes.",
             "OpenGL działa w trybie kompatybilności. Zmień API i uruchom grę ponownie, aby zmienić tryb."));
+    }
+    if id == AntiLag && !crate::render_engine::anti_lag_supported() {
+        return Some(tr(
+            lang,
+            "Requires Vulkan with VK_AMD_anti_lag support.",
+            "Wymaga Vulkana z obsługą VK_AMD_anti_lag.",
+        ));
     }
     if id == PostProcessPreset && crate::render_engine::fsr_active_for(s) {
         return Some(tr(lang,
@@ -1111,6 +1182,9 @@ pub struct CatalogFilterCache {
     search: String,
     category: Option<CatalogCategory>,
     creative: Option<bool>,
+    visible_items: Vec<usize>,
+    last_first_row: Option<usize>,
+    last_columns: usize,
 }
 
 // ---------- Setup UI ----------
@@ -1121,10 +1195,29 @@ pub fn setup_ui(
     icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
     inv: Res<InventoryState>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
 ) {
     commands.init_resource::<CreativeHoverState>();
     commands.init_resource::<InventoryUiState>();
     commands.init_resource::<CatalogFilterCache>();
+    let (logical_width, logical_height) = windows
+        .single()
+        .map(|window| {
+            let factor = ui_scale.0.max(0.01);
+            (window.width() / factor, window.height() / factor)
+        })
+        .unwrap_or((1280.0, 720.0));
+    let dock_width = crate::inventory_layout::inventory_layout(
+        logical_width,
+        logical_height,
+        false,
+    )
+    .dock_width;
+    let catalog_columns = (((dock_width - 28.0 + 3.0) / 43.0).floor() as usize).max(1);
+    let catalog_pool_rows = (((logical_height - 170.0).max(0.0) / 43.0).ceil() as usize + 4)
+        .clamp(6, all_creative_items().len().div_ceil(catalog_columns));
+    let catalog_pool_size = catalog_pool_rows * catalog_columns;
     let splash_lines = [
         "Also try Minecraft",
         "Forgive me, Microsoft",
@@ -1143,10 +1236,9 @@ pub fn setup_ui(
     // 1. Top-left HUD info bar
     commands.spawn((
         GameplayHud,
+        F3StatsPanel,
         DynamicText::HudInfo,
-        Text::new(
-            "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug | Hold F3: performance, tap F3 to close",
-        ),
+        Text::new(""),
         TextFont {
             font_size: FontSize::Px(15.0),
             ..default()
@@ -2001,7 +2093,12 @@ pub fn setup_ui(
                     });
 
                     // Right panel: item browser for Survival and Creative.
-                    let items = all_creative_items();
+                    let placeholder_item = all_creative_items().first().copied().unwrap_or("");
+                    let placeholder_icon = icons
+                        .icons
+                        .get(placeholder_item)
+                        .cloned()
+                        .unwrap_or_default();
                     both.spawn((
                         CreativeCatalogPanel,
                         Node {
@@ -2140,40 +2237,54 @@ pub fn setup_ui(
                                 column_gap: Val::Px(3.0),
                                 row_gap: Val::Px(3.0),
                                 overflow: Overflow::scroll_y(),
+                                position_type: PositionType::Relative,
                                 ..default()
                             },
                             ScrollPosition::default(),
                             CreativeCatalogScroll,
                         ))
                         .with_children(|grid| {
-                            for (global_idx, item_id) in items.iter().enumerate() {
+                            grid.spawn((
+                                CatalogVirtualSpacer,
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    height: Val::Px(0.0),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                            ));
+                            for pool_idx in 0..catalog_pool_size {
                                 let mut btn = grid.spawn((
                                     interactive_button(),
-                                    CreativeCatalogBtn(global_idx),
+                                    CreativeCatalogBtn(usize::MAX),
+                                    CatalogVirtualCell(pool_idx),
                                     Node {
+                                        position_type: PositionType::Absolute,
+                                        left: Val::Px(0.0),
+                                        top: Val::Px(0.0),
                                         width: Val::Px(40.0),
                                         height: Val::Px(40.0),
                                         flex_shrink: 0.0,
                                         border: UiRect::all(Val::Px(1.5)),
                                         justify_content: JustifyContent::Center,
                                         align_items: AlignItems::Center,
+                                        display: Display::None,
                                         ..default()
                                     },
                                     BackgroundColor(Color::srgba(0.16, 0.17, 0.21, 0.9)),
                                     BorderColor::all(Color::srgba(0.32, 0.35, 0.42, 0.9)),
                                 ));
                                 btn.with_children(|slot| {
-                                    if let Some(handle) = icons.icons.get(*item_id) {
-                                        slot.spawn((
-                                            StaticItemIcon((*item_id).to_string()),
-                                            ImageNode::new(handle.clone()),
-                                            Node {
-                                                width: Val::Px(32.0),
-                                                height: Val::Px(32.0),
-                                                ..default()
-                                            },
-                                        ));
-                                    }
+                                    slot.spawn((
+                                        CatalogVirtualIcon(pool_idx),
+                                        StaticItemIcon(placeholder_item.to_string()),
+                                        ImageNode::new(placeholder_icon.clone()),
+                                        Node {
+                                            width: Val::Px(32.0),
+                                            height: Val::Px(32.0),
+                                            ..default()
+                                        },
+                                    ));
                                 });
                             }
                         });
@@ -2278,6 +2389,7 @@ pub fn setup_ui(
                         StoneTextKey::ShaderOptions,
                         "Shader Settings",
                     ),
+                    (SettingsTab::RtFx, StoneTextKey::RtFxOptions, "Raytracing - FX"),
                     (SettingsTab::Clouds, StoneTextKey::CloudOptions, "Clouds"),
                     (
                         SettingsTab::Shafts,
@@ -2291,7 +2403,7 @@ pub fn setup_ui(
                         key,
                         label,
                         OptionAction::ShowSettingsTab(tab),
-                        Val::Px(142.0),
+                        Val::Px(160.0),
                         32.0,
                     );
                 }
@@ -2351,6 +2463,9 @@ pub fn setup_ui(
                         });
                     }
                     spawn_stone_option_btn(grid, OptionId::ShadowBudget);
+                    if crate::render_engine::anti_lag_supported() {
+                        spawn_stone_option_btn(grid, OptionId::AntiLag);
+                    }
                     // Legenda wydajności dla niedzielnych graczy
                     spawn_performance_legend(grid);
                 });
@@ -2465,6 +2580,24 @@ pub fn setup_ui(
                         OptionId::CloudPerlin,
                         OptionId::CloudDensity,
                         OptionId::CloudThreshold,
+                        OptionId::RtCloud(RtCloudOption::Enabled),
+                        OptionId::RtCloud(RtCloudOption::BaseHeight),
+                        OptionId::RtCloud(RtCloudOption::TopHeight),
+                        OptionId::RtCloud(RtCloudOption::Density),
+                        OptionId::RtCloud(RtCloudOption::WindSpeed),
+                        OptionId::RtCloud(RtCloudOption::ShadowStrength),
+                        OptionId::RtCloud(RtCloudOption::Steps),
+                    ],
+                ),
+                (
+                    SettingsTab::RtFx,
+                    vec![
+                        OptionId::RtFx(RtFxOption::Tonemapper),
+                        OptionId::RtFx(RtFxOption::Bloom),
+                        OptionId::RtFx(RtFxOption::BloomStrength),
+                        OptionId::RtFx(RtFxOption::DepthOfField),
+                        OptionId::RtFx(RtFxOption::FocusDistance),
+                        OptionId::RtFx(RtFxOption::ColorGrade),
                     ],
                 ),
                 (
@@ -4120,6 +4253,7 @@ pub fn layout_compact_inventory(
     windows: Query<&Window, With<PrimaryWindow>>,
     scale: Res<UiScale>,
     state: Res<InventoryUiState>,
+    inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
     mut nodes: Query<(
         &mut Node, Option<&InventoryWorkspace>, Option<&CompactInventoryCard>,
@@ -4130,6 +4264,9 @@ pub fn layout_compact_inventory(
            With<InventoryQuickRecipes>, With<InventoryRecipesToggle>)>>,
     mut toggle_text: Query<&mut Text, With<InventoryCatalogToggleText>>,
 ) {
+    if !inventory.open {
+        return;
+    }
     let Ok(window) = windows.single() else { return; };
     let factor = scale.0.max(0.01);
     let layout = crate::inventory_layout::inventory_layout(
@@ -4160,48 +4297,83 @@ pub fn layout_compact_inventory(
 pub fn sync_inventory_catalog(
     settings: Res<RuntimeSettings>,
     state: Res<InventoryUiState>,
+    inventory: Res<InventoryState>,
+    icons: Res<ItemIconAssets>,
     mut filter_cache: ResMut<CatalogFilterCache>,
-    mut buttons: Query<(&CreativeCatalogBtn, &mut Node)>,
-    mut category_row: Query<
-        &mut Node,
+    mut buttons: Query<
+        (&CatalogVirtualCell, &mut CreativeCatalogBtn, &mut Node),
         (
-            With<CatalogCategoryRow>,
-            Without<CreativeCatalogBtn>,
+            With<CatalogVirtualCell>,
+            Without<CatalogVirtualIcon>,
+            Without<CatalogVirtualSpacer>,
+        ),
+    >,
+    mut virtual_icons: Query<
+        (&CatalogVirtualIcon, &mut StaticItemIcon, &mut ImageNode, &mut Node),
+        (
+            Without<CatalogVirtualCell>,
+            Without<CatalogVirtualSpacer>,
+            Without<CatalogCategoryRow>,
             Without<SurvivalCraftingRow>,
             Without<SurvivalEquipmentPanel>,
             Without<ExtraEquipmentRow>,
         ),
     >,
-    mut crafting_row: Query<
+    mut spacer: Query<
         &mut Node,
         (
-            With<SurvivalCraftingRow>,
-            Without<CatalogCategoryRow>,
-            Without<CreativeCatalogBtn>,
-            Without<ExtraEquipmentRow>,
-            Without<SurvivalEquipmentPanel>,
-        ),
-    >,
-    mut equipment_panel: Query<
-        &mut Node,
-        (
-            With<SurvivalEquipmentPanel>,
-            Without<CatalogCategoryRow>,
-            Without<SurvivalCraftingRow>,
-            Without<CreativeCatalogBtn>,
-            Without<ExtraEquipmentRow>,
-        ),
-    >,
-    mut extra_row: Query<
-        &mut Node,
-        (
-            With<ExtraEquipmentRow>,
+            With<CatalogVirtualSpacer>,
+            Without<CatalogVirtualCell>,
+            Without<CatalogVirtualIcon>,
             Without<CatalogCategoryRow>,
             Without<SurvivalCraftingRow>,
             Without<SurvivalEquipmentPanel>,
-            Without<CreativeCatalogBtn>,
+            Without<ExtraEquipmentRow>,
         ),
     >,
+    mut catalog_grid: Query<(&ComputedNode, &mut ScrollPosition), With<CreativeCatalogScroll>>,
+    mut inventory_nodes: ParamSet<(
+        Query<
+            &mut Node,
+            (
+                With<CatalogCategoryRow>,
+                Without<CreativeCatalogBtn>,
+                Without<SurvivalCraftingRow>,
+                Without<SurvivalEquipmentPanel>,
+                Without<ExtraEquipmentRow>,
+            ),
+        >,
+        Query<
+            &mut Node,
+            (
+                With<SurvivalCraftingRow>,
+                Without<CatalogCategoryRow>,
+                Without<CreativeCatalogBtn>,
+                Without<ExtraEquipmentRow>,
+                Without<SurvivalEquipmentPanel>,
+            ),
+        >,
+        Query<
+            &mut Node,
+            (
+                With<SurvivalEquipmentPanel>,
+                Without<CatalogCategoryRow>,
+                Without<SurvivalCraftingRow>,
+                Without<CreativeCatalogBtn>,
+                Without<ExtraEquipmentRow>,
+            ),
+        >,
+        Query<
+            &mut Node,
+            (
+                With<ExtraEquipmentRow>,
+                Without<CatalogCategoryRow>,
+                Without<SurvivalCraftingRow>,
+                Without<SurvivalEquipmentPanel>,
+                Without<CreativeCatalogBtn>,
+            ),
+        >,
+    )>,
     mut search_text: Query<
         &mut Text,
         (
@@ -4230,8 +4402,10 @@ pub fn sync_inventory_catalog(
         (&CatalogCategoryButton, &mut BackgroundColor),
         Without<CreativeCatalogBtn>,
     >,
-    mut catalog_scroll: Query<&mut ScrollPosition, With<CreativeCatalogScroll>>,
 ) {
+    if !inventory.open {
+        return;
+    }
     let search = state.search.trim().to_lowercase();
     let active_category = if settings.0.creative {
         state.category
@@ -4239,35 +4413,110 @@ pub fn sync_inventory_catalog(
         CatalogCategory::All
     };
     let category_changed = filter_cache.category != Some(active_category);
-    if filter_cache.search != search
+    let filter_changed = filter_cache.search != search
         || category_changed
-        || filter_cache.creative != Some(settings.0.creative)
-    {
-        for (button, mut node) in &mut buttons {
-            let visible = all_creative_items()
-                .get(button.0)
-                .map(|item| {
-                    category_matches(active_category, item)
-                        && (search.is_empty()
-                            || item.contains(&search)
-                            || display_name(item).to_lowercase().contains(&search))
-                })
-                .unwrap_or(false);
-            node.display = if visible {
-                Display::Flex
-            } else {
-                Display::None
-            };
+        || filter_cache.creative != Some(settings.0.creative);
+    if filter_changed {
+        filter_cache.visible_items.clear();
+        for (index, item) in all_creative_items().iter().enumerate() {
+            if category_matches(active_category, item)
+                && (search.is_empty()
+                    || item.contains(&search)
+                    || display_name(item).to_lowercase().contains(&search))
+            {
+                filter_cache.visible_items.push(index);
+            }
         }
         filter_cache.search.clone_from(&search);
         filter_cache.category = Some(active_category);
         filter_cache.creative = Some(settings.0.creative);
-        if let Ok(mut scroll) = catalog_scroll.single_mut() {
+        filter_cache.last_first_row = None;
+    }
+
+    if let Ok((computed, mut scroll)) = catalog_grid.single_mut() {
+        if filter_changed {
             scroll.0 = Vec2::ZERO;
+        }
+        if inventory.open {
+            const CELL_STEP: f32 = 43.0;
+            let logical_width = computed.size().x * computed.inverse_scale_factor();
+            let columns = (((logical_width + 3.0) / CELL_STEP).floor() as usize).clamp(1, 16);
+            let first_row = (scroll.0.y.max(0.0) / CELL_STEP).floor() as usize;
+            let total_rows = filter_cache.visible_items.len().div_ceil(columns);
+            if let Ok(mut spacer) = spacer.single_mut() {
+                let height = Val::Px(total_rows as f32 * CELL_STEP);
+                if spacer.height != height {
+                    spacer.height = height;
+                }
+            }
+
+            let rebind = filter_cache.last_first_row != Some(first_row)
+                || filter_cache.last_columns != columns;
+            if filter_changed || rebind {
+                let start = first_row.saturating_mul(columns);
+                let mut mapped_items: Vec<Option<usize>> = vec![None; buttons.iter().len()];
+                for (cell, mut button, mut node) in &mut buttons {
+                    let pool_index = cell.0;
+                    let filtered_index = start + pool_index;
+                    let global_index = filter_cache.visible_items.get(filtered_index).copied();
+                    if let Some(slot) = mapped_items.get_mut(pool_index) {
+                        *slot = global_index;
+                    }
+                    let Some(global_index) = global_index else {
+                        if node.display != Display::None {
+                            node.display = Display::None;
+                        }
+                        if button.0 != usize::MAX {
+                            button.0 = usize::MAX;
+                        }
+                        continue;
+                    };
+                    let row = filtered_index / columns;
+                    let column = filtered_index % columns;
+                    let left = Val::Px(column as f32 * CELL_STEP);
+                    let top = Val::Px(row as f32 * CELL_STEP);
+                    if node.left != left {
+                        node.left = left;
+                    }
+                    if node.top != top {
+                        node.top = top;
+                    }
+                    if node.display != Display::Flex {
+                        node.display = Display::Flex;
+                    }
+                    if button.0 != global_index {
+                        button.0 = global_index;
+                    }
+                }
+                for (icon_slot, mut icon_id, mut image, mut node) in &mut virtual_icons {
+                    let item_id = mapped_items
+                        .get(icon_slot.0)
+                        .copied()
+                        .flatten()
+                        .and_then(|index| all_creative_items().get(index).copied());
+                    if let Some(item_id) = item_id {
+                        if icon_id.0 != item_id {
+                            icon_id.0.clear();
+                            icon_id.0.push_str(item_id);
+                        }
+                        let target = icons.icons.get(item_id).cloned().unwrap_or_default();
+                        if image.image != target {
+                            image.image = target;
+                        }
+                        if node.display != Display::Flex {
+                            node.display = Display::Flex;
+                        }
+                    } else if node.display != Display::None {
+                        node.display = Display::None;
+                    }
+                }
+                filter_cache.last_first_row = Some(first_row);
+                filter_cache.last_columns = columns;
+            }
         }
     }
 
-    if let Ok(mut node) = category_row.single_mut() {
+    if let Ok(mut node) = inventory_nodes.p0().single_mut() {
         let display = if settings.0.creative {
             Display::Flex
         } else {
@@ -4277,7 +4526,7 @@ pub fn sync_inventory_catalog(
             node.display = display;
         }
     }
-    if let Ok(mut node) = crafting_row.single_mut() {
+    if let Ok(mut node) = inventory_nodes.p1().single_mut() {
         let display = if settings.0.creative {
             Display::None
         } else {
@@ -4287,7 +4536,7 @@ pub fn sync_inventory_catalog(
             node.display = display;
         }
     }
-    if let Ok(mut node) = equipment_panel.single_mut() {
+    if let Ok(mut node) = inventory_nodes.p2().single_mut() {
         let display = if settings.0.creative {
             Display::None
         } else {
@@ -4297,7 +4546,7 @@ pub fn sync_inventory_catalog(
             node.display = display;
         }
     }
-    if let Ok(mut node) = extra_row.single_mut() {
+    if let Ok(mut node) = inventory_nodes.p3().single_mut() {
         let display = if state.extra_equipment_open {
             Display::Flex
         } else {
@@ -4902,6 +5151,7 @@ pub struct HudPanels<'w, 's> {
             Without<HungerPip>,
             Without<SlotIcon>,
             Without<XpBarImage>,
+            Without<CatalogVirtualIcon>,
         ),
     >,
     hearts: Query<
@@ -5013,7 +5263,6 @@ pub struct HudReadContext<'w, 's> {
     inv_state: Res<'w, InventoryState>,
     audio: Res<'w, AudioState>,
     benchmark: Res<'w, crate::benchmark::BenchmarkState>,
-    weather: Res<'w, crate::weather::WeatherState>,
     player_query: Query<'w, 's, (&'static Transform, &'static Player)>,
     primary_monitor:
         Query<'w, 's, &'static bevy::window::Monitor, With<bevy::window::PrimaryMonitor>>,
@@ -5073,12 +5322,28 @@ pub fn refresh_hud(
         inv_state,
         audio,
         benchmark,
-        weather,
         player_query,
         primary_monitor,
     } = ctx;
     let primary_monitor = primary_monitor.iter().next();
-    fps_tracker.elapsed += time.delta_secs();
+    const FPS_AVERAGE_WINDOW_SECS: f64 = 10.0;
+    let frame_delta = time.delta_secs().max(0.0) as f64;
+    fps_tracker.rolling_frame_times.push_back(frame_delta);
+    fps_tracker.rolling_elapsed_secs += frame_delta;
+    while fps_tracker.rolling_elapsed_secs > FPS_AVERAGE_WINDOW_SECS
+        && fps_tracker.rolling_frame_times.len() > 1
+    {
+        if let Some(oldest) = fps_tracker.rolling_frame_times.pop_front() {
+            fps_tracker.rolling_elapsed_secs -= oldest;
+        }
+    }
+    if fps_tracker.rolling_elapsed_secs > 0.0 {
+        fps_tracker.rolling_avg_fps =
+            (fps_tracker.rolling_frame_times.len() as f64 / fps_tracker.rolling_elapsed_secs)
+                as f32;
+    }
+
+    fps_tracker.elapsed += frame_delta as f32;
     fps_tracker.frames += 1;
     if fps_tracker.elapsed >= 0.4 {
         fps_tracker.displayed_fps = fps_tracker.frames as f32 / fps_tracker.elapsed;
@@ -5129,6 +5394,34 @@ pub fn refresh_hud(
         }
     } else {
         fps_tracker.performance_frames_ms.clear();
+        fps_tracker.performance_fps_history.clear();
+        fps_tracker.performance_cpu_history.clear();
+        fps_tracker.performance_gpu_history.clear();
+        fps_tracker.performance_chart_elapsed = 0.0;
+    }
+
+    if advanced_stats_open {
+        fps_tracker.performance_chart_elapsed += time.delta_secs();
+        if fps_tracker.performance_chart_elapsed >= 0.5 {
+            fps_tracker.performance_chart_elapsed %= 0.5;
+            let fps_sample = fps_tracker.displayed_fps as f64;
+            push_bounded_sample(
+                &mut fps_tracker.performance_fps_history,
+                fps_sample,
+                PERF_CHART_HISTORY,
+            );
+            if let Some(value) = debug
+                .diagnostics
+                .as_deref()
+                .and_then(|store| store.get(&SystemInformationDiagnosticsPlugin::PROCESS_CPU_USAGE))
+                .and_then(|diagnostic| diagnostic.smoothed())
+            {
+                push_bounded_sample(&mut fps_tracker.performance_cpu_history, value, PERF_CHART_HISTORY);
+            }
+            if let Some(value) = gpu_telemetry.metrics().busy_percent {
+                push_bounded_sample(&mut fps_tracker.performance_gpu_history, value as f64, PERF_CHART_HISTORY);
+            }
+        }
     }
 
     if advanced_stats_open || benchmark.is_active() {
@@ -5156,8 +5449,7 @@ pub fn refresh_hud(
         }
     }
 
-    if session.screen == AppScreen::Playing
-        && (fps_tracker.debug_open || advanced_stats_open || benchmark.is_active())
+    if session.screen == AppScreen::Playing && (advanced_stats_open || benchmark.is_active())
     {
         gpu_telemetry.poll_if_due(time.delta_secs());
         fps_tracker.vram_poll_elapsed += time.delta_secs();
@@ -5239,299 +5531,56 @@ pub fn refresh_hud(
                     continue;
                 }
                 if fps_tracker.debug_open {
-                    let wx = transform.translation.x.floor() as i32;
-                    let wz = transform.translation.z.floor() as i32;
-                    let biome = world.0.biome_at(wx, wz);
-
-                    let diag = debug.diagnostics.as_deref();
-                    let diag_fps = diag
-                        .and_then(|d| d.get(&FrameTimeDiagnosticsPlugin::FPS))
-                        .and_then(|d| d.smoothed())
-                        .unwrap_or(fps as f64);
-                    let avg_fps = diag
-                        .and_then(|d| d.get(&FrameTimeDiagnosticsPlugin::FPS))
-                        .and_then(|d| d.average())
-                        .unwrap_or(diag_fps);
-                    let frame_ms = diag
-                        .and_then(|d| d.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME))
-                        .and_then(|d| d.smoothed())
-                        .or_else(|| {
-                            let dt = time.delta_secs() as f64;
-                            (dt > 0.0).then_some(dt * 1000.0)
-                        });
-                    let frame_ms_str = frame_ms
-                        .map(|ms| format!("{ms:.2} ms"))
-                        .unwrap_or_else(|| "N/A".to_string());
-
-                    let app_cpu = diag
-                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::PROCESS_CPU_USAGE))
-                        .and_then(|d| d.smoothed())
-                        .map(|v| format!("{v:.1}%"))
-                        .unwrap_or_else(|| "N/A".to_string());
-                    let sys_cpu = diag
-                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::SYSTEM_CPU_USAGE))
-                        .and_then(|d| d.smoothed())
-                        .map(|v| format!("{v:.1}%"))
-                        .unwrap_or_else(|| "N/A".to_string());
-                    let app_ram = diag
-                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::PROCESS_MEM_USAGE))
-                        .and_then(|d| d.value())
-                        .map(|v| format!("{v:.2} GiB"))
-                        .unwrap_or_else(|| "N/A".to_string());
-                    let sys_ram_pct = diag
-                        .and_then(|d| d.get(&SystemInformationDiagnosticsPlugin::SYSTEM_MEM_USAGE))
-                        .and_then(|d| d.value())
-                        .map(|v| format!("{v:.1}%"))
-                        .unwrap_or_else(|| "N/A".to_string());
-
-                    let cpu_name = debug
-                        .sys_info
-                        .as_deref()
-                        .map(|s| sanitize_ascii(&s.cpu, 34))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "CPU".to_string());
-                    let cores_str = debug
-                        .sys_info
-                        .as_deref()
-                        .map(|s| sanitize_ascii(&s.core_count, 8))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "?".to_string());
-                    let sys_mem_total = debug
-                        .sys_info
-                        .as_deref()
-                        .map(|s| sanitize_ascii(&s.memory, 16))
-                        .filter(|s| !s.is_empty());
-                    let sys_ram_str = match sys_mem_total {
-                        Some(tot) => format!("{sys_ram_pct} of {tot}"),
-                        None => sys_ram_pct,
-                    };
-
-                    let gpu_name = debug
-                        .adapter_info
-                        .as_deref()
-                        .map(|a| sanitize_ascii(&a.name, 34))
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "Unknown GPU".to_string());
-                    let gpu_backend = debug
-                        .adapter_info
-                        .as_deref()
-                        .map(|a| sanitize_ascii(&format!("{:?}", a.backend), 12))
-                        .unwrap_or_else(|| settings.0.graphics_api_enum().as_str().to_string());
-
-                    let gpu_ms = diag
-                        .map(crate::render_engine::timestamped_gpu_span_ms)
-                        .filter(|milliseconds| *milliseconds > 0.0);
-                    let gpu_metrics = gpu_telemetry.metrics();
-                    let gpu_usage_str = match (gpu_metrics.busy_percent, gpu_ms) {
-                        (Some(pct), Some(ms)) => {
-                            let engine = gpu_metrics
-                                .busy_engine
-                                .as_deref()
-                                .map(|engine| format!(" {engine}"))
-                                .unwrap_or_default();
-                            let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
-                            format!("{pct}%{engine} ({source}) | {ms:.2} ms GPU span sum (not frame)")
-                        }
-                        (Some(pct), None) => {
-                            let engine = gpu_metrics
-                                .busy_engine
-                                .as_deref()
-                                .map(|engine| format!(" {engine}"))
-                                .unwrap_or_default();
-                            let source = gpu_metrics.busy_scope.unwrap_or("GPU engine");
-                            format!("{pct}%{engine} ({source})")
-                        }
-                        (None, Some(ms)) => {
-                            format!("utilization N/A | {ms:.2} ms GPU span sum (not frame)")
-                        }
-                        (None, None) => "N/A".to_string(),
-                    };
-
-                    let mesh_slabs_bytes = diag
-                        .and_then(|d| {
-                            d.get(MeshAllocatorDiagnosticPlugin::slabs_size_diagnostic_path())
-                        })
-                        .and_then(|d| d.value())
-                        .map(|v| v.max(0.0) as u64);
-                    let mut vram_parts: Vec<String> = Vec::new();
-                    if let (Some(alloc), Some(res)) = (
-                        fps_tracker.cached_vram_alloc_bytes,
-                        fps_tracker.cached_vram_reserved_bytes,
-                    ) {
-                        vram_parts.push(format!(
-                            "Alloc {} / Res {}",
-                            format_bytes_iec(alloc),
-                            format_bytes_iec(res),
-                        ));
-                    }
-                    if let Some(slabs) = mesh_slabs_bytes {
-                        vram_parts.push(format!("MeshSlabs {}", format_bytes_iec(slabs)));
-                    }
-                    if let Some(sys_used) = gpu_metrics.vram_used_bytes {
-                        if let Some(sys_tot) = gpu_metrics.vram_total_bytes {
-                            vram_parts.push(format!(
-                                "Sys {} / {}",
-                                format_bytes_iec(sys_used),
-                                format_bytes_iec(sys_tot),
-                            ));
-                        } else {
-                            vram_parts.push(format!("Sys {}", format_bytes_iec(sys_used)));
-                        }
-                    }
-                    let vram_str = if vram_parts.is_empty() {
-                        "N/A".to_string()
+                    let frame_ms = time.delta_secs_f64() * 1000.0;
+                    let block_x = transform.translation.x.floor() as i32;
+                    let block_y = transform.translation.y.floor() as i32;
+                    let block_z = transform.translation.z.floor() as i32;
+                    let chunk_x = block_x.div_euclid(16);
+                    let chunk_z = block_z.div_euclid(16);
+                    let output = debug.primary_window.single().map_or_else(
+                        |_| "N/A".to_string(),
+                        |window| format!("{}x{}", window.physical_width(), window.physical_height()),
+                    );
+                    let fsr = if settings.0.fsr_mode_enum() == crate::settings::FsrMode::Off {
+                        "Off".to_string()
                     } else {
-                        vram_parts.join(" | ")
+                        format!("{} {}", settings.0.fsr_mode_enum().short_label(), settings.0.fsr_version_enum().label())
                     };
-
-                    let mut tot_opaque = 0usize;
-                    let mut vis_opaque = 0usize;
-                    for vis in &debug.visible_chunks {
-                        tot_opaque += 1;
-                        if vis.get() {
-                            vis_opaque += 1;
-                        }
-                    }
-                    let mut tot_water = 0usize;
-                    let mut vis_water = 0usize;
-                    for vis in &debug.visible_water {
-                        tot_water += 1;
-                        if vis.get() {
-                            vis_water += 1;
-                        }
-                    }
-                    let loaded_chunks = world.0.loaded.len();
-                    let dirty_chunks = world.0.dirty_chunks.len();
-                    let updating_chunks = debug
-                        .streamer
-                        .as_deref()
-                        .map(|s| {
-                            s.pending.len()
-                                + s.rebuilding.len()
-                                + s.ready_count()
-                                + s.ready_rebuild_count()
-                        })
-                        .unwrap_or(0);
-
-                    let day_len = crate::lighting::DAY_LENGTH_SECS;
-                    let phase = day_time.0.rem_euclid(day_len);
-                    let day_tag = if phase < day_len * 0.12 {
-                        "Dawn"
-                    } else if phase < day_len * 0.44 {
-                        "Day"
-                    } else if phase < day_len * 0.56 {
-                        "Dusk"
-                    } else if phase < day_len * 0.94 {
-                        "Night"
-                    } else {
-                        "Dawn"
-                    };
-                    let mins_of_day = ((day_time.0 + 360.0).rem_euclid(day_len)) as u32;
-                    let hour = mins_of_day / 60;
-                    let minute = mins_of_day % 60;
-
-                    let hand_item = inv_state
-                        .inventory
-                        .selected_item()
-                        .map(|s| sanitize_ascii(&display_name(&s.id), 20))
-                        .unwrap_or_else(|| "Empty".to_string());
-                    let shader_lbl = if shader_state.enabled {
-                        shader_state.profile.as_str()
-                    } else {
+                    let shaders = if settings.0.render_engine_mode().uses_raytracing() {
+                        "RT - shaders"
+                    } else if settings.0.active_shader_effects() == 0 {
                         "Off"
-                    };
-                    let fsr_mode_cur = settings.0.fsr_mode_enum();
-                    let fsr_dbg = if fsr_mode_cur == crate::settings::FsrMode::Off {
-                        String::from("Off")
                     } else {
-                        format!(
-                            "{} | selected {} | active {}",
-                            fsr_mode_cur.as_str(),
-                            settings.0.fsr_version_enum().label(),
-                            crate::render_engine::fsr::selection_backend_label(settings.0.fsr_version_enum())
-                        )
+                        shader_state.profile.as_str()
                     };
-
-                    let eng_dbg = crate::render_engine::active_mode().as_str().to_string();
-                    let display_info = primary_monitor
-                        .map(monitor_output_label)
-                        .unwrap_or_else(|| "Unknown".to_string());
-
-                    let weather_str = if weather.is_raining {
-                        format!("Rain {:.0}% wet {:.0}% #{} | Alt+R toggle", weather.intensity*100.0, weather.wetness*100.0, weather.rain_count)
-                    } else if weather.wetness > 0.01 {
-                        format!("Drying {:.0}% puddles | Next {:.0}s | Alt+R", weather.wetness*100.0, weather.next_check_secs())
-                    } else {
-                        format!("Dry | Next rain {:.0}s | Alt+R", weather.next_check_secs())
-                    };
-                    let dbg = format!(
-                        "PalmBeachCraft F3 Debug | {} | Engine: {} | Seed: 0x{:08X}\n\
-                         FPS: {:.0} (avg {:.0}) | Frame: {} | Cap: {} | FSR: {} | Shaders: {}\n\
-                         Primary display: {}\n\
-                         CPU: {} ({}c) | Usage: App {} / Sys {}\n\
-                         RAM: App {} | Sys: {}\n\
-                         GPU: {} ({}) | Usage: {}\n\
-                         VRAM: {}\n\
-                         Weather: {}\n\
-                         Chunks: Vis {}/{} (Water {}/{}) | Loaded {} | Empty markers {} | Updating {} | Dirty {}\n\
-                         XYZ: {:.1} / {:.1} / {:.1} | Chunk: {}, {} | Biome: {} | {:02}:{:02} ({})\n\
-                         HP: {:.0}/20 | Hunger: {:.0}/20 | XP: Lvl {} | Hand: {}",
-                        if settings.0.creative {
-                            "Creative"
-                        } else {
-                            "Survival"
-                        },
-                        eng_dbg,
-                        world.0.seed,
-                        diag_fps,
-                        avg_fps,
-                        frame_ms_str,
+                    let next = format!(
+                        "PALMBEACHCRAFT  /  GAME STATS\n\
+                         FPS  {:.0}  |  AVG 10s  {:.0}\n\
+                         FRAME  {:.2} ms  |  CAP  {}\n\
+                         OUTPUT  {}  |  FSR  {}  |  SHADERS  {}\n\
+                         XYZ  {:.1} / {:.1} / {:.1}\n\
+                         BLOCK  {}, {}, {}  |  CHUNK  {}, {}\n\
+                         CHUNKS  {} loaded",
+                        fps,
+                        fps_tracker.rolling_avg_fps,
+                        frame_ms,
                         settings.0.frame_limit_label(),
-                        fsr_dbg,
-                        shader_lbl,
-                        display_info,
-                        cpu_name,
-                        cores_str,
-                        app_cpu,
-                        sys_cpu,
-                        app_ram,
-                        sys_ram_str,
-                        gpu_name,
-                        gpu_backend,
-                        gpu_usage_str,
-                        vram_str,
-                        weather_str,
-                        vis_opaque,
-                        tot_opaque,
-                        vis_water,
-                        tot_water,
-                        loaded_chunks,
-                        world.0.known_empty.len(),
-                        updating_chunks,
-                        dirty_chunks,
+                        output,
+                        fsr,
+                        shaders,
                         transform.translation.x,
-                        // Współrzędne Y pokazujemy jak w Minecraft (storage − 64).
-                        transform.translation.y - crate::world::MC_Y_OFFSET as f32,
+                        transform.translation.y,
                         transform.translation.z,
-                        wx.div_euclid(16),
-                        wz.div_euclid(16),
-                        biome.name(),
-                        hour,
-                        minute,
-                        day_tag,
-                        player.health,
-                        player.hunger,
-                        player.xp_level,
-                        hand_item,
+                        block_x,
+                        block_y,
+                        block_z,
+                        chunk_x,
+                        chunk_z,
+                        world.0.loaded.len(),
                     );
-                    set_text_if_changed(&mut text, &dbg);
+                    set_text_if_changed(&mut text, &next);
                 } else {
-                    let next = tr(
-                        lang,
-                        "WASD move | LMB mine | RMB place | 1-9 hotbar | E inventory | Esc pause | F3 debug | Hold F3: performance, tap F3 to close",
-                        "WASD ruch | LPM kop | PPM postaw | 1-9 pasek | E ekwipunek | Esc pauza | F3 debug | Przytrzymaj F3: statystyki, F3 zamyka",
-                    );
-                    set_text_if_changed(&mut text, next);
+                    set_text_if_changed(&mut text, "");
                 }
             }
             DynamicText::VillageInfo => {
@@ -5765,6 +5814,9 @@ pub fn refresh_hud(
                     primary_monitor,
                     debug.primary_window.single().ok(),
                     &fps_tracker.performance_frames_ms,
+                    &fps_tracker.performance_fps_history,
+                    &fps_tracker.performance_cpu_history,
+                    &fps_tracker.performance_gpu_history,
                     debug.update_wall_time.last_ms,
                     debug.streamer.as_deref(),
                     benchmark_active,
@@ -5874,7 +5926,11 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, next);
             }
             DynamicText::StoneLabel { key, .. } => {
-                let next = translate_stone_key(key, effective_lang);
+                let next = translate_stone_key(
+                    key,
+                    effective_lang,
+                    opt_view.render_engine_mode().uses_raytracing(),
+                );
                 set_text_if_changed(&mut text, next);
             }
         }
@@ -6122,6 +6178,10 @@ fn option_impact_badge(
         OptionId::AmbientLight => 0,
         OptionId::Gamma => 0,
         OptionId::PbrFormat => 0,
+        OptionId::RtFx(RtFxOption::Bloom) => if s.rt_fx_bloom_enabled { -1 } else { 1 },
+        OptionId::RtFx(RtFxOption::BloomStrength) => if s.rt_fx_bloom_strength > 5 { -1 } else { 0 },
+        OptionId::RtFx(RtFxOption::DepthOfField) => if s.rt_fx_dof_enabled { -2 } else { 1 },
+        OptionId::RtFx(RtFxOption::Tonemapper | RtFxOption::FocusDistance | RtFxOption::ColorGrade) => 0,
         OptionId::ChunkUpdateLimit => match s.chunk_update_limit {
             1 => 1,
             2 => 0,
@@ -6174,7 +6234,8 @@ fn option_impact_badge(
         | OptionId::CloudThreshold
         | OptionId::CausticsThreshold
         | OptionId::CausticsBrightness
-        | OptionId::CausticsSpeed => 0,
+        | OptionId::CausticsSpeed
+        => 0,
         OptionId::SolariPrimary | OptionId::SolariSecondary => {
             let v = if id == OptionId::SolariPrimary { sq.primary } else { sq.secondary };
             match v {
@@ -6436,6 +6497,14 @@ fn format_option_label(
                 s.fsr_version_enum().label()
             )
         }
+        OptionId::AntiLag => {
+            let mode_label = match s.anti_lag_mode() {
+                crate::settings::AntiLagMode::Driver => tr(lang, "Driver", "Sterownik"),
+                crate::settings::AntiLagMode::On => tr(lang, "On", "Wł."),
+                crate::settings::AntiLagMode::Off => tr(lang, "Off", "Wył."),
+            };
+            format!("AMD Anti-Lag: {mode_label}")
+        }
         OptionId::MotionBlur => {
             let suffix = if crate::render_engine::fsr_active_for(s) {
                 " (FSR)"
@@ -6551,6 +6620,43 @@ fn format_option_label(
             tr(lang, "Cloud density threshold", "Prog gestosci"),
             s.cloud_density_threshold
         ),
+        OptionId::RtCloud(option) => match option {
+            RtCloudOption::Enabled => format!("{}: {}", tr(lang, "RT Clouds", "Chmury RT"), if s.rt_clouds_enabled { "ON" } else { "OFF" }),
+            RtCloudOption::BaseHeight => format!("{}: {} m", tr(lang, "RT cloud base", "Podstawa chmur RT"), s.rt_cloud_base),
+            RtCloudOption::TopHeight => format!("{}: {} m", tr(lang, "RT cloud top", "Wierzch chmur RT"), s.rt_cloud_top),
+            RtCloudOption::Density => format!("{}: {}%", tr(lang, "RT cloud density", "Gęstość chmur RT"), s.rt_cloud_density),
+            RtCloudOption::WindSpeed => format!("{}: {}%", tr(lang, "RT cloud wind", "Wiatr chmur RT"), s.rt_cloud_wind_speed),
+            RtCloudOption::ShadowStrength => format!("{}: {}%", tr(lang, "RT cloud shadows", "Cienie chmur RT"), s.rt_cloud_shadow_strength),
+            RtCloudOption::Steps => format!("{}: {}", tr(lang, "RT cloud steps", "Kroki chmur RT"), s.rt_cloud_steps),
+        },
+        OptionId::RtFx(option) => match option {
+            RtFxOption::Tonemapper => format!(
+                "HDR / Tone Map: {}",
+                match s.rt_fx_tonemapper {
+                    crate::settings::RtTonemapper::Aces => "ACES",
+                    crate::settings::RtTonemapper::AgX => "AgX",
+                }
+            ),
+            RtFxOption::Bloom => format!(
+                "RT Bloom: {}",
+                if s.rt_fx_bloom_enabled { "ON" } else { "OFF" }
+            ),
+            RtFxOption::BloomStrength => format!("RT Bloom strength: {}%", s.rt_fx_bloom_strength),
+            RtFxOption::DepthOfField => format!(
+                "RT Depth of field: {}",
+                if s.rt_fx_dof_enabled { "ON" } else { "OFF" }
+            ),
+            RtFxOption::FocusDistance => format!("RT Focus distance: {} m", s.rt_fx_focus_distance),
+            RtFxOption::ColorGrade => {
+                let value = match s.rt_fx_color_grade {
+                    crate::settings::RtColorGrade::Neutral => tr(lang, "Neutral", "Neutralny"),
+                    crate::settings::RtColorGrade::Warm => tr(lang, "Warm film", "Ciepły film"),
+                    crate::settings::RtColorGrade::Cool => tr(lang, "Cool night", "Chłodna noc"),
+                    crate::settings::RtColorGrade::Cinematic => tr(lang, "Cinematic", "Kinowy"),
+                };
+                format!("RT Color grading: {value}")
+            }
+        },
         OptionId::CausticsThreshold => format!(
             "{}: {}%",
             tr(lang, "Caustics threshold", "Prog kaustyki"),
@@ -6591,7 +6697,13 @@ fn format_option_label(
             format!("{}: {state}", tr(lang, en, pl))
         }
         OptionId::ShaderPack => {
-            let st = if s.shaders_enabled { "ON" } else { "OFF" };
+            let st = if s.render_engine_mode().uses_raytracing() {
+                "RT - shaders"
+            } else if s.shaders_enabled {
+                "ON"
+            } else {
+                "OFF"
+            };
             format!(
                 "{}: {st}",
                 tr(lang, "Shaders", "Shadery")
@@ -6768,7 +6880,7 @@ fn translate_label(key: LabelKey, lang: UiLanguage) -> &'static str {
     }
 }
 
-fn translate_stone_key(key: StoneTextKey, lang: UiLanguage) -> &'static str {
+fn translate_stone_key(key: StoneTextKey, lang: UiLanguage, raytracing: bool) -> &'static str {
     match key {
         StoneTextKey::Singleplayer => tr(lang, "Singleplayer", "Tryb jednoosobowy"),
         StoneTextKey::Multiplayer => tr(lang, "Multiplayer", "Tryb wieloosobowy"),
@@ -6785,10 +6897,19 @@ fn translate_stone_key(key: StoneTextKey, lang: UiLanguage) -> &'static str {
         StoneTextKey::JoinServer => tr(lang, "Join Server", "Dolacz do Serwera"),
         StoneTextKey::Cancel => tr(lang, "Cancel", "Anuluj"),
         StoneTextKey::GeneralOptions => tr(lang, "General", "Ogolne"),
-        StoneTextKey::CloudOptions => tr(lang, "Clouds", "Chmury"),
+        StoneTextKey::CloudOptions => {
+            if raytracing { "Raytracing - Clouds" } else { tr(lang, "Clouds", "Chmury") }
+        }
         StoneTextKey::ShaftOptions => tr(lang, "Sun / Moon Shafts", "Promienie"),
-        StoneTextKey::WaterOptions => tr(lang, "Water", "Woda"),
-        StoneTextKey::ShaderOptions => tr(lang, "Shader Settings", "Ustawienia shaderow"),
+        StoneTextKey::WaterOptions => {
+            if raytracing { "Raytracing - Water" } else { tr(lang, "Water", "Woda") }
+        }
+        StoneTextKey::ShaderOptions => {
+            if raytracing { "Raytracing - Shaders" } else { tr(lang, "Shader Settings", "Ustawienia shaderow") }
+        }
+        StoneTextKey::RtFxOptions => {
+            if raytracing { "Raytracing - FX" } else { "RT FX (RT only)" }
+        }
         StoneTextKey::ApplyChanges => tr(lang, "Apply Changes", "Zastosuj Zmiany"),
         StoneTextKey::BackToGame => tr(lang, "Back to Game", "Wroc do Gry"),
         StoneTextKey::SaveWorld => tr(lang, "Save World", "Zapisz Swiat"),
@@ -6854,6 +6975,7 @@ pub struct OptionsAssetParams<'w, 's> {
     hud_sprites: ResMut<'w, HudSpriteAssets>,
     render_assets: ResMut<'w, ChunkRenderAssets>,
     images: ResMut<'w, Assets<Image>>,
+    compressed_image_formats: Res<'w, bevy::image::CompressedImageFormatSupport>,
     materials: ResMut<'w, Assets<crate::shader_pack::VoxelMaterial>>,
     std_materials: ResMut<'w, Assets<StandardMaterial>>,
     music_library: Res<'w, crate::audio::MusicLibrary>,
@@ -7054,6 +7176,7 @@ pub fn options_actions(
                     }
                     OptionId::Fsr => draft.step_fsr_mode(forward),
                     OptionId::FsrVersion => draft.step_fsr_version(forward),
+                    OptionId::AntiLag => draft.step_anti_lag(forward),
                     OptionId::MotionBlur => draft.step_motion_blur(forward),
                     OptionId::Resolution => draft.step_resolution(forward),
                     OptionId::DisplayMode => draft.fullscreen = !draft.fullscreen,
@@ -7109,30 +7232,7 @@ pub fn options_actions(
                                 // Dla Solari RT preset Max = Path Tracing (legacy PT używa starej gałęzi)
                                 let use_pt = pt;
                                 quality.apply_preset(use_pt, next);
-                                // Path Tracing jako wyznacznik mocy — preset Max musi zawierać pełne 7 elementów fotorealizmu:
-                                // GI 5 odbić + Color Bleeding + AO + Reflections + Emissive + Caustics + Volumetria
-                                // Dlatego gdy wybierasz Max na Solari RT, automatycznie włączamy brakujące efekty shaderowe
-                                // i podbijamy profil na Ultra, żeby AO/Caustics/Volumetric nie były wyłączone przez Low/Medium.
-                                if next == 3 && draft.render_engine_mode() == crate::settings::RenderEngineMode::Raytracing {
-                                    use crate::settings::ShaderEffect as E;
-                                    // GI/Color Bleeding/Emissive są już w SolariQuality (8/8/5/Ultra/192)
-                                    // Uzupełniamy AO, Reflections, Caustics, Volumetria dla prawdziwego PT
-                                    let pt_effects = [
-                                        E::AmbientOcclusion, E::Pbr, E::Environment, E::WaterSsr,
-                                        E::Caustics, E::VolumetricFog, E::SunShafts, E::WaterWaves,
-                                        E::WaterDisplacement, E::WaterDepth, E::Wind, E::Stars,
-                                    ];
-                                    for e in pt_effects {
-                                        draft.shader_effects |= e.bit();
-                                    }
-                                    // Profil Ultra = wszystkie cienie/mgły włączone, bez sztucznych cięć Low
-                                    if draft.shader_profile != "Ultra" {
-                                        draft.shader_profile = "Ultra".into();
-                                        draft.shader_profile_custom = false;
-                                    }
-                                    draft.shadows_enabled = true;
-                                    draft.bloom_enabled = true;
-                                }
+
                             }
                             OptionId::SolariDenoiser => {
                                 SolariQuality::step(&mut quality.denoiser, &SolariQuality::DENOISER, forward);
@@ -7216,6 +7316,73 @@ pub fn options_actions(
                         draft.selected_pack = Some(choices[next_idx].clone());
                     }
                     OptionId::ShaderPack => draft.shaders_enabled = !draft.shaders_enabled,
+                    OptionId::RtCloud(option) => match option {
+                        RtCloudOption::Enabled => draft.rt_clouds_enabled = !draft.rt_clouds_enabled,
+                        RtCloudOption::BaseHeight => {
+                            const LEVELS: [u16; 8] = [120, 140, 160, 180, 200, 220, 240, 260];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_cloud_base).unwrap_or(1);
+                            draft.rt_cloud_base = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                            if draft.rt_cloud_top < draft.rt_cloud_base + 16 {
+                                draft.rt_cloud_top = (draft.rt_cloud_base + 16).min(320);
+                            }
+                        }
+                        RtCloudOption::TopHeight => {
+                            const LEVELS: [u16; 8] = [180, 200, 220, 240, 260, 280, 300, 320];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_cloud_top).unwrap_or(2);
+                            let mut next = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                            if next < draft.rt_cloud_base + 16 { next = (draft.rt_cloud_base + 16).min(320); }
+                            draft.rt_cloud_top = next;
+                        }
+                        RtCloudOption::Density => {
+                            const LEVELS: [u8; 8] = [25, 50, 75, 100, 125, 150, 175, 200];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_cloud_density).unwrap_or(3);
+                            draft.rt_cloud_density = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                        }
+                        RtCloudOption::WindSpeed => {
+                            const LEVELS: [u8; 9] = [0, 25, 50, 70, 100, 125, 150, 175, 200];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_cloud_wind_speed).unwrap_or(3);
+                            draft.rt_cloud_wind_speed = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                        }
+                        RtCloudOption::ShadowStrength => {
+                            const LEVELS: [u8; 6] = [0, 20, 40, 55, 75, 100];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_cloud_shadow_strength).unwrap_or(3);
+                            draft.rt_cloud_shadow_strength = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                        }
+                        RtCloudOption::Steps => {
+                            const LEVELS: [u8; 6] = [8, 12, 16, 24, 32, 48];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_cloud_steps).unwrap_or(3);
+                            draft.rt_cloud_steps = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                        }
+                    },
+                    OptionId::RtFx(option) => match option {
+                        RtFxOption::Tonemapper => {
+                            draft.rt_fx_tonemapper = match draft.rt_fx_tonemapper {
+                                crate::settings::RtTonemapper::Aces => crate::settings::RtTonemapper::AgX,
+                                crate::settings::RtTonemapper::AgX => crate::settings::RtTonemapper::Aces,
+                            };
+                        }
+                        RtFxOption::Bloom => draft.rt_fx_bloom_enabled = !draft.rt_fx_bloom_enabled,
+                        RtFxOption::BloomStrength => {
+                            const LEVELS: [u8; 4] = [3, 5, 8, 12];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_fx_bloom_strength).unwrap_or(1);
+                            draft.rt_fx_bloom_strength = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                        }
+                        RtFxOption::DepthOfField => draft.rt_fx_dof_enabled = !draft.rt_fx_dof_enabled,
+                        RtFxOption::FocusDistance => {
+                            const LEVELS: [u8; 7] = [8, 12, 16, 24, 32, 48, 64];
+                            let i = LEVELS.iter().position(|v| *v == draft.rt_fx_focus_distance).unwrap_or(3);
+                            draft.rt_fx_focus_distance = LEVELS[(i + if forward { 1 } else { LEVELS.len() - 1 }) % LEVELS.len()];
+                        }
+                        RtFxOption::ColorGrade => {
+                            use crate::settings::RtColorGrade::*;
+                            draft.rt_fx_color_grade = match (draft.rt_fx_color_grade, forward) {
+                                (Neutral, true) | (Cinematic, false) => Warm,
+                                (Warm, true) | (Neutral, false) => Cool,
+                                (Cool, true) | (Warm, false) => Cinematic,
+                                (Cinematic, true) | (Cool, false) => Neutral,
+                            };
+                        }
+                    },
                     OptionId::CloudVoronoi => {
                         let levels = [0, 14, 28, 50, 75, 100];
                         let index = levels
@@ -7417,6 +7584,7 @@ pub fn options_actions(
                             &mut assets.hud_sprites,
                             &mut assets.render_assets,
                             &mut assets.images,
+                            assets.compressed_image_formats.0,
                             &mut assets.materials,
                             &mut assets.std_materials,
                         );
@@ -7450,6 +7618,7 @@ pub fn options_actions(
                             &mut assets.hud_sprites,
                             &mut assets.render_assets,
                             &mut assets.images,
+                            assets.compressed_image_formats.0,
                             &mut assets.materials,
                             &mut assets.std_materials,
                         );
@@ -7648,11 +7817,14 @@ pub fn main_menu_actions(
                 };
                 let seed = parse_seed(&session.new_world_seed);
                 let meta = save_load::WorldMetadata::new(name, seed, session.new_world_creative);
-                if let Err(err) = save_load::save_world_meta(&meta) {
-                    session.status_message = format!("Could not create world: {err}");
-                    continue;
+                if seed != crate::world::BENCHMARK2_SEED {
+                    if let Err(err) = save_load::save_world_meta(&meta) {
+                        session.status_message = format!("Could not create world: {err}");
+                        continue;
+                    }
                 }
-                session.selected_world_id = Some(meta.id.clone());
+                session.selected_world_id = (seed != crate::world::BENCHMARK2_SEED)
+                    .then(|| meta.id.clone());
                 let next_idx = session.worlds_cache.len() + 2;
                 session.new_world_name = format!("World {next_idx}");
                 crate::enter_world(
@@ -7913,6 +8085,9 @@ fn parse_seed(raw: &str) -> u64 {
     }
     if trimmed.eq_ignore_ascii_case("sky") {
         return crate::world::SKYBLOCK_SEED;
+    }
+    if trimmed.eq_ignore_ascii_case("benchmark2") {
+        return crate::world::BENCHMARK2_SEED;
     }
     if trimmed.eq_ignore_ascii_case("flat") {
         return crate::world::SUPERFLAT_SEED;
@@ -8384,6 +8559,11 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Off [+] — no motion blur; cheapest.\nLow [-] / Medium [-] / High [--] — progressively stronger blur and more samples. High is the most expensive when the effect is active.",
             "Off [+] — bez rozmycia ruchu; najlżej.\nLow [-] / Medium [-] / High [--] — coraz mocniejsze rozmycie i więcej próbek. High kosztuje najwięcej, gdy efekt jest aktywny.",
         ),
+        OptionId::AntiLag => tr(
+            lang,
+            "Vulkan VK_AMD_anti_lag input-to-present pacing.\nDriver — follows AMD Adrenalin driver control.\nOn — forces Anti-Lag active.\nOff — disables Anti-Lag.",
+            "Synchronizacja opóźnienia wejścia przez Vulkan VK_AMD_anti_lag.\nSterownik — podąża za ustawieniem sterownika AMD Adrenalin.\nWł. — wymusza Anti-Lag.\nWył. — wyłącza Anti-Lag.",
+        ),
         OptionId::Resolution => {
             let choices = crate::settings::RESOLUTION_PRESETS.iter()
                 .map(|(w, h)| format!("{w}×{h}"))
@@ -8458,6 +8638,37 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
         OptionId::NextTrack => tr(lang, "Skip to the next music track.", "Przeskakuje do następnego utworu."),
         OptionId::ChunkThreads => tr(lang, "Auto — chooses the worker count from your CPU.\n2 / 4 / 6 / 8 — more workers can load terrain faster but compete with the main thread. Applied at startup.", "Auto — dobiera liczbę wątków do procesora.\n2 / 4 / 6 / 8 — więcej wątków może szybciej wczytywać teren, ale zostawia mniej czasu CPU dla gry. Zmiana działa po restarcie."),
         OptionId::DeferChunkUpdates => tr(lang, "Off — rebuilds are scheduled during loading.\nOn — postpones rebuilds while chunks stream in; can reduce frame spikes, but visible updates may arrive later.", "Off — przebudowy są planowane także podczas wczytywania.\nOn — odracza przebudowy przy wczytywaniu chunków; może zmniejszyć przycięcia, ale teren może odświeżać się później."),
+        OptionId::RtCloud(option) => match option {
+            RtCloudOption::Enabled => tr(lang,
+                "Dedicated Solari RT volumetric clouds. Raster cloud shaders stay disabled in RT mode.",
+                "Osobne chmury wolumetryczne Solari RT. Rastrowe shadery chmur pozostają wyłączone w trybie RT."),
+            RtCloudOption::BaseHeight => tr(lang, "Cloud layer base height in world blocks (120–260 m).", "Wysokość podstawy warstwy chmur w blokach świata (120–260 m)."),
+            RtCloudOption::TopHeight => tr(lang, "Cloud layer top height; stays at least 16 m above the base.", "Górna granica chmur; co najmniej 16 m nad podstawą."),
+            RtCloudOption::Density => tr(lang, "Cloud extinction density (25–200%). Higher density produces thicker clouds and stronger shadows.", "Gęstość ekstynkcji chmur (25–200%). Większa wartość daje grubsze chmury i mocniejsze cienie."),
+            RtCloudOption::WindSpeed => tr(lang, "Cloud advection speed (0–200%). The cloud field moves with world time.", "Prędkość przesuwania chmur (0–200%). Pole chmur porusza się wraz z czasem świata."),
+            RtCloudOption::ShadowStrength => tr(lang, "Strength of the low-resolution cloud transmittance shadow map. Ambient fill is preserved.", "Siła cieni z mapy transmitancji chmur o niskiej rozdzielczości. Światło ambientowe pozostaje."),
+            RtCloudOption::Steps => tr(lang, "Maximum adaptive raymarch steps (8–48). Lower is faster; higher reduces noise and banding.", "Maksymalna liczba adaptacyjnych kroków raymarchingu (8–48). Mniej przyspiesza, więcej ogranicza szum i pasy."),
+        },
+        OptionId::RtFx(option) => match option {
+            RtFxOption::Tonemapper => tr(lang,
+                "HDR output is on in Solari RT. Switch the display transform between ACES and AgX.",
+                "HDR jest włączone w Solari RT. Zmień transformację obrazu między ACES i AgX."),
+            RtFxOption::Bloom => tr(lang,
+                "Subtle HDR highlight bloom. This is separate from raster shader bloom.",
+                "Subtelna poświata jasnych punktów HDR. To osobne ustawienie od bloom w shaderach rastrowych."),
+            RtFxOption::BloomStrength => tr(lang,
+                "Bloom intensity from 3% to 12%; lower values keep highlights restrained.",
+                "Siła bloom od 3% do 12%; niskie wartości ograniczają poświatę."),
+            RtFxOption::DepthOfField => tr(lang,
+                "Optional Gaussian depth of field. It costs GPU time; disabled by default.",
+                "Opcjonalna, gaussowska głębia ostrości. Obciąża GPU; domyślnie wyłączona."),
+            RtFxOption::FocusDistance => tr(lang,
+                "Focus distance in world meters (8–64 m). Used only when RT depth of field is enabled.",
+                "Odległość ostrości w metrach świata (8–64 m). Działa tylko przy włączonej głębi RT."),
+            RtFxOption::ColorGrade => tr(lang,
+                "Choose a subtle neutral, warm, cool or cinematic camera grade for Solari RT only.",
+                "Wybierz subtelny neutralny, ciepły, chłodny lub kinowy grade obrazu tylko dla Solari RT."),
+        },
         OptionId::ShaderEffect(ShaderEffect::SunShafts) => tr(lang, "Off — no light shafts.\n1×–6× — stronger light shafts, not more samples. Use the sample setting to change quality and cost.", "Off — wyłącza promienie.\n1×–6× — wzmacnia smugi, nie zwiększa liczby próbek. Jakość i koszt reguluje opcja próbek."),
         OptionId::ShaderEffect(ShaderEffect::Clouds) => tr(lang,
             "Off [+] — skips volumetric clouds; lighter.\nOn [--] — renders three-dimensional clouds; can noticeably cost GPU time.",
@@ -8549,6 +8760,34 @@ fn top_render_scopes(store: Option<&DiagnosticsStore>, suffix: &str, limit: usiz
         .join(" | ")
 }
 
+fn push_bounded_sample(history: &mut VecDeque<f64>, value: f64, capacity: usize) {
+    if !value.is_finite() || capacity == 0 {
+        return;
+    }
+    if history.len() == capacity {
+        history.pop_front();
+    }
+    history.push_back(value);
+}
+
+fn ascii_history_chart(history: &VecDeque<f64>, max_value: f64) -> String {
+    const LEVELS: &[u8] = b" .:-=+*#%@";
+    const WIDTH: usize = 40;
+    if history.is_empty() || max_value <= 0.0 {
+        return "collecting...".to_string();
+    }
+    history
+        .iter()
+        .skip(history.len().saturating_sub(WIDTH))
+        .map(|value| {
+            let level = ((value.max(0.0) / max_value).clamp(0.0, 1.0)
+                * (LEVELS.len() - 1) as f64)
+                .round() as usize;
+            LEVELS[level] as char
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_advanced_stats_text(
     settings: &GameSettings,
@@ -8556,6 +8795,9 @@ fn build_advanced_stats_text(
     monitor: Option<&bevy::window::Monitor>,
     window: Option<&Window>,
     frame_history: &VecDeque<f64>,
+    fps_history: &VecDeque<f64>,
+    cpu_history: &VecDeque<f64>,
+    gpu_history: &VecDeque<f64>,
     update_wall_ms: Option<f64>,
     streamer: Option<&ChunkStreamer>,
     benchmark_active: bool,
@@ -8577,6 +8819,19 @@ fn build_advanced_stats_text(
                 format!("P99 {p99:.2} ms | max {max:.2} ms | {} frames", frame_history.len()),
             )
         },
+    );
+    let metric_line = |label: &str, history: &VecDeque<f64>, scale: f64| {
+        let current = history
+            .back()
+            .map(|value| format!("{value:>5.1}"))
+            .unwrap_or_else(|| "  N/A".to_string());
+        format!("{label:<4} {current}  [{}]", ascii_history_chart(history, scale))
+    };
+    let performance_history = format!(
+        "RECENT HISTORY  (left=older, right=newer; 0.5 s/sample)\n{}  (0-240 FPS)\n{}  (0-100% app CPU)\n{}  (0-100% GPU busy)",
+        metric_line("FPS", fps_history, 240.0),
+        metric_line("CPU", cpu_history, 100.0),
+        metric_line("GPU", gpu_history, 100.0),
     );
 
     let app_cpu = diagnostics
@@ -8698,7 +8953,9 @@ fn build_advanced_stats_text(
     } else {
         "OFF".to_string()
     };
-    let shader_status = if settings.active_shader_effects() != 0 {
+    let shader_status = if settings.render_engine_mode().uses_raytracing() {
+        "RT - shaders"
+    } else if settings.active_shader_effects() != 0 {
         shader_state.profile.as_str()
     } else {
         "effects off"
@@ -8742,6 +8999,7 @@ fn build_advanced_stats_text(
     format!(
         "{mode}  {frame_summary}\n\
          {frame_tails}\n\
+         {performance_history}\n\
          OUTPUT  {output} | monitor {monitor_mode}\n\
          PRESENT  {present} requested | cap {cap}\n\
          UPDATE  {update_wall} wall (last completed Update)\n\
@@ -8917,6 +9175,7 @@ pub fn sync_menu_visibility(
     inventory_ui: Res<InventoryUiState>,
     settings: Res<RuntimeSettings>,
     benchmark: Res<crate::benchmark::BenchmarkState>,
+    fps_tracker: Res<FpsTracker>,
     mut photo_hud_nodes: Query<(&mut Node, &mut Visibility), With<PhotoModeHud>>,
     mut benchmark_nodes: Query<
         (
@@ -8934,19 +9193,28 @@ pub fn sync_menu_visibility(
         (
             &mut Node,
             &mut Visibility,
-            Option<&LoadingModal>,
-            Option<&MainMenuModal>,
-            Option<&MainMenuTitlePage>,
-            Option<&MainMenuSingleplayerPage>,
-            Option<&MainMenuCreatePage>,
-            Option<&MainMenuNoticePage>,
-            Option<&MainMenuModsPage>,
-            Option<&GameplayHud>,
-            Option<&SurvivalBarsRoot>,
-            Option<&InventoryModal>,
-            Option<&CreativeCatalogPanel>,
-            Option<&PauseModal>,
-            Option<&OptionsModal>,
+            (
+                (
+                    Option<&LoadingModal>,
+                    Option<&MainMenuModal>,
+                    Option<&MainMenuTitlePage>,
+                    Option<&MainMenuSingleplayerPage>,
+                    Option<&MainMenuCreatePage>,
+                    Option<&MainMenuNoticePage>,
+                    Option<&MainMenuModsPage>,
+                ),
+                (
+                    Option<&GameplayHud>,
+                    Option<&F3StatsPanel>,
+                    Option<&SurvivalBarsRoot>,
+                    Option<&InventoryModal>,
+                    Option<&CreativeCatalogPanel>,
+                    Option<&PauseModal>,
+                    Option<&OptionsModal>,
+                    Option<&DynamicText>,
+                    Option<&Text>,
+                ),
+            ),
         ),
         (
             Or<(
@@ -8958,6 +9226,7 @@ pub fn sync_menu_visibility(
                 With<MainMenuNoticePage>,
                 With<MainMenuModsPage>,
                 With<GameplayHud>,
+                With<F3StatsPanel>,
                 With<SurvivalBarsRoot>,
                 With<InventoryModal>,
                 With<CreativeCatalogPanel>,
@@ -8982,19 +9251,28 @@ pub fn sync_menu_visibility(
     for (
         mut node,
         mut visibility,
-        load_m,
-        main_m,
-        title_p,
-        sp_p,
-        create_p,
-        notice_p,
-        mods_p,
-        hud,
-        surv_bars,
-        inv_m,
-        creative_p,
-        pause_m,
-        opts_m,
+        (
+            (
+                load_m,
+                main_m,
+                title_p,
+                sp_p,
+                create_p,
+                notice_p,
+                mods_p,
+            ),
+            (
+                hud,
+                f3_stats,
+                surv_bars,
+                inv_m,
+                creative_p,
+                pause_m,
+                opts_m,
+                dynamic_text,
+                panel_text,
+            ),
+        ),
     ) in &mut nodes
     {
         let show = if session.returning_to_title
@@ -9017,6 +9295,15 @@ pub fn sync_menu_visibility(
             main_menu && !menu.options_open && session.menu_page == MainMenuPage::Multiplayer
         } else if mods_p.is_some() {
             main_menu && !menu.options_open && session.menu_page == MainMenuPage::Mods
+        } else if f3_stats.is_some() {
+            playing
+                && !benchmark.is_active()
+                && fps_tracker.debug_open
+                && !fps_tracker.performance_open
+        } else if matches!(dynamic_text, Some(DynamicText::VillageInfo)) {
+            playing
+                && panel_text
+                    .is_some_and(|text| !text.0.trim().is_empty())
         } else if hud.is_some() {
             playing && !benchmark.is_active()
         } else if surv_bars.is_some() {

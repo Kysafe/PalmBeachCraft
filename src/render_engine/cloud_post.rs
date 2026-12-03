@@ -54,7 +54,10 @@ impl Plugin for CloudPostPlugin {
 struct CloudPipelines {
     view_layout: BindGroupLayoutDescriptor,
     image_layout: BindGroupLayoutDescriptor,
+    temporal_layout: BindGroupLayoutDescriptor,
     integrate: CachedRenderPipelineId,
+    shadow_map: CachedRenderPipelineId,
+    temporal: CachedRenderPipelineId,
     composite: std::collections::HashMap<TextureFormat, CachedRenderPipelineId>,
     vertex: VertexState,
     shader: Handle<bevy::shader::Shader>,
@@ -64,6 +67,14 @@ struct CloudPipelines {
 struct CloudTarget {
     low: CachedTexture,
     shafts: CachedTexture,
+    shadow: CachedTexture,
+    history_a: CachedTexture,
+    history_b: CachedTexture,
+    history_index: bool,
+    history_valid: bool,
+    rt_clouds: bool,
+    rt_cloud_signature: [u32; 6],
+    size: UVec2,
     composite: CachedRenderPipelineId,
 }
 
@@ -92,6 +103,22 @@ fn init(
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+            ),
+        ),
+    );
+    let temporal_layout = BindGroupLayoutDescriptor::new(
+        "cloud temporal reproject images",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
             ),
         ),
     );
@@ -105,10 +132,29 @@ fn init(
         vec![view_layout.clone()],
         &[VOLUME_FORMAT, VOLUME_FORMAT],
     ));
+    let shadow_map = cache.queue_render_pipeline(pipeline(
+        "Solari cloud transmittance shadow map",
+        "cloud_shadow_map",
+        vertex.clone(),
+        shader.clone(),
+        vec![view_layout.clone()],
+        &[VOLUME_FORMAT],
+    ));
+    let temporal = cache.queue_render_pipeline(pipeline(
+        "Solari cloud temporal reprojection",
+        "temporal_reproject",
+        vertex.clone(),
+        shader.clone(),
+        vec![view_layout.clone(), temporal_layout.clone()],
+        &[VOLUME_FORMAT],
+    ));
     commands.insert_resource(CloudPipelines {
         view_layout,
         image_layout,
+        temporal_layout,
         integrate,
+        shadow_map,
+        temporal,
         composite: default(),
         vertex,
         shader,
@@ -152,17 +198,40 @@ fn prepare(
     cache: Res<PipelineCache>,
     mut textures: ResMut<TextureCache>,
     device: Res<RenderDevice>,
-    views: Query<(Entity, &ExtractedView, &SkyUniform, &ViewPrepassTextures)>,
+    views: Query<(
+        Entity,
+        &ExtractedView,
+        &SkyUniform,
+        &ViewPrepassTextures,
+        Option<&CloudTarget>,
+    )>,
 ) {
-    for (entity, view, settings, prepass) in &views {
-        if settings.effects & crate::settings::ShaderEffect::Clouds.bit() == 0
-            || settings.profile_level < 1
-            || prepass.depth_only_view().is_none()
-        {
+    for (entity, view, settings, prepass, existing) in &views {
+        let rt_clouds = settings.rt_cloud_quality.z > 0.5;
+        let raster_clouds = settings.effects & crate::settings::ShaderEffect::Clouds.bit() != 0
+            && settings.profile_level >= 1;
+        if (!rt_clouds && !raster_clouds) || prepass.depth_only_view().is_none() {
             commands.entity(entity).remove::<CloudTarget>();
             continue;
         }
         let format = view.target_format;
+        let half_size = UVec2::new(
+            prepass.size.width.div_ceil(2).max(1),
+            prepass.size.height.div_ceil(2).max(1),
+        );
+        let rt_cloud_signature = [
+            settings.rt_cloud_layer.x.to_bits(),
+            settings.rt_cloud_layer.y.to_bits(),
+            settings.rt_cloud_layer.z.to_bits(),
+            settings.rt_cloud_layer.w.to_bits(),
+            settings.rt_cloud_quality.x.to_bits(),
+            settings.rt_cloud_quality.y.to_bits(),
+        ];
+        let history_is_same_size = existing.is_some_and(|target| {
+            target.size == half_size
+                && target.rt_clouds == rt_clouds
+                && target.rt_cloud_signature == rt_cloud_signature
+        });
         let composite = if let Some(&id) = pipelines.composite.get(&format) {
             id
         } else {
@@ -183,15 +252,17 @@ fn prepare(
         let descriptor = TextureDescriptor {
             label: Some("half-resolution cloud volume"),
             size: Extent3d {
-                width: prepass.size.width.div_ceil(2).max(1),
-                height: prepass.size.height.div_ceil(2).max(1),
+                width: half_size.x,
+                height: half_size.y,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: VOLUME_FORMAT,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         };
         let low = textures.get(&device, descriptor.clone());
@@ -199,12 +270,63 @@ fn prepare(
             &device,
             TextureDescriptor {
                 label: Some("half-resolution shafts"),
-                ..descriptor
+                ..descriptor.clone()
             },
         );
+        let shadow = textures.get(
+            &device,
+            TextureDescriptor {
+                label: Some("Solari cloud transmittance shadow map"),
+                size: Extent3d {
+                    width: if rt_clouds { 64 } else { 1 },
+                    height: if rt_clouds { 64 } else { 1 },
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: VOLUME_FORMAT,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            },
+        );
+        let history_descriptor = TextureDescriptor {
+            label: Some("Solari cloud temporal history"),
+            size: if rt_clouds {
+                Extent3d {
+                    width: half_size.x,
+                    height: half_size.y,
+                    depth_or_array_layers: 1,
+                }
+            } else {
+                Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                }
+            },
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::COPY_DST,
+            ..descriptor.clone()
+        };
+        let history_a = textures.get(&device, history_descriptor.clone());
+        let history_b = textures.get(&device, history_descriptor);
         commands.entity(entity).insert(CloudTarget {
             low,
             shafts,
+            shadow,
+            history_a,
+            history_b,
+            history_index: existing
+                .filter(|_| history_is_same_size)
+                .is_some_and(|target| target.history_index),
+            history_valid: existing
+                .filter(|_| history_is_same_size)
+                .is_some_and(|target| target.history_valid),
+            rt_clouds,
+            rt_cloud_signature,
+            size: half_size,
             composite,
         });
     }
@@ -216,7 +338,7 @@ fn draw(
         &ViewPrepassTextures,
         &ViewUniformOffset,
         &DynamicUniformIndex<SkyUniform>,
-        &CloudTarget,
+        &mut CloudTarget,
     )>,
     pipelines: Res<CloudPipelines>,
     cache: Res<PipelineCache>,
@@ -224,14 +346,25 @@ fn draw(
     sky_uniforms: Res<ComponentUniforms<SkyUniform>>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, offset, index, cloud) = view.into_inner();
-    let (Some(integrate), Some(composite), Some(depth), Some(view_binding), Some(sky_binding)) = (
+    let (target, prepass, offset, index, mut cloud) = view.into_inner();
+    let (
+        Some(integrate),
+        Some(shadow_map),
+        Some(temporal),
+        Some(composite),
+        Some(depth),
+        Some(view_binding),
+        Some(sky_binding),
+    ) = (
         cache.get_render_pipeline(pipelines.integrate),
+        cache.get_render_pipeline(pipelines.shadow_map),
+        cache.get_render_pipeline(pipelines.temporal),
         cache.get_render_pipeline(cloud.composite),
         prepass.depth_only_view(),
         view_uniforms.uniforms.binding(),
         sky_uniforms.uniforms().binding(),
-    ) else {
+    )
+    else {
         return;
     };
     let shared = ctx.render_device().create_bind_group(
@@ -249,14 +382,77 @@ fn draw(
         &offsets,
         None,
     );
+    if cloud.rt_clouds {
+        draw_pass(
+            &mut ctx,
+            "Solari cloud transmittance shadow map",
+            &[&cloud.shadow.default_view],
+            shadow_map,
+            &shared,
+            &offsets,
+            None,
+        );
+    }
+    let mut composite_volume = &cloud.low.default_view;
+    let mut history_update = None;
+    if cloud.rt_clouds {
+        if let Some(motion) = prepass.motion_vectors.as_ref() {
+            let (previous, next) = if cloud.history_index {
+                (&cloud.history_b, &cloud.history_a)
+            } else {
+                (&cloud.history_a, &cloud.history_b)
+            };
+            if cloud.history_valid {
+                let temporal_images = ctx.render_device().create_bind_group(
+                    "cloud temporal history and motion vectors",
+                    &cache.get_bind_group_layout(&pipelines.temporal_layout),
+                    &BindGroupEntries::sequential((
+                        &cloud.low.default_view,
+                        &cloud.shadow.default_view,
+                        &cloud.shafts.default_view,
+                        &cloud.shadow.default_view,
+                        &cloud.low.default_view,
+                        &previous.default_view,
+                        &motion.texture.default_view,
+                    )),
+                );
+                draw_pass(
+                    &mut ctx,
+                    "Solari cloud temporal reprojection",
+                    &[&next.default_view],
+                    temporal,
+                    &shared,
+                    &offsets,
+                    Some(&temporal_images),
+                );
+            } else {
+                ctx.command_encoder().copy_texture_to_texture(
+                    cloud.low.texture.as_image_copy(),
+                    next.texture.as_image_copy(),
+                    Extent3d {
+                        width: cloud.size.x,
+                        height: cloud.size.y,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            history_update = Some((!cloud.history_index, true));
+            composite_volume = &next.default_view;
+        } else {
+            history_update = Some((cloud.history_index, false));
+        }
+    } else if cloud.history_valid {
+        history_update = Some((cloud.history_index, false));
+    }
     let output = target.post_process_write();
     let images = ctx.render_device().create_bind_group(
         "cloud composite images",
         &cache.get_bind_group_layout(&pipelines.image_layout),
         &BindGroupEntries::sequential((
-            &cloud.low.default_view,
+            composite_volume,
             output.source,
             &cloud.shafts.default_view,
+            &cloud.shadow.default_view,
         )),
     );
     draw_pass(
@@ -268,6 +464,10 @@ fn draw(
         &offsets,
         Some(&images),
     );
+    if let Some((history_index, history_valid)) = history_update {
+        cloud.history_index = history_index;
+        cloud.history_valid = history_valid;
+    }
 }
 
 fn draw_pass(

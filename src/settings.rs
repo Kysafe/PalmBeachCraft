@@ -279,6 +279,54 @@ impl MotionBlurMode {
     }
 }
 
+/// AMD Radeon Anti-Lag mode via Vulkan `VK_AMD_anti_lag`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AntiLagMode {
+    #[default]
+    Driver,
+    On,
+    Off,
+}
+
+impl AntiLagMode {
+    pub const ALL: &'static [Self] = &[Self::Driver, Self::On, Self::Off];
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" | "enabled" => Self::On,
+            "off" | "0" | "false" | "disabled" => Self::Off,
+            _ => Self::Driver,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Driver => "Driver",
+            Self::On => "On",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn vk_mode(self) -> u32 {
+        match self {
+            Self::Driver => 0,
+            Self::On => 1,
+            Self::Off => 2,
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        let len = Self::ALL.len();
+        let next = if forward {
+            (idx + 1) % len
+        } else {
+            (idx + len - 1) % len
+        };
+        Self::ALL[next]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GraphicsApi {
     #[default]
@@ -359,12 +407,17 @@ impl RenderEngineMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "rtshadows" | "rt_shadows" | "shadows_rt" | "shadowsrt" | "shadows" => Self::Raster,
             // Nowe nazwy silników: Future+ i Compatibility
-            "future" | "future+" | "futureplus" | "future_plus" | "raster" | "normal" | "normalny" => Self::Raster,
-            "compatibility" | "compat" | "compat+" | "ultra" | "ultraperformance" | "ultra_performance" | "performance" | "fast"
-            | "potato" => Self::UltraPerformance,
+            "future" | "future+" | "futureplus" | "future_plus" | "raster" | "normal"
+            | "normalny" => Self::Raster,
+            "compatibility" | "compat" | "compat+" | "ultra" | "ultraperformance"
+            | "ultra_performance" | "performance" | "fast" | "potato" => Self::UltraPerformance,
             "rt" | "raytracing" | "solari" | "solari_rt" => Self::Raytracing,
             "pt" | "pathtracing" | "path_tracing" | "solari_pt" => Self::Pathtracing,
-            "overdrive" | "pt_overdrive" | "path_tracing_overdrive" | "overdrive_pt" | "cyberpunk" => Self::Overdrive,
+            "overdrive"
+            | "pt_overdrive"
+            | "path_tracing_overdrive"
+            | "overdrive_pt"
+            | "cyberpunk" => Self::Overdrive,
             _ => Self::Raster,
         }
     }
@@ -573,6 +626,22 @@ pub enum PostProcessPreset {
     Current,
     NoAa,
     Minimal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RtTonemapper {
+    Aces,
+    #[default]
+    AgX,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RtColorGrade {
+    #[default]
+    Neutral,
+    Warm,
+    Cool,
+    Cinematic,
 }
 
 impl PostProcessPreset {
@@ -799,6 +868,21 @@ pub struct GameSettings {
     pub cloud_perlin: u8,
     pub cloud_density: u8,
     pub cloud_density_threshold: u8,
+    /// Dedicated volumetric cloud settings used only by the Solari RT renderer.
+    pub rt_clouds_enabled: bool,
+    pub rt_cloud_base: u16,
+    pub rt_cloud_top: u16,
+    pub rt_cloud_density: u8,
+    pub rt_cloud_wind_speed: u8,
+    pub rt_cloud_shadow_strength: u8,
+    pub rt_cloud_steps: u8,
+    /// Dedicated Solari RT display transform and camera effects.
+    pub rt_fx_tonemapper: RtTonemapper,
+    pub rt_fx_bloom_enabled: bool,
+    pub rt_fx_bloom_strength: u8,
+    pub rt_fx_dof_enabled: bool,
+    pub rt_fx_focus_distance: u8,
+    pub rt_fx_color_grade: RtColorGrade,
     /// Rain particle density as a percentage of the default amount; 0 disables visible rain.
     pub rain_density: u8,
     /// Maximum storm cloud darkening at full rain intensity, in percent.
@@ -836,6 +920,8 @@ pub struct GameSettings {
     pub fsr_version: String,
     /// Per-pixel camera motion blur preset ("Off", "Low", "Medium", "High").
     pub motion_blur: String,
+    /// AMD Radeon Anti-Lag mode via `VK_AMD_anti_lag` ("Driver", "On", "Off").
+    pub anti_lag: String,
     /// Graphics backend preference ("Vulkan", "DX12", "OpenGL", "Auto"); applied on restart.
     pub graphics_api: String,
     /// Render engine ("Raster", "UltraPerformance", "Raytracing", or "Pathtracing").
@@ -879,6 +965,19 @@ impl Default for GameSettings {
             cloud_perlin: 28,
             cloud_density: 100,
             cloud_density_threshold: 48,
+            rt_clouds_enabled: true,
+            rt_cloud_base: 220,
+            rt_cloud_top: 300,
+            rt_cloud_density: 100,
+            rt_cloud_wind_speed: 70,
+            rt_cloud_shadow_strength: 55,
+            rt_cloud_steps: 24,
+            rt_fx_tonemapper: RtTonemapper::AgX,
+            rt_fx_bloom_enabled: true,
+            rt_fx_bloom_strength: 5,
+            rt_fx_dof_enabled: false,
+            rt_fx_focus_distance: 24,
+            rt_fx_color_grade: RtColorGrade::Neutral,
             rain_density: 150,
             storm_darkening: 85,
             caustics_threshold: 40,
@@ -908,6 +1007,7 @@ impl Default for GameSettings {
             fsr_mode: "Off".into(),
             fsr_version: "2".into(),
             motion_blur: "Off".into(),
+            anti_lag: "Driver".into(),
             graphics_api: GraphicsApi::available()[0].as_str().into(),
             render_engine: "Raster".into(),
             language: "en".into(),
@@ -945,9 +1045,11 @@ impl GameSettings {
     /// Ignore reserved bits written by older settings files.
     pub fn active_shader_effects(&self) -> u32 {
         if self.shaders_enabled {
-            // Compatibility Mode: no shader effects at all — the voxel shader drops
-            // to a plain textured pass and every post effect stays off.
-            if self.render_engine_mode() == RenderEngineMode::UltraPerformance {
+            // Compatibility and Solari RT modes do not run the raster shader stack.
+            // Keep saved shader settings intact so they resume in Raster.
+            if self.render_engine_mode() == RenderEngineMode::UltraPerformance
+                || self.render_engine_mode().uses_raytracing()
+            {
                 return 0;
             }
             let mask = self.shader_effects & ((1 << ShaderEffect::ALL.len()) - 1);
@@ -976,7 +1078,9 @@ impl GameSettings {
     }
 
     pub fn shader_effect(&self, effect: ShaderEffect) -> bool {
-        if self.render_engine_mode() == RenderEngineMode::UltraPerformance {
+        if self.render_engine_mode() == RenderEngineMode::UltraPerformance
+            || self.render_engine_mode().uses_raytracing()
+        {
             return false;
         }
         if effect == ShaderEffect::SunShafts {
@@ -995,6 +1099,34 @@ impl GameSettings {
         settings.terrain_detail_distance = match settings.terrain_detail_distance {
             0 => 0,
             distance => distance.clamp(2, 32),
+        };
+        settings.rt_cloud_base = settings.rt_cloud_base.clamp(120, 260);
+        settings.rt_cloud_top = settings
+            .rt_cloud_top
+            .clamp(settings.rt_cloud_base.saturating_add(16), 320);
+        settings.rt_cloud_density = settings.rt_cloud_density.clamp(25, 200);
+        settings.rt_cloud_wind_speed = settings.rt_cloud_wind_speed.min(200);
+        settings.rt_cloud_shadow_strength = settings.rt_cloud_shadow_strength.min(100);
+        settings.rt_cloud_steps = match settings.rt_cloud_steps {
+            8 | 12 | 16 | 24 | 32 | 48 => settings.rt_cloud_steps,
+            _ => 24,
+        };
+        settings.rt_fx_bloom_strength = match settings.rt_fx_bloom_strength {
+            3 | 5 | 8 | 12 => settings.rt_fx_bloom_strength,
+            value if value < 4 => 3,
+            value if value < 7 => 5,
+            value if value < 10 => 8,
+            _ => 12,
+        };
+        settings.rt_fx_focus_distance = match settings.rt_fx_focus_distance {
+            8 | 12 | 16 | 24 | 32 | 48 | 64 => settings.rt_fx_focus_distance,
+            value if value < 10 => 8,
+            value if value < 14 => 12,
+            value if value < 20 => 16,
+            value if value < 28 => 24,
+            value if value < 40 => 32,
+            value if value < 56 => 48,
+            _ => 64,
         };
         if settings.shader_effects == u32::MAX {
             settings.shader_effects &= !ShaderEffect::DepthOfField.bit();
@@ -1039,10 +1171,13 @@ impl GameSettings {
         settings.fsr_mode = FsrMode::parse(&settings.fsr_mode).as_str().into();
         settings.fsr_version = FsrVersion::parse(&settings.fsr_version).as_str().into();
         settings.motion_blur = MotionBlurMode::parse(&settings.motion_blur).as_str().into();
+        settings.anti_lag = AntiLagMode::parse(&settings.anti_lag).as_str().into();
         settings.graphics_api = GraphicsApi::parse(&settings.graphics_api).as_str().into();
         // Migracja: stary Pathtracing/Overdrive — staje się Raytracing + preset Max (Path Tracing jako wyznacznik mocy)
         let parsed_engine = RenderEngineMode::parse(&settings.render_engine);
-        if parsed_engine == RenderEngineMode::Pathtracing || parsed_engine == RenderEngineMode::Overdrive {
+        if parsed_engine == RenderEngineMode::Pathtracing
+            || parsed_engine == RenderEngineMode::Overdrive
+        {
             settings.render_engine = RenderEngineMode::Raytracing.as_str().into();
             // Jeśli użytkownik miał PT jako silnik, przenieś jego jakość PT na RT jako Max, jeśli RT było domyślne
             if settings.solari_rt.preset == 0 && settings.solari_pt.preset != 0 {
@@ -1166,6 +1301,14 @@ impl GameSettings {
         self.motion_blur = self.motion_blur_mode().step(forward).as_str().into();
     }
 
+    pub fn anti_lag_mode(&self) -> AntiLagMode {
+        AntiLagMode::parse(&self.anti_lag)
+    }
+
+    pub fn step_anti_lag(&mut self, forward: bool) {
+        self.anti_lag = self.anti_lag_mode().step(forward).as_str().into();
+    }
+
     pub fn graphics_api_enum(&self) -> GraphicsApi {
         GraphicsApi::parse(&self.graphics_api)
     }
@@ -1191,11 +1334,17 @@ impl GameSettings {
     }
 
     pub fn solari_quality(&self, mode: RenderEngineMode) -> SolariQuality {
-        if mode == RenderEngineMode::Pathtracing || mode == RenderEngineMode::Overdrive { self.solari_pt } else { self.solari_rt }
+        if mode == RenderEngineMode::Pathtracing || mode == RenderEngineMode::Overdrive {
+            self.solari_pt
+        } else {
+            self.solari_rt
+        }
     }
 
     pub fn solari_quality_mut(&mut self) -> &mut SolariQuality {
-        if self.render_engine_mode() == RenderEngineMode::Pathtracing || self.render_engine_mode() == RenderEngineMode::Overdrive {
+        if self.render_engine_mode() == RenderEngineMode::Pathtracing
+            || self.render_engine_mode() == RenderEngineMode::Overdrive
+        {
             &mut self.solari_pt
         } else {
             &mut self.solari_rt
@@ -1347,10 +1496,16 @@ mod tests {
 
     #[test]
     fn render_tuning_cycles_in_both_directions() {
-        assert_eq!(PostProcessPreset::Current.step(true), PostProcessPreset::NoAa);
+        assert_eq!(
+            PostProcessPreset::Current.step(true),
+            PostProcessPreset::NoAa
+        );
         assert!(!PostProcessPreset::NoAa.camera_aa());
         assert!(PostProcessPreset::NoAa.camera_cas());
-        assert_eq!(PostProcessPreset::Current.step(false), PostProcessPreset::Minimal);
+        assert_eq!(
+            PostProcessPreset::Current.step(false),
+            PostProcessPreset::Minimal
+        );
         assert!(!PostProcessPreset::Minimal.camera_cas());
 
         assert_eq!(ShadowBudget::Profile.step(true), ShadowBudget::Compact);
@@ -1478,6 +1633,21 @@ mod tests {
         assert_eq!(s.music_album, "Nether");
         s.step_music_album(&albums, true);
         assert_eq!(s.music_album, "All");
+    }
+
+    #[test]
+    fn anti_lag_mode_cycles_and_maps_vk_enum() {
+        let mut s = GameSettings::default();
+        assert_eq!(s.anti_lag_mode(), AntiLagMode::Driver);
+        assert_eq!(s.anti_lag_mode().vk_mode(), 0);
+        s.step_anti_lag(true);
+        assert_eq!(s.anti_lag_mode(), AntiLagMode::On);
+        assert_eq!(s.anti_lag_mode().vk_mode(), 1);
+        s.step_anti_lag(true);
+        assert_eq!(s.anti_lag_mode(), AntiLagMode::Off);
+        assert_eq!(s.anti_lag_mode().vk_mode(), 2);
+        s.step_anti_lag(true);
+        assert_eq!(s.anti_lag_mode(), AntiLagMode::Driver);
     }
 }
 

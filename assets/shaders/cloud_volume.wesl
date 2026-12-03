@@ -55,10 +55,10 @@ fn inverted_voronoi_cloud(p: vec3<f32>, radius: f32, density: f32) -> f32 {
 }
 
 // Controls: Voronoi weight, Perlin detail, density multiplier, density threshold.
-fn cloud_density(p: vec3<f32>, time: f32, controls: vec4<f32>) -> f32 {
-    let h = (p.y - 160.0) / 60.0;
+fn cloud_density_layer(p: vec3<f32>, time: f32, controls: vec4<f32>, base_y: f32, top_y: f32, wind_speed: f32) -> f32 {
+    let h = (p.y - base_y) / max(top_y - base_y, 16.0);
     let envelope = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.65, 1.0, h));
-    let q = (p + vec3<f32>(time * 1.2, 0.0, time * 0.45)) * 0.012;
+    let q = (p + vec3<f32>(time * 1.2 * wind_speed, 0.0, time * 0.45 * wind_speed)) * 0.012;
     let scaled = q * vec3<f32>(2.0, 1.0, 2.0);
     let shape = noise3(scaled) * 0.65 + noise3(scaled * 2.07) * 0.25 + noise3(scaled * 4.1) * 0.10;
     let threshold_shift = controls.w - 0.48;
@@ -98,6 +98,10 @@ fn cloud_density(p: vec3<f32>, time: f32, controls: vec4<f32>) -> f32 {
     let perlin_body = smoothstep(0.43, 0.75, coverage + (shape - 0.5) * 0.30);
     let tower_body = mix(perlin_body, rolls, controls.x);
     return clamp(original_layer + tower_body * clustering * taper * base_cut * 1.35, 0.0, 1.0) * controls.z;
+}
+
+fn cloud_density(p: vec3<f32>, time: f32, controls: vec4<f32>) -> f32 {
+    return cloud_density_layer(p, time, controls, 160.0, 220.0, 1.0);
 }
 
 // Integrate scattering below the cloud base, stopping at the visible surface.

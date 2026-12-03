@@ -119,6 +119,12 @@ fn prepare(
     cache: Res<PipelineCache>,
     views: Query<(Entity, &ExtractedView), With<BslPostSettings>>,
 ) {
+    // Solari produces a different HDR distribution than the raster path. Applying the BSL
+    // display curve to it both alters the RT image and adds a full-resolution pass; leave the
+    // Solari output to the camera's normal display transform instead.
+    if super::rt_active() || super::compatibility_backend() {
+        return;
+    }
     for (entity, view) in &views {
         let format = view.target_format;
         let id = if let Some(id) = pipeline.formats.get(&format) {
@@ -156,6 +162,10 @@ fn draw(
     uniforms: Res<ComponentUniforms<BslPostSettings>>,
     mut ctx: RenderContext,
 ) {
+    // Skip before post_process_write(): bypassing the pass must not swap the view target.
+    if super::rt_active() || super::compatibility_backend() {
+        return;
+    }
     let (target, index, id) = view.into_inner();
     let Some(compiled) = cache.get_render_pipeline(id.0) else {
         return;
