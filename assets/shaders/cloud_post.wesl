@@ -395,7 +395,7 @@ fn rt_puddles(hdr: vec3<f32>, uv: vec2<f32>, depth: f32) -> vec3<f32> {
     let reflect_dir = reflect(view_dir, ripple_normal);
     var reflected = sky.horizon_color.rgb * 0.35;
     var travel = 0.20;
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < 14; i++) {
         let sample_pos = world + reflect_dir * travel;
         let clip = view.clip_from_world * vec4<f32>(sample_pos, 1.0);
         if clip.w <= 0.05 {
@@ -411,10 +411,18 @@ fn rt_puddles(hdr: vec3<f32>, uv: vec2<f32>, depth: f32) -> vec3<f32> {
         }
         let scene_depth = depth_at(sample_uv);
         if scene_depth > 0.00001 && scene_depth >= ray_depth {
-            reflected = textureLoad(scene, pixel(sample_uv, textureDimensions(scene)), 0).rgb;
-            break;
+            // A depth crossing alone can lie far behind an unrelated foreground
+            // surface, stretching bright torches into long false reflections.
+            let hit_world = world_from_depth(sample_uv, scene_depth);
+            let thickness = length(hit_world - sample_pos);
+            if thickness < 0.25 + travel * 0.06 {
+                let edge = min(min(sample_uv.x, 1.0 - sample_uv.x), min(sample_uv.y, 1.0 - sample_uv.y));
+                let hit_color = textureLoad(scene, pixel(sample_uv, textureDimensions(scene)), 0).rgb;
+                reflected = mix(reflected, hit_color, smoothstep(0.0, 0.05, edge));
+                break;
+            }
         }
-        travel = travel * 1.55 + 0.12;
+        travel = travel * 1.35 + 0.10;
     }
 
     let strength = puddle * (0.18 + 0.82 * fresnel) * 0.80;
