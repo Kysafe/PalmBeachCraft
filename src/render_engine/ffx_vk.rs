@@ -47,6 +47,7 @@ mod imp {
     use ash::vk::{self, Handle};
     use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
     use bevy::render::{
+        diagnostic::RecordDiagnostics,
         render_resource::TextureUsages,
         renderer::{
             raw_vulkan_init::{AdditionalVulkanFeatures, RawVulkanInitSettings},
@@ -406,6 +407,7 @@ mod imp {
 
     const FFX_UPSCALER_VERSION: u32 = 0x0100_1002;
     const FFX_API_QUERY_DESC_TYPE_GET_VERSIONS: u64 = 4;
+    const FFX_API_DESC_TYPE_OVERRIDE_VERSION: u64 = 5;
     const FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION: u64 = 6;
     const FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK: u64 = 0x0100_0003;
     const FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE: u64 = 0x0001_0000;
@@ -574,6 +576,13 @@ mod imp {
     }
 
     #[repr(C)]
+    struct FfxOverrideVersion {
+        header: FfxApiHeader,
+        version_id: u64,
+    }
+    const _: () = assert!(std::mem::size_of::<FfxOverrideVersion>() == 24);
+
+    #[repr(C)]
     #[allow(dead_code)]
     struct FfxDispatchDescUpscale {
         header: FfxApiHeader,
@@ -739,7 +748,7 @@ mod imp {
             }
 
             let mut out = Vec::with_capacity(len);
-            for (id, name_ptr) in ids.into_iter().zip(names.into_iter()) {
+            for (id, name_ptr) in ids.into_iter().zip(names.into_iter()).take((count as usize).min(len)) {
                 let name = if name_ptr.is_null() {
                     format!("0x{id:016x}")
                 } else {
@@ -870,7 +879,7 @@ mod imp {
     }
 
     struct FfxRuntimeInner {
-        failed_views: EntityHashMap<(UVec2, UVec2, u32)>,
+        failed_views: EntityHashMap<(UVec2, UVec2, u64)>,
         views: EntityHashMap<FfxViewContext>,
         vk_ctx: VkDeviceContext,
         api: FfxFunctionTable,
@@ -919,19 +928,28 @@ mod imp {
             active_render_size: UVec2,
             upscale_size: UVec2,
             quiet: bool,
-            requested_version: u32,
+            requested_version: u64,
         ) -> Option<FfxViewContext> {
+            // No silent substitution of an unavailable provider. Zero is our
+            // unresolved request sentinel, never forwarded to the SDK.
+            if requested_version == 0 { return None; }
             self.wait_gpu_idle("create_context");
-
             let max_render_size = upscale_size;
             unsafe {
-                #[allow(unused_assignments)]
+                let mut override_desc = FfxOverrideVersion {
+                    header: FfxApiHeader {
+                        type_: FFX_API_DESC_TYPE_OVERRIDE_VERSION,
+                        p_next: ptr::null_mut(),
+                    },
+                    version_id: requested_version,
+                };
                 let mut version_desc = FfxCreateContextDescUpscaleVersion {
                     header: FfxApiHeader {
                         type_: FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION,
-                        p_next: ptr::null_mut(),
+                        p_next: &mut override_desc.header,
                     },
-                    version: requested_version,
+                    // API compatibility version, NOT an opaque provider ID.
+                    version: FFX_UPSCALER_VERSION,
                 };
 
                 let mut backend_desc = FfxCreateBackendVkDesc {
@@ -964,24 +982,8 @@ mod imp {
                 };
 
                 let mut handle: FfxContext = ptr::null_mut();
-                let mut used_version = requested_version;
-                let mut rc =
+                let rc =
                     (self.api.create_context)(&mut handle, &mut create_desc.header, ptr::null());
-                if (rc != FFX_API_RETURN_OK || handle.is_null())
-                    && requested_version != FFX_UPSCALER_VERSION
-                {
-                    warn!(
-                        "PalmBeachFSR: ffxCreateContext 0x{rc:08x} for requested upscaler version 0x{requested_version:08x} — retrying default 0x{FFX_UPSCALER_VERSION:08x}"
-                    );
-                    version_desc.version = FFX_UPSCALER_VERSION;
-                    used_version = FFX_UPSCALER_VERSION;
-                    handle = ptr::null_mut();
-                    rc = (self.api.create_context)(
-                        &mut handle,
-                        &mut create_desc.header,
-                        ptr::null(),
-                    );
-                }
                 if rc != FFX_API_RETURN_OK || handle.is_null() {
                     warn!(
                         "PalmBeachFSR: ffxCreateContext failed with return code 0x{rc:08x} for {:?} -> {:?}",
@@ -1009,6 +1011,12 @@ mod imp {
                     String::from("FSR SDK")
                 };
 
+                let used_version = provider_query.version_id;
+                if used_version != requested_version {
+                    warn!("PalmBeachFSR provider verification failed: requested=0x{requested_version:016x}, actual=0x{used_version:016x}; using spatial fallback");
+                    let _ = (self.api.destroy_context)(&mut handle, ptr::null());
+                    return None;
+                }
                 if !quiet {
                     info!(
                         "PalmBeachFSR created AMD FidelityFX Upscaler context '{}' (render {}x{}, max/output {}x{})",
@@ -1190,7 +1198,7 @@ mod imp {
             let upscale_size = UVec2::splat(PREWARM_DIM);
             let initial_render = UVec2::splat(198);
             let Some(mut temp_ctx) =
-                self.create_view_context(initial_render, upscale_size, true, FFX_UPSCALER_VERSION)
+                self.create_view_context(initial_render, upscale_size, true, self.versions.first().map_or(0, |(id, _)| *id))
             else {
                 return;
             };
@@ -1412,21 +1420,12 @@ mod imp {
             Some((runtime, label))
         }
 
-        /// Mapuje nazwę wersji providera (np. `"2.3.4"`) na id z `ffxQuery(GetVersions)`.
-        /// `None` albo nieznana nazwa ⇒ domyślne id SDK (dotychczasowe zachowanie).
-        pub fn resolve_version_id(&self, name: Option<&str>) -> u32 {
-            let Ok(guard) = self.inner.lock() else {
-                return FFX_UPSCALER_VERSION;
-            };
-            let Some(name) = name else {
-                return FFX_UPSCALER_VERSION;
-            };
-            guard
-                .versions
-                .iter()
-                .find(|(_, n)| n.trim().eq_ignore_ascii_case(name))
-                .and_then(|(id, _)| u32::try_from(*id).ok())
-                .unwrap_or(FFX_UPSCALER_VERSION)
+        /// Resolve an available provider without truncating its opaque 64-bit ID.
+        /// Zero means unavailable; creation is suppressed and spatial fallback is used.
+        pub fn resolve_version_id(&self, name: Option<&str>) -> u64 {
+            let Ok(guard) = self.inner.lock() else { return 0; };
+            name.and_then(|name| super::super::fsr_context_policy::resolve_provider(&guard.versions, name))
+                .unwrap_or(0)
         }
 
         /// Synchronizes `FfxViewContext`s from a single-threaded `ExtractSchedule` exclusive
@@ -1439,7 +1438,7 @@ mod imp {
         ///   destroying in-flight pipelines or overwriting weight upload buffers).
         pub fn sync_views(
             &self,
-            desired_views: &[(Entity, UVec2, UVec2, u32)],
+            desired_views: &[(Entity, UVec2, UVec2, u64)],
             live_cameras: &EntityHashSet,
         ) {
             let _cpu_span = crate::cpu_profile::span("sync_views");
@@ -1722,7 +1721,6 @@ mod imp {
 
             let jitter = view_ctx.last_jitter;
             let reset = view_ctx.pending_reset || inputs.force_reset;
-            view_ctx.pending_reset = false;
 
             // Transition wgpu tracked textures to the exact layouts FFX expects & restores:
             // inputs -> SHADER_READ_ONLY_OPTIMAL (TextureUses::RESOURCE)
@@ -1759,6 +1757,11 @@ mod imp {
                     label: Some("palmbeach_ffx_upscale"),
                 });
 
+            // Timestamp the dedicated SDK command buffer itself. No blocking
+            // readback: Bevy resolves diagnostics asynchronously with other scopes.
+            let diagnostics = render_context.diagnostic_recorder();
+            let recorder = diagnostics.as_deref();
+            let sdk_span = recorder.time_span(&mut ffx_encoder, "ffx_sdk_upscale");
             let mut dispatch_ok = false;
             unsafe {
                 ffx_encoder.as_hal_mut::<Vulkan, _, _>(|hal_encoder| {
@@ -1842,8 +1845,12 @@ mod imp {
                 });
             }
 
+            sdk_span.end(&mut ffx_encoder);
+            // Submit even a failed dispatch's buffer to keep timestamp queries
+            // paired and execute any SDK commands already recorded before failure.
+            render_context.add_command_buffer(ffx_encoder.finish());
             if dispatch_ok {
-                render_context.add_command_buffer(ffx_encoder.finish());
+                view_ctx.pending_reset = false;
             }
             dispatch_ok
         }
