@@ -57,12 +57,19 @@ impl BuiltMesh {
 
     pub(crate) fn prepare_opaque_for(self, solari: bool, rt_bvh: bool) -> PreparedChunkMesh {
         if solari {
-            // Stained glass uses the blended mesh path and screen-space transmission;
-            // this opaque mesh stays fully represented in Solari's TLAS.
-            // Both consumers use identical geometry. Expand greedy rectangles
-            // and generate tangents once, then copy the finished buffers.
+            // Keep vegetation visible in the raster mesh, but omit thin crossed
+            // plant cards from the opaque ray-tracing acceleration structure.
             let primary = self.to_solari_mesh(false);
-            let rt_proxy = (!self.is_empty()).then(|| primary.clone());
+            let rt_proxy = if self.is_empty() {
+                None
+            } else if self.rt_hidden_quads.is_empty() {
+                Some(primary.clone())
+            } else {
+                let filtered = self.to_solari_mesh(true);
+                // An entirely filtered chunk cannot supply a valid BLAS; retain
+                // its original mesh as a fallback rather than dropping the chunk.
+                Some(if filtered.enable_raytracing { filtered } else { primary.clone() })
+            };
             PreparedChunkMesh { primary, rt_proxy }
         } else if rt_bvh {
             let rt_proxy = (!self.is_empty()).then(|| self.to_solari_mesh(true));
@@ -1108,6 +1115,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                                 texture_layout,
                             );
                         } else {
+                            let first_quad = (opaque.positions.len() / 4) as u32;
                             emit_cross_quad(
                                 &mut opaque,
                                 block,
@@ -1119,6 +1127,9 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                                 blk,
                                 texture_layout,
                             );
+                            // Thin alpha-cutout cards otherwise produce disproportionately
+                            // dark, hard ray-traced shadows at grazing sun angles.
+                            opaque.rt_hidden_quads.extend(first_quad..(opaque.positions.len() / 4) as u32);
                         }
                         continue;
                     }
@@ -3007,6 +3018,21 @@ mod rt_tests {
     }
 
     #[test]
+    fn water_ray_proxy_keeps_the_rendered_surface_positions() {
+        use bevy::mesh::VertexAttributeValues;
+        let mut chunk = ChunkData::new(-2, 3);
+        chunk.set(4, 5, 6, Block::flowing_water(4, false));
+        let world = super::super::chunk::VoxelWorld::new(0, Default::default());
+        let water = build_chunk_mesh(&chunk, &world, 64, &BlockTextureLayout::default()).water;
+        let expected = water.positions.clone();
+        let proxy = water.to_solari_mesh(true);
+        let Some(VertexAttributeValues::Float32x3(positions)) = proxy.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("water proxy must have positions");
+        };
+        assert_eq!(positions, &expected);
+    }
+
+    #[test]
     fn diamond_water_spread_produces_smooth_continuous_slopes_and_flow_uvs() {
         let mut world = super::super::chunk::VoxelWorld::new(0, std::collections::BTreeMap::new());
         for cz in -1..=1 {
@@ -3077,6 +3103,23 @@ mod rt_tests {
         assert_eq!(simplified.opaque.positions, rock_only.opaque.positions);
         assert_eq!(simplified.opaque.light_uvs, rock_only.opaque.light_uvs);
         assert_eq!(simplified.opaque.colors, rock_only.opaque.colors);
+    }
+
+    #[test]
+    fn solari_keeps_plants_visible_but_excludes_them_from_ray_proxy() {
+        let mut chunk = ChunkData::new(0, 0);
+        chunk.set(3, 1, 3, Block::STONE);
+        chunk.set(4, 1, 4, Block::FLOWER_RED);
+        let world = super::super::chunk::VoxelWorld::new(0, Default::default());
+        let built = build_chunk_mesh(&chunk, &world, 64, &BlockTextureLayout::default());
+        assert!(!built.opaque.rt_hidden_quads.is_empty());
+        let raster = built.opaque.to_solari_mesh(false);
+        let filtered = built.opaque.to_solari_mesh(true);
+        assert!(filtered.enable_raytracing);
+        assert!(filtered.count_vertices() < raster.count_vertices());
+        let prepared = built.opaque.prepare_opaque_for(true, true);
+        assert_eq!(prepared.primary, raster);
+        assert_eq!(prepared.rt_proxy, Some(filtered));
     }
 
     #[test]

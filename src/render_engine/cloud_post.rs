@@ -1,4 +1,5 @@
 use crate::sky::SkyUniform;
+use super::rain_exposure::RainExposure;
 use bevy::{
     core_pipeline::{
         prepass::ViewPrepassTextures,
@@ -33,7 +34,10 @@ impl Plugin for CloudPostPlugin {
         app.add_plugins((
             ExtractComponentPlugin::<SkyUniform>::default(),
             UniformComponentPlugin::<SkyUniform>::default(),
+            ExtractComponentPlugin::<RainExposure>::default(),
+            UniformComponentPlugin::<RainExposure>::default(),
         ));
+        app.add_systems(Update, super::rain_exposure::update_rain_exposure);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .add_systems(RenderStartup, init)
@@ -92,6 +96,7 @@ fn init(
                 texture_depth_2d(),
                 uniform_buffer::<ViewUniform>(true),
                 uniform_buffer::<SkyUniform>(true),
+                uniform_buffer::<RainExposure>(true),
             ),
         ),
     );
@@ -252,6 +257,11 @@ fn prepare(
             pipelines.composite.insert(format, id);
             id
         };
+        // Reuse the actual textures, not just the history flags: allocating new
+        // ping-pong targets every frame discards the previous frame's history.
+        if history_is_same_size && existing.is_some_and(|target| target.composite == composite) {
+            continue;
+        }
         let descriptor = TextureDescriptor {
             label: Some("half-resolution cloud volume"),
             size: Extent3d {
@@ -321,12 +331,8 @@ fn prepare(
             shadow,
             history_a,
             history_b,
-            history_index: existing
-                .filter(|_| history_is_same_size)
-                .is_some_and(|target| target.history_index),
-            history_valid: existing
-                .filter(|_| history_is_same_size)
-                .is_some_and(|target| target.history_valid),
+            history_index: false,
+            history_valid: false,
             rt_clouds,
             rt_cloud_signature,
             size: half_size,
@@ -341,15 +347,17 @@ fn draw(
         &ViewPrepassTextures,
         &ViewUniformOffset,
         &DynamicUniformIndex<SkyUniform>,
+        &DynamicUniformIndex<RainExposure>,
         &mut CloudTarget,
     )>,
     pipelines: Res<CloudPipelines>,
     cache: Res<PipelineCache>,
     view_uniforms: Res<ViewUniforms>,
     sky_uniforms: Res<ComponentUniforms<SkyUniform>>,
+    rain_uniforms: Res<ComponentUniforms<RainExposure>>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, offset, index, mut cloud) = view.into_inner();
+    let (target, prepass, offset, index, rain_index, mut cloud) = view.into_inner();
     let (
         Some(integrate),
         Some(shadow_map),
@@ -358,6 +366,7 @@ fn draw(
         Some(depth),
         Some(view_binding),
         Some(sky_binding),
+        Some(rain_binding),
     ) = (
         cache.get_render_pipeline(pipelines.integrate),
         cache.get_render_pipeline(pipelines.shadow_map),
@@ -366,6 +375,7 @@ fn draw(
         prepass.depth_only_view(),
         view_uniforms.uniforms.binding(),
         sky_uniforms.uniforms().binding(),
+        rain_uniforms.uniforms().binding(),
     )
     else {
         return;
@@ -373,9 +383,9 @@ fn draw(
     let shared = ctx.render_device().create_bind_group(
         "cloud view",
         &cache.get_bind_group_layout(&pipelines.view_layout),
-        &BindGroupEntries::sequential((depth, view_binding, sky_binding)),
+        &BindGroupEntries::sequential((depth, view_binding, sky_binding, rain_binding)),
     );
-    let offsets = [offset.offset, index.index()];
+    let offsets = [offset.offset, index.index(), rain_index.index()];
     draw_pass(
         &mut ctx,
         "cloud volume integration",

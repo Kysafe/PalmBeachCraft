@@ -24,6 +24,16 @@ struct VoxelShaderUniform {
     lightning: f32,
 }
 
+// UV1.y encodes block light plus a material band: plants +2, leaves +4,
+// ice +8 and glass +12. Limit sway to the two vegetation bands only.
+fn voxel_is_plant_band(value: f32) -> bool {
+    return value > 1.5 && value < 3.5;
+}
+
+fn voxel_is_leaf_band(value: f32) -> bool {
+    return value > 3.5 && value < 7.5;
+}
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(105)
 var animation_metadata_atlas: texture_2d<f32>;
 

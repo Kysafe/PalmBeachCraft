@@ -30,6 +30,11 @@ struct FullscreenInput {
 @group(0) @binding(0) var scene_depth: texture_depth_2d;
 @group(0) @binding(1) var<uniform> view: View;
 @group(0) @binding(2) var<uniform> sky: SkyUniform;
+struct RainExposure {
+    origin: vec4<f32>,
+    heights: array<vec4<f32>, 1024>,
+}
+@group(0) @binding(3) var<uniform> rain_exposure: RainExposure;
 @group(1) @binding(0) var low_volume: texture_2d<f32>;
 @group(1) @binding(1) var scene: texture_2d<f32>;
 @group(1) @binding(2) var low_shafts: texture_2d<f32>;
@@ -56,7 +61,8 @@ struct VolumeOutput {
     @location(1) shafts: vec4<f32>,
 }
 
-// Progressive 8x8 blue-noise rank tile; frame shifts decorrelate ray starts over time.
+// Stable 8x8 sampling pattern. Do not change ray starts every frame: on
+// cameras without motion-vector history that causes visible cloud flicker.
 const BLUE_NOISE_8X8: array<u32, 64> = array<u32, 64>(
     11u, 42u, 4u, 38u, 9u, 62u, 7u, 52u,
     41u, 22u, 45u, 28u, 36u, 23u, 56u, 20u,
@@ -68,11 +74,10 @@ const BLUE_NOISE_8X8: array<u32, 64> = array<u32, 64>(
     40u, 29u, 55u, 25u, 63u, 21u, 33u, 19u,
 );
 
-fn blue_noise_jitter(pixel: vec2<f32>, frame: f32) -> f32 {
-    let frame_index = u32(frame);
+fn blue_noise_jitter(pixel: vec2<f32>) -> f32 {
     let p = vec2<u32>(pixel);
-    let x = (p.x + frame_index * 3u) % 8u;
-    let y = (p.y + frame_index * 5u) % 8u;
+    let x = p.x % 8u;
+    let y = p.y % 8u;
     return (f32(BLUE_NOISE_8X8[y * 8u + x]) + 0.5) / 64.0;
 }
 
@@ -109,7 +114,7 @@ fn integrate_rt_clouds(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32,
 
     let steps = u32(clamp(sky.rt_cloud_quality.x, 8.0, 48.0));
     let nominal_step = (exit_distance - entry) / f32(steps);
-    let jitter = blue_noise_jitter(pixel_pos, floor(sky.time * 30.0));
+    let jitter = blue_noise_jitter(pixel_pos);
     var travel = entry + jitter * nominal_step;
     var transmittance = 1.0;
     var scattered = vec3<f32>(0.0);
@@ -124,9 +129,9 @@ fn integrate_rt_clouds(origin: vec3<f32>, ray: vec3<f32>, surface_distance: f32,
         let p = origin + ray * (travel + ds * 0.5);
         let density = cloud_density_layer(p, sky.time, controls, base_y, top_y, sky.rt_cloud_layer.w);
         if density < 0.012 {
-            // Empty space is cheap: jump over two nominal samples. Density regions keep the fine step.
-            travel += ds * 2.5;
-            i += 1u;
+            // Keep fixed sample spacing even near cloud edges. Skipping ahead
+            // based on a single sample makes thin features pop in and out.
+            travel += ds;
             continue;
         }
 
@@ -286,6 +291,18 @@ fn rt_puddles(hdr: vec3<f32>, uv: vec2<f32>, depth: f32) -> vec3<f32> {
         return hdr;
     }
     let world = world_from_depth(uv, depth);
+    // A world-space column map includes roofs outside the current view. Only
+    // the topmost rain-exposed surface may accumulate a puddle; unknown and
+    // out-of-range columns deliberately stay dry.
+    let column = vec2<i32>(floor(world.xz - rain_exposure.origin.xy));
+    if rain_exposure.origin.z < 0.5 || any(column < vec2<i32>(0)) || any(column >= vec2<i32>(64)) {
+        return hdr;
+    }
+    let column_index = u32(column.y * 64 + column.x);
+    let roof_height = rain_exposure.heights[column_index / 4u][column_index % 4u];
+    if world.y < roof_height - 0.08 {
+        return hdr;
+    }
     let texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(scene));
     let uv_right = uv + vec2<f32>(texel.x, 0.0);
     let uv_left = uv - vec2<f32>(texel.x, 0.0);

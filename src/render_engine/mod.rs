@@ -8,6 +8,7 @@
 mod fsr_context_policy;
 pub mod bsl_post;
 pub mod cloud_post;
+mod rain_exposure;
 pub mod environment_textures;
 pub mod ffx_vk;
 pub mod fsr;
@@ -232,7 +233,10 @@ impl Plugin for RenderEnginePlugin {
                 Update,
                 (
                     solari::reset_camera_history.after(sync_post_settings),
-                    solari::update_sky_environment_light.after(sync_post_settings),
+                    solari::sync_held_rt_light.after(crate::player::update_held_torch_light),
+                    solari::update_sky_environment_light
+                        .after(sync_post_settings)
+                        .after(crate::update_day_night),
                 ),
             );
         }

@@ -1124,13 +1124,19 @@ pub fn update_held_torch_light(
     let Ok((mut light, mut light_tf, mut vis)) = light_query.single_mut() else {
         return;
     };
-    let holding_torch = session.screen == crate::AppScreen::Playing
-        && inv_state
-            .inventory
-            .selected_item()
-            .is_some_and(|stack| stack.id == "torch");
+    let held = inv_state.inventory.selected_item().and_then(|stack| {
+        // Preserve the existing raster torch behavior; RT supports every item
+        // whose placed block emits light, plus a filled lava bucket.
+        let id = stack.id.rsplit(':').next().unwrap_or(&stack.id);
+        if crate::render_engine::rt_active() || id == "torch" {
+            crate::lighting::held_light_profile(&stack.id)
+        } else {
+            None
+        }
+    });
+    let held = if session.screen == crate::AppScreen::Playing { held } else { None };
 
-    if !holding_torch {
+    let Some((level, color)) = held else {
         if light.intensity != 0.0 {
             light.intensity = 0.0;
         }
@@ -1138,9 +1144,11 @@ pub fn update_held_torch_light(
             *vis = Visibility::Hidden;
         }
         return;
-    }
+    };
 
     let Ok(player_tf) = player_query.single() else {
+        light.intensity = 0.0;
+        *vis = Visibility::Hidden;
         return;
     };
 
@@ -1161,9 +1169,9 @@ pub fn update_held_torch_light(
 
     let t = time.elapsed_secs();
     let flicker = 1.0 + (t * 6.7).sin() * 0.035 + (t * 14.3).cos() * 0.02;
-    light.color = Color::srgb(1.0, 0.73, 0.42);
-    light.intensity = 15000.0 * flicker;
-    light.range = 16.0;
+    light.color = Color::srgb(color[0], color[1], color[2]);
+    light.intensity = 15000.0 * (f32::from(level) / 14.0).powi(2) * flicker;
+    light.range = 16.0 * (f32::from(level) / 14.0).sqrt();
     light.radius = 0.25;
     light_tf.translation = light_pos;
     if *vis != Visibility::Inherited {
