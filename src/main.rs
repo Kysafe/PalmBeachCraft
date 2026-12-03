@@ -2422,6 +2422,24 @@ fn overdrive_preset_selected(settings: &GameSettings) -> bool {
             && settings.solari_quality(mode).preset == 3)
 }
 
+// Bevy 0.20.1's transmissive pass ignores MainPassResolutionOverride when
+// transmission steps are nonzero. Its zero-step path honors the override.
+// Use the zero-step environment fallback only while FSR actually scales down.
+fn transmission_steps_for_fsr(fsr_active: bool, fsr_mode: settings::FsrMode) -> usize {
+    if fsr_active && fsr_mode.scale() < 1.0 { 0 } else { 1 }
+}
+
+#[cfg(test)]
+#[test]
+fn scaled_fsr_uses_transmission_viewport_workaround() {
+    use settings::FsrMode;
+    assert_eq!(transmission_steps_for_fsr(false, FsrMode::Quality), 1);
+    assert_eq!(transmission_steps_for_fsr(true, FsrMode::NativeAa), 1);
+    for mode in [FsrMode::UltraQuality, FsrMode::Quality, FsrMode::Balanced, FsrMode::Performance, FsrMode::UltraPerformance] {
+        assert_eq!(transmission_steps_for_fsr(true, mode), 0);
+    }
+}
+
 // Only the selected Pathtracing Overdrive quality preset enables rain puddles.
 fn update_shader_uniforms(
     mut commands: Commands,
@@ -2432,7 +2450,7 @@ fn update_shader_uniforms(
     render_assets: Res<ChunkRenderAssets>,
     mut materials: ResMut<Assets<shader_pack::VoxelMaterial>>,
     mut blooms: Query<&mut Bloom>,
-    cameras: Query<(Entity, Has<bevy::pbr::ScreenSpaceTransmission>), With<Camera3d>>,
+    cameras: Query<(Entity, Option<&bevy::pbr::ScreenSpaceTransmission>), With<Camera3d>>,
     mut last_sun: Local<f32>,
     mut last_water_ssr: Local<Option<bool>>,
     mut last_rt_colored_glass: Local<Option<bool>>,
@@ -2453,7 +2471,12 @@ fn update_shader_uniforms(
         && settings.0.shader_effect(ShaderEffect::WaterSsr)
         && !render_engine::fsr_active_for(&settings.0);
     let rt_mode = render_engine::rt_active();
+    let transmission_steps = transmission_steps_for_fsr(
+        render_engine::fsr_active_for(&settings.0),
+        settings.0.fsr_mode_enum(),
+    );
     let rt_colored_glass = rt_mode
+        && transmission_steps > 0
         && settings
             .0
             .solari_quality(render_engine::active_mode())
@@ -2494,15 +2517,14 @@ fn update_shader_uniforms(
         // Water SSR samples the screen-space transmission texture, which Bevy only
         // populates (and binds as `view_transmission_texture`) when the camera has
         // `ScreenSpaceTransmission`.
-        for (cam_entity, has_transmission) in &cameras {
-            if use_screen_transmission == has_transmission {
-                continue;
-            }
+        for (cam_entity, transmission) in &cameras {
             if use_screen_transmission {
-                commands
-                    .entity(cam_entity)
-                    .insert(bevy::pbr::ScreenSpaceTransmission::default());
-            } else {
+                if transmission.is_none_or(|current| current.steps != transmission_steps) {
+                    let mut config = transmission.cloned().unwrap_or_default();
+                    config.steps = transmission_steps;
+                    commands.entity(cam_entity).insert(config);
+                }
+            } else if transmission.is_some() {
                 commands
                     .entity(cam_entity)
                     .remove::<bevy::pbr::ScreenSpaceTransmission>();
@@ -2523,12 +2545,15 @@ fn update_shader_uniforms(
                 mat.extension.settings.ao_strength = ao_strength;
                 mat.extension.settings.hemisphere_intensity = hemisphere_intensity;
                 mat.extension.settings.profile_level = profile_level;
-                mat.extension.settings.effects =
-                    if mat.extension.settings.is_water != 0 && !use_water_ssr {
-                        effects & !ShaderEffect::WaterSsr.bit()
+                mat.extension.settings.effects = if mat.extension.settings.is_water != 0 {
+                    if transmission_steps > 0 && (use_water_ssr || rt_mode) {
+                        effects | ShaderEffect::WaterSsr.bit()
                     } else {
-                        effects
-                    };
+                        effects & !ShaderEffect::WaterSsr.bit()
+                    }
+                } else {
+                    effects
+                };
                 mat.extension.settings.caustics_threshold =
                     f32::from(settings.0.caustics_threshold.clamp(12, 70)) / 100.0;
                 mat.extension.settings.caustics_brightness =
