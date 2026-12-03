@@ -663,7 +663,7 @@ pub fn reset_camera_history(
 
 /// Solari samples the environment on ray misses, so this controls actual
 /// indirect sky light rather than applying a screen-space brightness lift.
-const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.32;
+const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.46;
 
 fn sky_environment_intensity(key_lux: f32, sun_factor: f32, storm: f32, lightning: f32, ambient: f32) -> f32 {
     // The directional light is already dimmed by the weather system. Avoid
@@ -750,7 +750,9 @@ pub fn update_sky_environment_light(
     z += Vec3::new(0.25, 0.30, 0.50) * lightning;
     let horizon = Color::linear_rgb(h.x, h.y, h.z);
     let zenith = Color::linear_rgb(z.x, z.y, z.z);
-    let ground = Color::linear_rgb(h.x * 0.30, h.y * 0.30, h.z * 0.34);
+    // The lower hemisphere represents soft ground bounce, not an unoccluded
+    // ambient term: Solari still traces visibility before reaching this map.
+    let ground = Color::linear_rgb(h.x * 0.42, h.y * 0.42, h.z * 0.46);
 
     let key_illuminance = lights.iter().map(|l| l.illuminance).fold(0.0_f32, f32::max);
     let intensity = sky_environment_intensity(key_illuminance, sun_factor, storm, lightning, ambient);
@@ -771,7 +773,7 @@ mod sky_fill_tests {
         let clear = sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 1.0);
         let storm = sky_environment_intensity(8000.0 * (1.0 - 0.85 * 0.78), 1.0, 0.85, 0.0, 1.0);
         let night = sky_environment_intensity(95.0, 0.0, 0.0, 0.0, 1.0);
-        assert!(clear > 8000.0 * 0.18);
+        assert!(clear > 8000.0 * 0.40);
         assert!(storm < clear * 0.6);
         assert!(night < clear * 0.05);
         assert_eq!(sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 0.0), 0.0);

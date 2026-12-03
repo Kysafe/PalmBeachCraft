@@ -995,7 +995,7 @@ fn main() {
             (
                 sky::update_sky_dome,
                 update_shader_uniforms.after(weather::update_weather),
-                sync_quality_profile,
+                sync_quality_profile.after(render_engine::RenderEngineSyncSet),
                 sync_window_settings,
                 quick_save_shortcut,
                 stream_chunks
@@ -1256,6 +1256,11 @@ fn setup(
         shadow_cascade_builder(&settings.0, shader_state.profile).build(),
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.9, -0.7, 0.0)),
     ));
+    if render_engine::rt_active() {
+        // Solari samples this angular diameter as an area light. A 0.04 rad
+        // diameter gives a 0.02 rad radius and softer distance-dependent penumbrae.
+        sun.insert(bevy::light::SunDisk { angular_size: RT_SUN_ANGULAR_DIAMETER, intensity: 1.0 });
+    }
     if sun_shadows
         && !fsr_active
         && settings.0.shader_effect(ShaderEffect::SunShafts)
@@ -2563,6 +2568,9 @@ fn update_shader_uniforms(
     }
 }
 
+/// Diameter in radians; Solari's directional-light sampler uses half as its cone radius.
+const RT_SUN_ANGULAR_DIAMETER: f32 = 0.04;
+
 fn shadow_layout(
     settings: &GameSettings,
     profile: shader_pack::ShaderProfile,
@@ -2928,6 +2936,11 @@ fn sync_quality_profile(
         // cases Bevy's cascade raster shadow maps stay off.
         light.shadow_maps_enabled = sun_shadows;
         let mut ec = commands.entity(sun_entity);
+        if render_engine::rt_active() {
+            ec.insert(bevy::light::SunDisk { angular_size: RT_SUN_ANGULAR_DIAMETER, intensity: 1.0 });
+        } else {
+            ec.remove::<bevy::light::SunDisk>();
+        }
         // Sync cascade layout with the selected raster shadow budget.
         ec.insert(shadow_cascade_builder(&settings.0, shader_state.profile).build());
         if sun_shadows
