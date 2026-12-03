@@ -342,7 +342,7 @@ fn sync_ffx_contexts(world: &mut World) {
     let live_cameras: EntityHashSet = cam_query.iter(world).collect();
 
     let mut fsr_query = world.query::<(Entity, &ExtractedCamera, &ExtractedView, &FsrUpscale)>();
-    let desired_views: Vec<(Entity, UVec2, UVec2, u32)> = fsr_query
+    let desired_views: Vec<(Entity, UVec2, UVec2, u64)> = fsr_query
         .iter(world)
         .filter_map(|(entity, camera, view, fsr)| {
             if !fsr.temporal_ffx {
@@ -410,19 +410,21 @@ fn prepare_fsr_view(
         }
 
         #[cfg(target_os = "windows")]
-        if use_temporal_ffx {
-            if let Some(runtime) = ffx_runtime.as_deref() {
-                if let Some((jitter, _provider_name)) =
-                    runtime.prepare_view_jitter(entity, render_size, target_size)
-                {
-                    if let Some(mut tj) = temporal_jitter {
-                        tj.offset = jitter;
-                    } else {
-                        commands
-                            .entity(entity)
-                            .insert(TemporalJitter { offset: jitter });
-                    }
-                }
+        {
+            // Missing/unavailable provider means spatial rendering, not temporal
+            // reconstruction. Never leave a previous provider's jitter on camera.
+            let jitter = if use_temporal_ffx {
+                ffx_runtime.as_deref()
+                    .and_then(|runtime| runtime.prepare_view_jitter(entity, render_size, target_size))
+                    .map(|(jitter, _)| jitter)
+                    .unwrap_or(Vec2::ZERO)
+            } else {
+                Vec2::ZERO
+            };
+            if let Some(mut tj) = temporal_jitter {
+                tj.offset = jitter;
+            } else if use_temporal_ffx {
+                commands.entity(entity).insert(TemporalJitter { offset: jitter });
             }
         }
         #[cfg(not(target_os = "windows"))]

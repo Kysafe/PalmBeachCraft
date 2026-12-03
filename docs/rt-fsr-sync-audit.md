@@ -156,3 +156,58 @@ views, as before; it describes the most recently reporting view.
 Added pure label regression tests for selection changes and fallback identity.
 Tree-sitter syntax and `git diff --check` passed; cargo tests and Windows visual
 checks remain unexecuted because this workspace has no Rust toolchain.
+
+## Provider ABI correction and SDK GPU measurement
+
+Follow-up audit against AMD's public headers found a concrete API integration bug:
+`ffxCreateContextDescUpscaleVersion.version` is the **32-bit API compatibility
+version** (4.1.2 packed as `0x01001002`), not the provider ID returned by
+`ffxQueryDescGetVersions`. The old code truncated those opaque 64-bit IDs and
+placed them in that API-version field. Retrying the API constant then selected
+the default provider, explaining why menu choices did not reliably select it.
+
+The creation chain now includes `ffxOverrideVersion` (descriptor type 5) with the
+untruncated 64-bit provider ID; the separate API version remains fixed. Query the
+created context and verify its actual ID before accepting it. Provider display
+names are matched on complete numeric version tokens, including prefixed names.
+Missing versions and failed/incorrect overrides use the labeled spatial fallback,
+not a silently substituted temporal provider. Context failure suppression remains;
+zero (unresolved request sentinel) never reaches the SDK or drains the GPU. Clear
+camera jitter when there is no usable temporal context. DLLs must actually expose
+the requested version: this patch cannot manufacture an absent FSR 2/3 provider.
+
+This supersedes the earlier default-provider fallback policy in this document.
+Existing provider-cache tests describe the identity helper; runtime selection now
+requires an exact verified provider ID.
+
+Header references (AMD SDK main inspected 2026-12-02):
+- https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/api/include/ffx_api.h
+  (`ffxOverrideVersion`, `ffxQueryDescGetVersions`, `ffxQueryGetProviderVersion`)
+- https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/upscalers/include/ffx_upscale.h
+  (`ffxCreateContextDescUpscaleVersion`, API version 4.1.2)
+
+For the measured ~13 ms temporal/spatial difference, no speculative GPU safety
+barriers were removed. Correct provider selection prevents accidentally running
+the default provider when a different available provider was chosen, but does
+not prove a speedup. Added `ffx_sdk_upscale` GPU timestamps inside the dedicated
+SDK command buffer, enclosing dispatch commands and its output memory barrier.
+Bevy resolves these asynchronously; no new GPU-idle wait or blocking readback.
+On an SDK error the buffer is still submitted with paired timestamp writes and
+any partially encoded commands, followed by the existing spatial fallback.
+Successful dispatch, rather than attempting dispatch, now clears pending history
+reset. Existing CPU dispatch/lock spans and explicit wait logs remain available.
+
+Benchmark reports add SDK-scope average/p99/peak and delivered sample count,
+using fresh, deduplicated asynchronous diagnostic measurements. N/A means no
+samples, not zero SDK cost; timestamps depend on adapter/diagnostic support and
+query budget. They are not frame-paired CPU measurements. The historical GPU
+scope sum may now include this new scope and must NOT be compared blindly with
+older sums. Benchmark scenes/routes and durations are unchanged.
+
+Validation: Rust files parsed with tree-sitter, diff whitespace checked. Added
+resolver regression test preserving IDs above 32 bits and rejecting partial or
+unavailable version matches. No Rust compiler or Windows GPU runtime is available;
+compilation, tests, driver ABI behavior and performance remain to be verified.
+Recommended first check: FSR 3 Balanced logs must either identify the real 3.1.6
+provider or explicitly report spatial fallback; never silently identify 4.1.2 as
+successful FSR 3. Then compare SDK GPU scope with frame times and ffx-wait logs.
