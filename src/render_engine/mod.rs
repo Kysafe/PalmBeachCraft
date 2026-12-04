@@ -118,14 +118,19 @@ pub(crate) fn lightweight_terrain_for(settings: &GameSettings) -> bool {
 }
 
 pub fn fsr_active_for(settings: &GameSettings) -> bool {
-    let mode = settings.fsr_mode_enum();
-    if mode == FsrMode::Off {
-        return false;
-    }
-    if settings.render_engine_mode() == RenderEngineMode::UltraPerformance || compatibility_backend() {
-        settings.fsr_version_enum() == FsrVersion::V1
+    settings.fsr_mode_enum() != FsrMode::Off
+        && settings.render_engine_mode() != RenderEngineMode::UltraPerformance
+        && !compatibility_backend()
+}
+
+fn camera_color_texture_usages(mode: RenderEngineMode, ffx_temporal: bool) -> CameraMainTextureUsages {
+    let usages = CameraMainTextureUsages::default();
+    // Solari and the native temporal upscaler write the color target from compute.
+    // Raster passes can keep it as a render attachment and sampled texture.
+    if !compatibility_backend() && (mode.uses_solari_gi() || ffx_temporal) {
+        usages.with(TextureUsages::STORAGE_BINDING)
     } else {
-        true
+        usages
     }
 }
 
@@ -143,6 +148,17 @@ pub(crate) fn timestamped_gpu_span_ms(diagnostics: &bevy::diagnostic::Diagnostic
         .sum()
 }
 
+pub(crate) fn raster_motion_blur(
+    settings: &GameSettings,
+    mode: RenderEngineMode,
+    use_fsr: bool,
+) -> bool {
+    mode == RenderEngineMode::Raster
+        && !use_fsr
+        && settings.post_process_preset != crate::settings::PostProcessPreset::Minimal
+        && settings.motion_blur_mode() != crate::settings::MotionBlurMode::Off
+}
+
 fn needs_depth_prepass(
     settings: &GameSettings,
     mode: RenderEngineMode,
@@ -152,7 +168,7 @@ fn needs_depth_prepass(
         return true;
     }
 
-    if !settings.shaders_enabled {
+    if settings.active_shader_effects() == 0 {
         return false;
     }
 
@@ -161,9 +177,7 @@ fn needs_depth_prepass(
         || (!fsr_active
             && (settings.shader_effect(ShaderEffect::WaterSsr)
                 || settings.shader_effect(ShaderEffect::VolumetricFog)
-                || settings.shader_effect(ShaderEffect::DepthOfField)
-                || (mode != RenderEngineMode::UltraPerformance
-                    && settings.motion_blur_mode() != crate::settings::MotionBlurMode::Off)))
+                || settings.shader_effect(ShaderEffect::DepthOfField)))
 }
 
 pub struct RenderEnginePlugin;
@@ -178,7 +192,7 @@ impl Plugin for RenderEnginePlugin {
             fsr::FsrUpscalePlugin,
         ));
         // Opt-in A/B switch for measuring the full-screen BSL display transform.
-        // Normal gameplay keeps the pass enabled; setting PBC_BSL_POST=0 omits it
+        // Setting PBC_BSL_POST=0 omits the pass entirely
         // at startup so the benchmark can isolate its cost without live hot-unload.
         if std::env::var("PBC_BSL_POST").as_deref() != Ok("0") {
             app.add_plugins(bsl_post::BslPostPlugin);
@@ -227,7 +241,9 @@ impl Plugin for RenderEnginePlugin {
             app.insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::forward());
             app.add_systems(
                 PostUpdate,
-                solari::sync_chunks.before(bevy::transform::TransformSystems::Propagate),
+                (solari::sync_chunks, solari::sync_rt_scene)
+                    .chain()
+                    .before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(
                 Update,
@@ -396,9 +412,7 @@ pub fn configure_camera(camera: &mut EntityCommands, settings: &GameSettings) {
     let ffx_temporal =
         use_fsr && fsr::ffx_active() && settings.fsr_version_enum() != FsrVersion::V1;
 
-    if !compatibility_backend() {
-        camera.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
-    }
+    camera.insert(camera_color_texture_usages(mode, ffx_temporal));
     if needs_depth_prepass(settings, mode, ffx_temporal) {
         camera.insert(DepthPrepass);
     } else {
@@ -566,14 +580,17 @@ fn sync_post_settings(
     let camera_aa = eff_mode != RenderEngineMode::UltraPerformance && settings.0.post_process_preset.camera_aa();
     let want_taa = camera_aa && eff_mode.uses_solari_gi() && aa == "taa" && !use_fsr;
     let want_smaa = camera_aa && aa != "off" && !want_taa && !use_fsr;
-    let need_mv_prepass = ffx_temporal || eff_mode.uses_solari_gi();
-    let shaders_on = settings.0.active_shader_effects() != 0;
+    let need_mv_prepass =
+        ffx_temporal || eff_mode.uses_solari_gi() || raster_motion_blur(&settings.0, eff_mode, use_fsr);
+    let shader_effects = settings.0.active_shader_effects();
+    let shaders_on = shader_effects != 0;
 
     for (entity, mut post, cas, mut fsr, mut bloom, mut tonemapping, mut color_grading,
         mut dof, has_jitter, has_smaa, rt_cam_data) in &mut cameras {
         post.exposure = exposure;
         post.gamma = gamma;
         post.saturation = saturation;
+        post.shader_effects = shader_effects;
         post.vignette = if shaders_on && settings.0.shader_effect(ShaderEffect::Vignette) {
             1.06
         } else {
@@ -661,9 +678,7 @@ fn sync_post_settings(
         }
 
         let mut ec = commands.entity(entity);
-        if !compatibility_backend() {
-            ec.insert(CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING));
-        }
+        ec.insert(camera_color_texture_usages(eff_mode, ffx_temporal));
 
         #[cfg(feature = "solari")]
         {
@@ -671,11 +686,7 @@ fn sync_post_settings(
             if eff_mode.uses_solari_gi() {
                 let target_solari = solari::solari_lighting_for(eff_mode, settings.0.solari_quality(eff_mode));
                 if let Some(mut existing_solari) = solari_opt {
-                    if rt_changed
-                        || existing_solari.max_bounces != target_solari.max_bounces
-                        || existing_solari.primary_di_samples != target_solari.primary_di_samples
-                        || existing_solari.secondary_di_samples != target_solari.secondary_di_samples
-                    {
+                    if rt_changed || solari::solari_quality_changed(&existing_solari, &target_solari) {
                         *existing_solari = target_solari;
                     }
                 } else {

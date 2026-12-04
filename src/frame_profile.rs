@@ -10,6 +10,31 @@ use std::time::Instant;
 
 pub struct FrameProfilePlugin;
 
+pub fn log_plugin() -> bevy::log::LogPlugin {
+    #[cfg(feature = "frame_profile")]
+    if render_split::enabled() {
+        return render_split::log_plugin();
+    }
+    bevy::log::LogPlugin::default()
+}
+
+#[cfg(feature = "frame_profile")]
+mod render_split;
+
+#[cfg(feature = "frame_profile")]
+mod frame_stages;
+
+pub fn configure_comparison(app: &mut App) {
+    #[cfg(feature = "frame_profile")]
+    if render_split::enabled() && std::env::var("PBC_PROFILE_CLEAR_WEATHER").as_deref() == Ok("1") {
+        app.world_mut()
+            .resource_mut::<crate::weather::WeatherState>()
+            .set_frozen_clear(true);
+    }
+    #[cfg(not(feature = "frame_profile"))]
+    let _ = app;
+}
+
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct BeforePost;
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,6 +75,11 @@ impl Plugin for FrameProfilePlugin {
             return;
         }
         app.add_systems(Last, log_sync_audit);
+        #[cfg(feature = "frame_profile")]
+        if render_split::enabled() {
+            render_split::install(app);
+            frame_stages::install(app);
+        }
         // Do not serialize render sets merely by enabling ordinary CPU profiling.
         // This matters when diagnosing missing CPU/GPU overlap.
         if std::env::var("PBC_PROFILE_RENDER_BARRIERS").as_deref() != Ok("1") {

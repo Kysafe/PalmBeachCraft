@@ -639,8 +639,6 @@ pub struct InventoryModal;
 pub struct CreativeCatalogPanel;
 
 #[derive(Component)]
-pub struct InventoryWorkspace;
-#[derive(Component)]
 pub struct CompactInventoryCard;
 #[derive(Component)]
 pub struct InventoryCatalogToggle;
@@ -1063,7 +1061,7 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
             "Borderless fullscreen uses the primary display resolution.",
             "Pełny ekran bez ramek używa rozdzielczości głównego monitora."));
     }
-    if compatibility && matches!(id, FsrVersion | Shadows | Bloom | MotionBlur
+    if compatibility && matches!(id, Fsr | FsrVersion | Shadows | Bloom | MotionBlur
         | ShaderPack | ShaderProfile | PbrFormat | TerrainLighting | PostProcessPreset
         | ShadowBudget | ShaderEffect(_) | CloudVoronoi | CloudPerlin | CloudDensity
         | CloudThreshold | SunshaftsSamples | SunshaftsBlur | CausticsThreshold
@@ -1104,6 +1102,13 @@ pub(crate) fn option_disabled_reason(id: OptionId, s: &GameSettings) -> Option<&
         return Some(tr(lang,
             "Disabled while FSR is active (FSR handles upscaling/AA).",
             "Wyłączone, gdy aktywny jest FSR (FSR przejmuje skalowanie/wygładzanie)."));
+    }
+    if id == MotionBlur && s.post_process_preset == crate::settings::PostProcessPreset::Minimal {
+        return Some(tr(
+            lang,
+            "The Minimal post-processing preset disables motion blur.",
+            "Preset postprocessingu Minimal wyłącza rozmycie ruchu.",
+        ));
     }
     if matches!(id, SolariPrimary | SolariSecondary | SolariBounces | SolariRestir | SolariWorldCache | SolariGiDistance | SolariRtShadows | SolariRtReflections | SolariColoredGlass | SolariDenoiser | SolariPreset)
         && (!mode.uses_solari_gi() || !crate::render_engine::rt_hardware_supported()) {
@@ -1197,32 +1202,11 @@ pub struct CatalogFilterCache {
 pub fn setup_ui(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
-    icons: Res<ItemIconAssets>,
     hud_sprites: Res<HudSpriteAssets>,
-    inv: Res<InventoryState>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    ui_scale: Res<UiScale>,
 ) {
     commands.init_resource::<CreativeHoverState>();
     commands.init_resource::<InventoryUiState>();
     commands.init_resource::<CatalogFilterCache>();
-    let (logical_width, logical_height) = windows
-        .single()
-        .map(|window| {
-            let factor = ui_scale.0.max(0.01);
-            (window.width() / factor, window.height() / factor)
-        })
-        .unwrap_or((1280.0, 720.0));
-    let dock_width = crate::inventory_layout::inventory_layout(
-        logical_width,
-        logical_height,
-        false,
-    )
-    .dock_width;
-    let catalog_columns = (((dock_width - 28.0 + 3.0) / 43.0).floor() as usize).max(1);
-    let catalog_pool_rows = (((logical_height - 170.0).max(0.0) / 43.0).ceil() as usize + 4)
-        .clamp(6, all_creative_items().len().div_ceil(catalog_columns));
-    let catalog_pool_size = catalog_pool_rows * catalog_columns;
     let splash_lines = [
         "Also try Minecraft",
         "Forgive me, Microsoft",
@@ -1600,7 +1584,76 @@ pub fn setup_ui(
             });
         });
 
-    // 5. Inventory & Creative All-Items Modal (E, styled after image-4.png)
+    setup_menu_overlays(&mut commands, &asset_server, splash_text);
+}
+
+#[derive(Default)]
+pub(super) struct InventoryScroll {
+    card: Vec2,
+    catalog: Vec2,
+}
+
+pub fn sync_inventory_overlay(
+    mut commands: Commands,
+    inventory: Res<InventoryState>,
+    icons: Res<ItemIconAssets>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
+    overlay: Query<Entity, With<InventoryModal>>,
+    card: Query<&ScrollPosition, With<CompactInventoryCard>>,
+    catalog: Query<&ScrollPosition, With<CreativeCatalogScroll>>,
+    mut saved_scroll: Local<InventoryScroll>,
+    mut filter_cache: ResMut<CatalogFilterCache>,
+) {
+    match (inventory.open, overlay.single()) {
+        (true, Err(_)) => {
+            filter_cache.last_first_row = None;
+            spawn_inventory_overlay(
+                &mut commands,
+                &inventory,
+                &icons,
+                windows.single().ok(),
+                &ui_scale,
+                &saved_scroll,
+            );
+        }
+        (false, Ok(entity)) => {
+            if let Ok(position) = card.single() {
+                saved_scroll.card = position.0;
+            }
+            if let Ok(position) = catalog.single() {
+                saved_scroll.catalog = position.0;
+            }
+            commands.entity(entity).despawn();
+        }
+        _ => {}
+    }
+}
+
+fn spawn_inventory_overlay(
+    commands: &mut Commands,
+    inv: &InventoryState,
+    icons: &ItemIconAssets,
+    window: Option<&Window>,
+    ui_scale: &UiScale,
+    scroll: &InventoryScroll,
+) {
+    let (logical_width, logical_height) = window
+        .map(|window| {
+            let factor = ui_scale.0.max(0.01);
+            (window.width() / factor, window.height() / factor)
+        })
+        .unwrap_or((1280.0, 720.0));
+    let dock_width = crate::inventory_layout::inventory_layout(
+        logical_width,
+        logical_height,
+    )
+    .dock_width;
+    let catalog_columns = (((dock_width - 28.0 + 3.0) / 43.0).floor() as usize).max(1);
+    let catalog_pool_rows = (((logical_height - 170.0).max(0.0) / 43.0).ceil() as usize + 4)
+        .max(6)
+        .min(all_creative_items().len().div_ceil(catalog_columns));
+    let catalog_pool_size = catalog_pool_rows * catalog_columns;
     commands
         .spawn((
             InventoryModal,
@@ -1684,18 +1737,18 @@ pub fn setup_ui(
                     ..default()
                 }, Pickable::IGNORE))
                 .with_children(|both| {
-                    // Center the compact card in the space left of the right dock.
-                    both.spawn((InventoryWorkspace, Pickable::IGNORE, Node {
+                    // The item catalog is a sibling of this centered workspace.
+                    both.spawn((Pickable::IGNORE, Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(0.0), right: Val::Px(0.0),
-                        top: Val::Px(64.0), bottom: Val::Px(48.0),
+                        top: Val::Px(64.0), bottom: Val::Px(64.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
                         ..default()
                     })).with_children(|workspace| {
                     workspace.spawn((
                         CompactInventoryCard,
-                        ScrollPosition::default(),
+                        ScrollPosition(scroll.card),
                         Node {
                             width: Val::Px(492.0),
                             max_height: Val::Vh(82.0),
@@ -2245,7 +2298,7 @@ pub fn setup_ui(
                                 position_type: PositionType::Relative,
                                 ..default()
                             },
-                            ScrollPosition::default(),
+                            ScrollPosition(scroll.catalog),
                             CreativeCatalogScroll,
                         ))
                         .with_children(|grid| {
@@ -2326,7 +2379,9 @@ pub fn setup_ui(
                         TextColor(Color::WHITE)));
                 });
         });
+}
 
+fn setup_menu_overlays(commands: &mut Commands, asset_server: &AssetServer, splash_text: &'static str) {
     // 6. Pause Menu Modal (Esc in game) - clean translucent horizontal band style matching image-3.png
     commands
         .spawn((
@@ -4090,6 +4145,7 @@ pub fn toggle_pause(
     mut session: ResMut<GameSession>,
     mut menu: ResMut<MenuState>,
     mut inventory: ResMut<InventoryState>,
+    mut inventory_ui: ResMut<InventoryUiState>,
     mut mc_ui: ResMut<crate::ui_mc::McUiState>,
     benchmark: Res<crate::benchmark::BenchmarkState>,
     item_debug: Res<crate::item_debug::ItemDebugState>,
@@ -4136,6 +4192,10 @@ pub fn toggle_pause(
     }
     if keys.just_pressed(KeyCode::Escape) {
         if inventory.open {
+            if inventory_ui.search_focused {
+                inventory_ui.search_focused = false;
+                return;
+            }
             close_inventory(&mut inventory);
         } else if menu.options_open {
             menu.options_open = false;
@@ -4150,6 +4210,9 @@ pub fn toggle_pause(
     }
     if keys.just_pressed(KeyCode::KeyE) && !menu.open && !menu.options_open {
         if inventory.open {
+            if inventory_ui.search_focused {
+                return;
+            }
             close_inventory(&mut inventory);
         } else {
             inventory.open = true;
@@ -4193,6 +4256,7 @@ pub fn inventory_ui_interactions(
     }
 
     if mouse.just_pressed(MouseButton::Left) {
+        state.search_focused = search_field.iter().any(|i| *i == Interaction::Pressed);
         if catalog_toggle.iter().any(|i| *i == Interaction::Pressed) {
             state.catalog_collapsed = !state.catalog_collapsed;
             state.search_focused = false;
@@ -4205,11 +4269,6 @@ pub fn inventory_ui_interactions(
             if *interaction == Interaction::Pressed {
                 state.selected_tab = tab.0;
                 state.search_focused = false;
-            }
-        }
-        for interaction in &search_field {
-            if *interaction == Interaction::Pressed {
-                state.search_focused = true;
             }
         }
         for (interaction, category) in &category_buttons {
@@ -4240,6 +4299,7 @@ pub fn inventory_ui_interactions(
             }
             Key::Enter => {
                 state.search_focused = false;
+                break;
             }
             _ => {
                 if let Some(text) = &event.text {
@@ -4262,10 +4322,10 @@ pub fn layout_compact_inventory(
     inventory: Res<InventoryState>,
     settings: Res<RuntimeSettings>,
     mut nodes: Query<(
-        &mut Node, Option<&InventoryWorkspace>, Option<&CompactInventoryCard>,
+        &mut Node, Option<&CompactInventoryCard>,
         Option<&CreativeCatalogPanel>, Option<&InventoryCatalogToggle>,
         Option<&InventoryQuickRecipes>, Option<&InventoryRecipesToggle>,
-    ), Or<(With<InventoryWorkspace>, With<CompactInventoryCard>,
+    ), Or<(With<CompactInventoryCard>,
            With<CreativeCatalogPanel>, With<InventoryCatalogToggle>,
            With<InventoryQuickRecipes>, With<InventoryRecipesToggle>)>>,
     mut toggle_text: Query<&mut Text, With<InventoryCatalogToggleText>>,
@@ -4276,13 +4336,11 @@ pub fn layout_compact_inventory(
     let Ok(window) = windows.single() else { return; };
     let factor = scale.0.max(0.01);
     let layout = crate::inventory_layout::inventory_layout(
-        window.width() / factor, window.height() / factor, state.catalog_collapsed,
+        window.width() / factor, window.height() / factor,
     );
     let _cpu_span = crate::cpu_profile::span("layout_compact_inventory");
-    for (mut node, workspace, card, dock, toggle, recipes, recipes_button) in &mut nodes {
-        if workspace.is_some() {
-            set_right_if_changed(&mut node, Val::Px(layout.reserved_right));
-        } else if card.is_some() {
+    for (mut node, card, dock, toggle, recipes, recipes_button) in &mut nodes {
+        if card.is_some() {
             set_width_if_changed(&mut node, Val::Px(layout.card_width));
             set_max_height_if_changed(&mut node, Val::Px(layout.card_max_height));
         } else if dock.is_some() {
@@ -4836,13 +4894,13 @@ pub fn scroll_creative_catalog(
     let cursor = cursor / factor;
     let width = window.width() / factor;
     let height = window.height() / factor;
-    let layout = crate::inventory_layout::inventory_layout(width, height, state.catalog_collapsed);
+    let layout = crate::inventory_layout::inventory_layout(width, height);
     let over_catalog = !state.catalog_collapsed
         && cursor.x >= width - layout.dock_width - 8.0
         && cursor.y >= 16.0 && cursor.y <= height - 72.0;
     let over_card = !over_catalog && cursor.x >= layout.card_left
         && cursor.x <= layout.card_left + layout.card_width
-        && cursor.y >= 64.0 && cursor.y <= height - 48.0;
+        && cursor.y >= 64.0 && cursor.y <= height - 64.0;
     for (mut position, computed, catalog) in &mut scroll_nodes {
         if (catalog.is_some() && !over_catalog) || (catalog.is_none() && !over_card) {continue;}
         let max_scroll = ((computed.content_size().y - computed.size().y)
@@ -5283,6 +5341,7 @@ pub struct DebugStatsParams<'w, 's> {
     render_device: Option<Res<'w, RenderDevice>>,
     adapter_info: Option<Res<'w, RenderAdapterInfo>>,
     streamer: Option<Res<'w, ChunkStreamer>>,
+    chunk_entities: Option<Res<'w, crate::ChunkEntityMap>>,
     visible_chunks: Query<'w, 's, &'static ViewVisibility, With<ChunkMesh>>,
     visible_water: Query<'w, 's, &'static ViewVisibility, With<ChunkWaterMesh>>,
 }
@@ -5825,6 +5884,7 @@ pub fn refresh_hud(
                     &fps_tracker.performance_gpu_history,
                     debug.update_wall_time.last_ms,
                     debug.streamer.as_deref(),
+                    debug.chunk_entities.as_deref(),
                     benchmark_active,
                     debug.diagnostics.as_deref(),
                     debug.sys_info.as_deref(),
@@ -5839,7 +5899,15 @@ pub fn refresh_hud(
                 set_text_if_changed(&mut text, &next);
             }
             DynamicText::GraphicsChunkStatus => {
-                let mut chunks = format!("{}: {}", tr(opt_lang, "Current range", "Aktualny zasięg"), settings.0.render_distance);
+                let requested = i32::from(settings.0.render_distance);
+                let effective = debug.chunk_entities.as_deref()
+                    .map(|chunks| chunks.last_evict_radius)
+                    .filter(|&radius| radius > 0 && radius < requested);
+                let range = match effective.filter(|_| session.screen == AppScreen::Playing) {
+                    Some(radius) => format!("{radius}/{requested}"),
+                    None => requested.to_string(),
+                };
+                let mut chunks = format!("{}: {range}", tr(opt_lang, "Current range", "Aktualny zasięg"));
                 if session.screen == AppScreen::Playing {
                     chunks.push_str(&format!(" | {}: {}", tr(opt_lang, "Loaded chunks", "Wczytane chunki"), world.0.loaded.len()));
                 }
@@ -6936,9 +7004,13 @@ pub fn apply_fov(
     if session.screen != AppScreen::Playing || session.photo_mode_active {
         return;
     }
+    let fov = settings.0.fov.clamp(50.0, 110.0).to_radians();
     for mut projection in &mut cameras {
-        if let Projection::Perspective(ref mut persp) = *projection {
-            persp.fov = settings.0.fov.clamp(50.0, 110.0).to_radians();
+        if let Projection::Perspective(persp) = projection.bypass_change_detection() {
+            if persp.fov != fov {
+                persp.fov = fov;
+                projection.set_changed();
+            }
         }
     }
 }
@@ -7244,43 +7316,43 @@ pub fn options_actions(
                             }
                             OptionId::SolariDenoiser => {
                                 SolariQuality::step(&mut quality.denoiser, &SolariQuality::DENOISER, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariPrimary => {
                                 SolariQuality::step(&mut quality.primary, &SolariQuality::SAMPLES, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariSecondary => {
                                 SolariQuality::step(&mut quality.secondary, &SolariQuality::SAMPLES, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariBounces => {
                                 SolariQuality::step(&mut quality.bounces, &SolariQuality::BOUNCES, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariRestir => {
                                 SolariQuality::step(&mut quality.restir, &SolariQuality::RESTIR, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariWorldCache => {
                                 SolariQuality::step(&mut quality.world_cache, &SolariQuality::WORLD_CACHE, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariGiDistance => {
                                 SolariQuality::step(&mut quality.gi_distance, &SolariQuality::GI_DISTANCE, forward);
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariRtShadows => {
                                 quality.rt_shadows = !quality.rt_shadows;
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             OptionId::SolariRtReflections => {
                                 quality.rt_reflections = !quality.rt_reflections;
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                             _ => {
                                 quality.rt_colored_glass = !quality.rt_colored_glass;
-                                quality.preset = 0;
+                                quality.mark_custom();
                             }
                         }
                     }
@@ -8496,8 +8568,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Sprzętowe cienie bezpośrednie RT (Wł. [--] / Wył. [++]). Wyłączenie oszczędza promienie cieni dla wyższego FPS.",
         ),
         OptionId::SolariRtReflections => tr(lang,
-            "Ray-traced reflections on water and glass BVH proxies (On [--] / Off [++]). Off skips water/glass RT reflection proxies.",
-            "Odbicia RT na wodzie i szkle (Wł. [--] / Wył. [++]). Wyłączenie pomija obiekty odbić RT dla wody i szkła.",
+            "Include water surfaces in the RT scene (On / Off). This affects reflections that hit water.",
+            "Uwzględnia powierzchnie wody w scenie RT (Wł. / Wył.). Wpływa na odbicia, których promienie trafiają w wodę.",
         ),
         OptionId::SolariColoredGlass => tr(lang,
             "Screen-space color transmission through stained glass over the RT/PT image (On [-] / Off [+]).",
@@ -8508,8 +8580,8 @@ fn option_description(id: OptionId, lang: UiLanguage) -> String {
             "Odszumianie i akumulacja czasowa RT/PT (Auto [0] / Czasowe [-] / Silne [--] / Wył. [+]). Silne wygładza szum przy niskich próbkach.",
         ),
         OptionId::SolariPreset => tr(lang,
-            "Quick Solari RT preset (Lite [++] / Balance [0] / Pathtracing Overdrive [BOSS]). Max = Pathtracing Overdrive — 12 samples, 7 bounces, 96k cache, 255m — beats Cyberpunk.",
-            "Szybki preset Solari RT (Lite [++] / Balance [0] / Pathtracing Overdrive [BOSS]). Max = Pathtracing Overdrive — 12 próbek, 7 odbić, 96k cache, 255m — przebija Cyberpunka.",
+            "Lite [++] limits RT geometry to nearby chunks (about 64 m), while terrain remains visible at the configured render distance. Balance and Pathtracing Overdrive use the full loaded RT scene.",
+            "Lite [++] śledzi promienie w geometrii bliskich chunków (około 64 m). Teren nadal widać do ustawionego zasięgu renderowania. Balance i Pathtracing Overdrive używają całej wczytanej sceny RT.",
         ),
         OptionId::ChunkUpdateLimit => tr(lang,
             "Per-frame chunk update / mesh build limit (1 [+] / 2 [0] / 4 [-] / 6 [--] / 8 [---] / 10 [---]). Higher loads chunks faster but can cause frame spikes.",
@@ -8812,6 +8884,7 @@ fn build_advanced_stats_text(
     gpu_history: &VecDeque<f64>,
     update_wall_ms: Option<f64>,
     streamer: Option<&ChunkStreamer>,
+    chunk_entities: Option<&crate::ChunkEntityMap>,
     benchmark_active: bool,
     diagnostics: Option<&DiagnosticsStore>,
     system_info: Option<&SystemInfo>,
@@ -8951,7 +9024,11 @@ fn build_advanced_stats_text(
     } else {
         "PBR"
     };
-    let render_distance = settings.render_distance;
+    let requested = i32::from(settings.render_distance);
+    let render_distance = match chunk_entities.map(|chunks| chunks.last_evict_radius) {
+        Some(radius) if radius > 0 && radius < requested => format!("{radius}/{requested}"),
+        _ => requested.to_string(),
+    };
     let post_fx = settings.post_process_preset;
     let shadow_lod = settings.shadow_budget;
     let fsr_enabled = crate::render_engine::fsr_active_for(settings);
@@ -9435,11 +9512,63 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
+    fn inventory_search_accepts_e_and_releases_the_shortcut_on_escape() {
+        use super::*;
+
+        let mut app = App::new();
+        app.insert_resource(GameSession { screen: AppScreen::Playing, ..default() })
+            .insert_resource(InventoryState { open: true, ..default() })
+            .init_resource::<MenuState>()
+            .init_resource::<InventoryUiState>()
+            .init_resource::<crate::ui_mc::McUiState>()
+            .init_resource::<crate::benchmark::BenchmarkState>()
+            .init_resource::<crate::item_debug::ItemDebugState>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_message::<KeyboardInput>()
+            .add_systems(Update, (toggle_pause, inventory_ui_interactions).chain());
+
+        let world = app.world_mut();
+        world.spawn((CatalogSearchField, Interaction::Pressed));
+        world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyE);
+        world.write_message(KeyboardInput {
+            key_code: KeyCode::KeyE,
+            logical_key: Key::Character("E".into()),
+            state: ButtonState::Pressed,
+            text: Some("E".into()),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert!(app.world().resource::<InventoryState>().open);
+        assert_eq!(app.world().resource::<InventoryUiState>().search, "E");
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::Escape);
+        app.update();
+        assert!(app.world().resource::<InventoryState>().open);
+        assert!(!app.world().resource::<InventoryUiState>().search_focused);
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::KeyE);
+        app.update();
+        assert!(!app.world().resource::<InventoryState>().open);
+    }
+
+    #[test]
     fn compact_layout_is_idle_until_inputs_change() {
         use super::*;
         let mut app = App::new();
         app.init_resource::<UiScale>()
             .init_resource::<InventoryUiState>()
+            .insert_resource(InventoryState { open: true, ..default() })
             .insert_resource(RuntimeSettings(GameSettings::default()))
             .add_systems(Update, layout_compact_inventory);
         let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();

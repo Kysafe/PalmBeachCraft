@@ -59,16 +59,19 @@ impl BuiltMesh {
         if solari {
             // Keep vegetation visible in the raster mesh, but omit thin crossed
             // plant cards from the opaque ray-tracing acceleration structure.
-            let primary = self.to_solari_mesh(false);
-            let rt_proxy = if self.is_empty() {
+            let mut primary = self.to_solari_mesh(false);
+            let rt_proxy = if self.rt_hidden_quads.is_empty() {
                 None
-            } else if self.rt_hidden_quads.is_empty() {
-                Some(primary.clone())
             } else {
                 let filtered = self.to_solari_mesh(true);
-                // An entirely filtered chunk cannot supply a valid BLAS; retain
-                // its original mesh as a fallback rather than dropping the chunk.
-                Some(if filtered.enable_raytracing { filtered } else { primary.clone() })
+                // Bevy builds a BLAS for every enabled asset. The visible mesh
+                // only needs one when it also supplies the geometry for rays.
+                if filtered.enable_raytracing {
+                    primary.enable_raytracing = false;
+                    Some(filtered)
+                } else {
+                    None
+                }
             };
             PreparedChunkMesh { primary, rt_proxy }
         } else if rt_bvh {
@@ -1056,6 +1059,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
     ];
 
     if has_special {
+        let mut water_depths = bevy::platform::collections::HashMap::new();
         for y in 0..active_h as i32 {
             for z in 0..D as i32 {
                 for x in 0..W as i32 {
@@ -1075,6 +1079,7 @@ fn build_chunk_mesh_impl<S: MeshVoxelSource>(
                             source,
                             &face_normals,
                             texture_layout,
+                            &mut water_depths,
                         );
                         continue;
                     }
@@ -2685,6 +2690,7 @@ fn emit_fluid_cell<S: MeshVoxelSource>(
     source: &S,
     face_normals: &[[f32; 3]; 6],
     texture_layout: &BlockTextureLayout,
+    water_depths: &mut bevy::platform::collections::HashMap<(i32, i32, i32), u8>,
 ) {
     let Some(kind) = block.fluid_kind() else {
         return;
@@ -2711,18 +2717,16 @@ fn emit_fluid_cell<S: MeshVoxelSource>(
         FluidKind::Water => (6, texture_layout.water_flow_slot(), false),
         FluidKind::Lava => (LAVA_TEXTURE_SLOT, texture_layout.lava_flow_slot(), true),
     };
-    let water_offset = if is_lava {
-        0.0
-    } else {
-        let water_depth = 1
-            + (1..10)
+    let mut column_depth = |cx, cz| {
+        *water_depths.entry((cx, y, cz)).or_insert_with(|| {
+            (0..10)
                 .take_while(|&drop| {
                     source
-                        .block_at(chunk, x, y - drop, z)
+                        .block_at(chunk, cx, y - drop, cz)
                         .is_some_and(Block::is_water)
                 })
-                .count() as u8;
-        2.0 + 2.0 * f32::from(water_depth)
+                .count() as u8
+        })
     };
 
     let full_top = h00 >= 0.999 && h01 >= 0.999 && h11 >= 0.999 && h10 >= 0.999;
@@ -2747,7 +2751,24 @@ fn emit_fluid_cell<S: MeshVoxelSource>(
             [0.0, 1.0, 0.0]
         };
         target.normals.extend([top_n; 4]);
-        target.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
+        if is_lava {
+            target.colors.extend([[1.0; 4]; 4]);
+        } else {
+            // Each top vertex sees the same four water columns from either side
+            // of a block or chunk boundary. Alpha carries optical depth, not opacity.
+            for (cx, cz) in [(x, z), (x, z + 1), (x + 1, z + 1), (x + 1, z)] {
+                let columns = [
+                    column_depth(cx - 1, cz - 1),
+                    column_depth(cx, cz - 1),
+                    column_depth(cx - 1, cz),
+                    column_depth(cx, cz),
+                ];
+                let sum: u8 = columns.iter().sum();
+                let count = columns.iter().filter(|&&depth| depth > 0).count();
+                let depth = f32::from(sum) / count.max(1) as f32;
+                target.colors.push([1.0, 1.0, 1.0, depth * 0.1]);
+            }
+        }
 
         let flow = fluid_flow_vector(chunk, source, x, y, z, block, kind);
         if flow.length_squared() > 1e-5 {
@@ -2761,12 +2782,11 @@ fn emit_fluid_cell<S: MeshVoxelSource>(
         if is_lava {
             target.light_uvs.extend([[1.0, 1.0]; 4]);
         } else {
-            let add_depth = |[s, b]: [f32; 2]| [water_offset + s, b];
             target.light_uvs.extend([
-                add_depth(fluid_corner_light(chunk, source, x, y, z)),
-                add_depth(fluid_corner_light(chunk, source, x, y, z + 1)),
-                add_depth(fluid_corner_light(chunk, source, x + 1, y, z + 1)),
-                add_depth(fluid_corner_light(chunk, source, x + 1, y, z)),
+                fluid_corner_light(chunk, source, x, y, z),
+                fluid_corner_light(chunk, source, x, y, z + 1),
+                fluid_corner_light(chunk, source, x + 1, y, z + 1),
+                fluid_corner_light(chunk, source, x + 1, y, z),
             ]);
         }
 
@@ -2797,11 +2817,13 @@ fn emit_fluid_cell<S: MeshVoxelSource>(
             target.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
             target.light_uvs.extend([[1.0, 1.0]; 4]);
         } else {
-            target.colors.extend([face_color(3, 3); 4]);
+            let mut color = face_color(3, 3);
+            color[3] = f32::from(column_depth(x, z)) * 0.1;
+            target.colors.extend([color; 4]);
             let (sky, blk) = source.light_at(chunk, x, y - 1, z);
             target
                 .light_uvs
-                .extend([[water_offset + sky as f32 / 15.0, blk as f32 / 15.0]; 4]);
+                .extend([[sky as f32 / 15.0, blk as f32 / 15.0]; 4]);
         }
         target.uvs.extend(fluid_still_uv_quad(still_slot));
         target
@@ -2876,11 +2898,13 @@ fn emit_fluid_cell<S: MeshVoxelSource>(
             target.colors.extend([[1.0, 1.0, 1.0, 1.0]; 4]);
             target.light_uvs.extend([[1.0, 1.0]; 4]);
         } else {
-            target.colors.extend([face_color(face, 3); 4]);
+            let mut color = face_color(face, 3);
+            color[3] = f32::from(column_depth(x, z)) * 0.1;
+            target.colors.extend([color; 4]);
             let (sky, blk) = source.light_at(chunk, x + dx, y, z + dz);
             target
                 .light_uvs
-                .extend([[water_offset + sky as f32 / 15.0, blk as f32 / 15.0]; 4]);
+                .extend([[sky as f32 / 15.0, blk as f32 / 15.0]; 4]);
         }
         target
             .uvs
@@ -3018,6 +3042,26 @@ mod rt_tests {
     }
 
     #[test]
+    fn water_surface_interpolates_depth_across_uneven_bed() {
+        let mut chunk = ChunkData::new(0, 0);
+        for y in 1..=4 {
+            chunk.set(6, y, 4, Block::WATER);
+        }
+        chunk.set(5, 4, 4, Block::WATER);
+        let world = super::super::chunk::VoxelWorld::new(0, Default::default());
+        let water = build_chunk_mesh(&chunk, &world, 64, &BlockTextureLayout::default()).water;
+        let depths_at = |x: f32| -> Vec<f32> {
+            water.positions.iter().zip(&water.normals).zip(&water.colors)
+                .filter(|((p, n), _)| p[0] == x && p[1] > 4.0 && p[2] == 4.0 && n[1] > 0.9)
+                .map(|(_, color)| color[3] * 10.0)
+                .collect()
+        };
+        assert_eq!(depths_at(5.0), [1.0]);
+        assert_eq!(depths_at(6.0), [2.5, 2.5]);
+        assert_eq!(depths_at(7.0), [4.0]);
+    }
+
+    #[test]
     fn water_ray_proxy_keeps_the_rendered_surface_positions() {
         use bevy::mesh::VertexAttributeValues;
         let mut chunk = ChunkData::new(-2, 3);
@@ -3113,7 +3157,8 @@ mod rt_tests {
         let world = super::super::chunk::VoxelWorld::new(0, Default::default());
         let built = build_chunk_mesh(&chunk, &world, 64, &BlockTextureLayout::default());
         assert!(!built.opaque.rt_hidden_quads.is_empty());
-        let raster = built.opaque.to_solari_mesh(false);
+        let mut raster = built.opaque.to_solari_mesh(false);
+        raster.enable_raytracing = false;
         let filtered = built.opaque.to_solari_mesh(true);
         assert!(filtered.enable_raytracing);
         assert!(filtered.count_vertices() < raster.count_vertices());
@@ -3213,7 +3258,7 @@ mod rt_tests {
         let expected = built.opaque.to_solari_mesh(false);
         let prepared = built.opaque.prepare_opaque_for(true, true);
         assert_eq!(prepared.primary, expected);
-        assert_eq!(prepared.rt_proxy.as_ref(), Some(&expected));
+        assert!(prepared.rt_proxy.is_none());
         let empty = empty_built().prepare_opaque_for(true, true);
         assert!(empty.rt_proxy.is_none());
         assert_eq!(empty.primary.count_vertices(), 0);

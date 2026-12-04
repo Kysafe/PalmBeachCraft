@@ -16,7 +16,7 @@ struct Settings {
     rain_intensity: f32,
     rain_overdrive: f32,
     rain_time: f32,
-    _pad2: f32,
+    shader_effects: u32,
     _pad3: f32,
 }
 @group(0) @binding(0) var scene: texture_2d<f32>;

@@ -70,7 +70,7 @@ pub struct McSliderLook;
 #[derive(Component)]
 pub(crate) struct McNavLabel(McNav);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum McPanel {
     Options,
     Credits,
@@ -1329,6 +1329,7 @@ fn spawn_rt_panels(commands: &mut Commands) {
         settings_note(root, DynamicText::GraphicsSolariMode);
         root.spawn(mc_label("Shadery rastrowe są wyłączone w trybie RT.", 16.0));
         header(root, "Śledzenie promieni");
+        mc_setting_btn(root, AmbientLight, FULL, false, 0.0);
         mc_row(root, SolariPreset, SolariDenoiser);
         mc_row(root, SolariPrimary, SolariSecondary);
         mc_row(root, SolariBounces, SolariRestir);
@@ -1433,19 +1434,7 @@ pub fn spawn_controls_panel(commands: &mut Commands) {
 
 // ── Panel spawning & visibility ─────────────────────────────────────────
 
-pub fn setup_mc_panels(mut commands: Commands) {
-    spawn_options_panel(&mut commands);
-    spawn_credits_panel(&mut commands);
-    spawn_video_panel(&mut commands);
-    spawn_controls_panel(&mut commands);
-    spawn_audio_panel(&mut commands);
-    spawn_packs_panel(&mut commands);
-    spawn_shaders_panel(&mut commands);
-    spawn_clouds_panel(&mut commands);
-    spawn_raytracing_panel(&mut commands);
-    spawn_water_panel(&mut commands);
-    spawn_rt_panels(&mut commands);
-
+pub fn setup_option_tooltip(mut commands: Commands) {
     // Standalone, click-through overlay: settings scroll containers cannot clip it.
     commands
         .spawn((
@@ -1576,11 +1565,17 @@ pub fn esc_back(state: &mut McUiState) {
 }
 
 pub fn sync_mc_visibility(
+    mut commands: Commands,
     session: Res<GameSession>,
     menu: Res<MenuState>,
     mut state: ResMut<McUiState>,
     mut logos: Query<(&mut Node, &mut Visibility), With<LogoModal>>,
-    mut panels: Query<(&mut Node, &mut Visibility, &McPanelTag), Without<LogoModal>>,
+    mut panels: Query<
+        (Entity, &mut Node, &mut Visibility, &McPanelTag, Option<&mut ScrollPosition>),
+        Without<LogoModal>,
+    >,
+    mut mounted: Local<bool>,
+    mut scroll_positions: Local<std::collections::HashMap<McPanel, Vec2>>,
 ) {
     // Safety: panels must never linger after their origin screen is gone.
     if state.from_pause && !(session.screen == AppScreen::Playing && menu.open) {
@@ -1599,13 +1594,46 @@ pub fn sync_mc_visibility(
     }
 
     let panels_allowed = matches!(session.screen, AppScreen::Playing | AppScreen::MainMenu);
-    for (mut node, mut visibility, tag) in &mut panels {
+    let active = panels_allowed && state.panel.is_some();
+    // Hidden UI trees still participate in Bevy's layout and stack traversal.
+    if active && !*mounted {
+        spawn_options_panel(&mut commands);
+        spawn_credits_panel(&mut commands);
+        spawn_video_panel(&mut commands);
+        spawn_controls_panel(&mut commands);
+        spawn_audio_panel(&mut commands);
+        spawn_packs_panel(&mut commands);
+        spawn_shaders_panel(&mut commands);
+        spawn_clouds_panel(&mut commands);
+        spawn_raytracing_panel(&mut commands);
+        spawn_water_panel(&mut commands);
+        spawn_rt_panels(&mut commands);
+        *mounted = true;
+    } else if !active && *mounted {
+        for (entity, _, _, tag, scroll) in &mut panels {
+            if let Some(scroll) = scroll {
+                scroll_positions.entry(tag.0).or_insert(scroll.0);
+            }
+            commands.entity(entity).despawn();
+        }
+        *mounted = false;
+        return;
+    }
+
+    for (_, mut node, mut visibility, tag, scroll) in &mut panels {
         let show = panels_allowed && state.panel == Some(tag.0);
+        if show {
+            if let (Some(mut scroll), Some(previous)) = (scroll, scroll_positions.remove(&tag.0)) {
+                if scroll.0 != previous {
+                    scroll.0 = previous;
+                }
+            }
+        }
         apply_show(&mut node, &mut visibility, show);
     }
 }
 
-fn apply_show(node: &mut Node, visibility: &mut Visibility, show: bool) {
+fn apply_show(node: &mut Mut<Node>, visibility: &mut Mut<Visibility>, show: bool) {
     let display = if show { Display::Flex } else { Display::None };
     let visible = if show {
         Visibility::Inherited
@@ -1615,9 +1643,7 @@ fn apply_show(node: &mut Node, visibility: &mut Visibility, show: bool) {
     if node.display != display {
         node.display = display;
     }
-    if *visibility != visible {
-        *visibility = visible;
-    }
+    visibility.set_if_neq(visible);
 }
 
 // ── Navigation clicks (hub → settings sub-panels) ───────────────────────
@@ -1723,5 +1749,41 @@ mod tests {
         esc_back(&mut state);
 
         assert_eq!(state.panel, Some(McPanel::Options));
+    }
+
+    #[test]
+    fn settings_panels_release_their_entities_and_recover_scroll() {
+        let mut app = App::new();
+        app.insert_resource(GameSession {
+            screen: AppScreen::MainMenu,
+            ..default()
+        })
+        .init_resource::<MenuState>()
+        .init_resource::<McUiState>()
+        .add_systems(Update, sync_mc_visibility);
+
+        app.update();
+        let mut panels = app.world_mut().query::<(&McPanelTag, &mut ScrollPosition)>();
+        assert_eq!(panels.iter(app.world()).count(), 0);
+
+        app.world_mut().resource_mut::<McUiState>().panel = Some(McPanel::Shaders);
+        app.update();
+        app.update();
+        let get_shaders = |tag: &McPanelTag| tag.0 == McPanel::Shaders;
+        let (_, mut scroll) = panels
+            .iter_mut(app.world_mut())
+            .find(|(tag, _)| get_shaders(tag))
+            .unwrap();
+        scroll.0 = Vec2::new(0.0, 40.0);
+
+        app.world_mut().resource_mut::<McUiState>().panel = None;
+        app.update();
+        assert_eq!(panels.iter(app.world()).count(), 0);
+
+        app.world_mut().resource_mut::<McUiState>().panel = Some(McPanel::Shaders);
+        app.update();
+        app.update();
+        let (_, scroll) = panels.iter(app.world()).find(|(tag, _)| get_shaders(tag)).unwrap();
+        assert_eq!(scroll.0.y, 40.0);
     }
 }

@@ -6,6 +6,7 @@ use bevy::{
     },
     prelude::*,
     render::{
+        diagnostic::RecordDiagnostics as _,
         extract_component::{
             ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
             UniformComponentPlugin,
@@ -33,7 +34,7 @@ pub struct BslPostSettings {
     pub rain_intensity: f32,
     pub rain_overdrive: f32,
     pub rain_time: f32,
-    pub _pad2: f32,
+    pub shader_effects: u32,
     pub _pad3: f32,
 }
 impl Default for BslPostSettings {
@@ -49,9 +50,17 @@ impl Default for BslPostSettings {
             rain_intensity: 0.0,
             rain_overdrive: 0.0,
             rain_time: 0.0,
-            _pad2: 0.0,
+            shader_effects: 0,
             _pad3: 0.0,
         }
+    }
+}
+impl BslPostSettings {
+    fn needs_display_pass(&self) -> bool {
+        self.shader_effects != 0
+            || self.exposure != 0.0
+            || self.gamma != 1.0
+            || self.saturation != 1.0
     }
 }
 pub struct BslPostPlugin;
@@ -117,7 +126,7 @@ fn prepare(
     mut commands: Commands,
     mut pipeline: ResMut<BslPipeline>,
     cache: Res<PipelineCache>,
-    views: Query<(Entity, &ExtractedView), With<BslPostSettings>>,
+    views: Query<(Entity, &ExtractedView, &BslPostSettings, Option<&BslViewPipeline>)>,
 ) {
     // Solari produces a different HDR distribution than the raster path. Applying the BSL
     // display curve to it both alters the RT image and adds a full-resolution pass; leave the
@@ -125,7 +134,10 @@ fn prepare(
     if super::rt_active() || super::compatibility_backend() {
         return;
     }
-    for (entity, view) in &views {
+    for (entity, view, settings, current) in &views {
+        if !settings.needs_display_pass() {
+            continue;
+        }
         let format = view.target_format;
         let id = if let Some(id) = pipeline.formats.get(&format) {
             *id
@@ -148,12 +160,15 @@ fn prepare(
             pipeline.formats.insert(format, id);
             id
         };
-        commands.entity(entity).insert(BslViewPipeline(id));
+        if !current.is_some_and(|current| current.0 == id) {
+            commands.entity(entity).insert(BslViewPipeline(id));
+        }
     }
 }
 fn draw(
     view: ViewQuery<(
         &ViewTarget,
+        &BslPostSettings,
         &DynamicUniformIndex<BslPostSettings>,
         &BslViewPipeline,
     )>,
@@ -166,7 +181,10 @@ fn draw(
     if super::rt_active() || super::compatibility_backend() {
         return;
     }
-    let (target, index, id) = view.into_inner();
+    let (target, settings, index, id) = view.into_inner();
+    if !settings.needs_display_pass() {
+        return;
+    }
     let Some(compiled) = cache.get_render_pipeline(id.0) else {
         return;
     };
@@ -179,6 +197,8 @@ fn draw(
         &cache.get_bind_group_layout(&pipeline.layout),
         &BindGroupEntries::sequential((output.source, &pipeline.sampler, settings)),
     );
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -194,7 +214,9 @@ fn draw(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    let timing = diagnostics.time_span(&mut pass, "bsl_display");
     pass.set_pipeline(compiled);
     pass.set_bind_group(0, &bindings, &[index.index()]);
     pass.draw(0..3, 0..1);
+    timing.end(&mut pass);
 }

@@ -25,6 +25,7 @@ mod settings;
 mod shader_pack;
 mod sky;
 mod streaming_policy;
+mod rt_chunk_budget;
 mod ui_hud;
 mod ui_mc;
 mod wand;
@@ -58,7 +59,7 @@ use bevy::window::{
     WindowResolution,
 };
 use player::{Player, PlayerInput};
-use settings::{FrameLimit, GameSettings, GraphicsApi, MotionBlurMode, ShadowBudget};
+use settings::{FrameLimit, GameSettings, GraphicsApi, ShadowBudget};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -815,6 +816,7 @@ fn main() {
             DefaultPlugins
                 .build()
                 .disable::<bevy::ui_widgets::MenuPlugin>()
+                .set(frame_profile::log_plugin())
                 .set(bevy::asset::AssetPlugin {
                     file_path: asset_path.to_string_lossy().into_owned(),
                     ..default()
@@ -868,7 +870,7 @@ fn main() {
                 ui_hud::setup_ui,
                 ui_mc::setup_mc_font,
                 ui_mc::setup_logo_splash,
-                ui_mc::setup_mc_panels,
+                ui_mc::setup_option_tooltip,
             )
                 .chain(),
         )
@@ -918,7 +920,15 @@ fn main() {
         ))
         .add_systems(
             Update,
-            ui_hud::inventory_ui_interactions.before(ui_hud::inventory_interactions),
+            (
+                ui_hud::sync_inventory_overlay
+                    .after(ui_hud::toggle_pause)
+                    .after(ui_hud::main_menu_actions)
+                    .after(ui_hud::pause_menu_actions)
+                    .before(ui_hud::refresh_hud)
+                    .before(ui_mc::apply_mc_font),
+                ui_hud::inventory_ui_interactions.before(ui_hud::inventory_interactions),
+            ).chain(),
         )
         .add_systems(
             Update,
@@ -1025,6 +1035,7 @@ fn main() {
     if std::env::var("PBC_RENDER_DIAGNOSTICS").as_deref() != Ok("0") {
         app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
     }
+    frame_profile::configure_comparison(&mut app);
     app.run();
 }
 
@@ -1152,6 +1163,7 @@ fn setup(
         bevy::render::view::DebandDither::Disabled,
         bevy::camera::Hdr,
         render_engine::bsl_post::BslPostSettings {
+            shader_effects: enabled_flag,
             exposure: settings.0.bsl_exposure.clamp(-6.0, 6.0),
             gamma: settings.0.gamma.clamp(0.4, 2.5),
             saturation: settings.0.saturation.clamp(0.3, 1.8),
@@ -1204,11 +1216,7 @@ fn setup(
     render_engine::configure_camera(&mut cam, &settings.0);
     let fsr_active = render_engine::fsr_active_for(&settings.0);
     let mb_mode = settings.0.motion_blur_mode();
-    if !fsr_active
-        && mb_mode != MotionBlurMode::Off
-        && !render_engine::ultra_active()
-        && !settings.0.render_engine_mode().uses_raytracing()
-    {
+    if render_engine::raster_motion_blur(&settings.0, render_engine::active_mode(), fsr_active) {
         cam.insert(MotionBlur {
             shutter_angle: mb_mode.shutter_angle(),
             samples: mb_mode.samples(),
@@ -2820,7 +2828,8 @@ fn update_day_night(
         };
         transform.look_to(-light_dir, up);
     }
-    let underwater = settings.0.shader_effect(ShaderEffect::Underwater)
+    let underwater = shader_state.enabled
+        && settings.0.shader_effect(ShaderEffect::Underwater)
         && !in_menu_scene
         && player_query.single().is_ok_and(|camera| {
             let position = camera.translation;
@@ -2835,7 +2844,7 @@ fn update_day_night(
     if let Ok((mut fog, mut post)) = fogs.single_mut() {
         let target = if underwater { 1.0 } else { 0.0 };
         post.underwater += (target - post.underwater) * (1.0 - (-12.0 * update_dt).exp());
-        fog.color = if settings.0.shader_effect(ShaderEffect::DistanceFog) {
+        fog.color = if shader_state.enabled && settings.0.shader_effect(ShaderEffect::DistanceFog) {
             let fog_horizon = Vec3::new(horizon_linear.red, horizon_linear.green, horizon_linear.blue)
                 .lerp(Vec3::new(0.105, 0.12, 0.145), storm * 0.58);
             Color::linear_rgb(fog_horizon.x, fog_horizon.y, fog_horizon.z)
@@ -2901,11 +2910,7 @@ fn sync_quality_profile(
         let mut ec = commands.entity(cam_entity);
         ec.insert(shadow_filter(settings.0.shadow_budget));
 
-        if !fsr_active
-            && mb_mode != MotionBlurMode::Off
-            && !render_engine::ultra_active()
-            && !settings.0.render_engine_mode().uses_raytracing()
-        {
+        if render_engine::raster_motion_blur(&settings.0, render_engine::active_mode(), fsr_active) {
             ec.insert(MotionBlur {
                 shutter_angle: mb_mode.shutter_angle(),
                 samples: mb_mode.samples(),
@@ -3271,7 +3276,11 @@ fn stream_chunks(
     chunk_entities: Query<(Entity, &ChunkMesh), Without<ChunkWaterMesh>>,
     water_entities: Query<(Entity, &ChunkWaterMesh), Without<ChunkMesh>>,
     non_casters: Query<(), With<NotShadowCaster>>,
-    mut apply_profile: Local<chunk_apply_profile::ApplyProfile>,
+    (adapter, mut rt_chunk_budget, mut apply_profile): (
+        Option<Res<bevy::render::renderer::RenderAdapter>>,
+        Local<rt_chunk_budget::RtChunkBudget>,
+        Local<chunk_apply_profile::ApplyProfile>,
+    ),
 ) {
     let _cpu_span = crate::cpu_profile::span("stream_chunks");
     if benchmark.pauses_streaming() {
@@ -3320,7 +3329,7 @@ fn stream_chunks(
     };
     let worker_count = streamer.worker_count;
     let (base_spawn, base_rebuild, base_pending) = settings.0.chunk_update_caps();
-    let spawn_limit = if paused { worker_count.clamp(4, 12) } else { base_spawn };
+    let mut spawn_limit = if paused { worker_count.clamp(4, 12) } else { base_spawn };
     let pending_limit = streaming_policy::pending_limit(
         worker_count,
         if paused { base_pending.max(10) } else { base_pending },
@@ -3336,7 +3345,19 @@ fn stream_chunks(
     let player_cx = (player_transform.translation.x / 16.0).floor() as i32;
     let player_cz = (player_transform.translation.z / 16.0).floor() as i32;
     let frustum = cam_query.single().ok();
-    let radius = i32::from(settings.0.render_distance.clamp(2, 32));
+    let requested_radius = i32::from(settings.0.render_distance.clamp(2, 32));
+    let (radius, pause_uploads) = if rt_mesh_sig.1 {
+        // Slab growth and BLAS creation can briefly keep both allocations
+        // alive. Limit the number of new meshes before the next budget sample.
+        spawn_limit = spawn_limit.min(2);
+        let loaded_radius = entity_map.all_loaded_at.and_then(|(cx, cz, radius)| {
+            ((cx, cz) == (player_cx, player_cz)).then_some(radius)
+        });
+        rt_chunk_budget.update(requested_radius, loaded_radius, adapter.as_deref())
+    } else {
+        *rt_chunk_budget = Default::default();
+        (requested_radius, false)
+    };
     let radius_sq = radius * radius;
     let lod_radius = if rt_mesh_sig.0 {
         None
@@ -3344,7 +3365,7 @@ fn stream_chunks(
         settings.0.terrain_lod_radius()
     };
     let chunk_distance_sq = |(cx, cz): (i32, i32)| (cx - player_cx).pow(2) + (cz - player_cz).pow(2);
-    let retain_radius = radius + 2;
+    let retain_radius = radius + if rt_mesh_sig.1 { 1 } else { 2 };
     let retain_sq = retain_radius * retain_radius;
     let shadow_radius_sq = shadow_caster_radius_sq(settings.0.shadow_budget);
     let active_world_id = session.active_world.as_ref().map(|w| w.id.clone());
@@ -3392,9 +3413,7 @@ fn stream_chunks(
         // Chunk meshes are baked for the current RT mesh format (bevy vs solari
         // vertex layout and RT proxies) and texture slot layout, so stale meshes
         // render as garbage once either changes. Invalidate in-flight worker
-        // results and force an immediate rebuild of every loaded chunk (the same
-        // forced reload the menu branch above uses) instead of trickling a few
-        // rebuilds per frame and leaving broken geometry on screen for seconds.
+        // results and discard the old meshes before rebuilding.
         streamer.reset_jobs();
         for (entity, _) in &chunk_entities {
             commands.entity(entity).despawn();
@@ -3406,16 +3425,30 @@ fn stream_chunks(
         entity_map.water.clear();
         entity_map.rebuild_queue.clear();
         entity_map.rebuild_set.clear();
-        spawn_loaded_chunk_meshes(
-            &mut commands,
-            &mut meshes,
-            &world.0,
-            &mut entity_map,
-            &render_assets.material,
-            &render_assets.water_material,
-            render_assets.tile_size,
-            render_assets.texture_layout.as_ref(),
-        );
+        entity_map.deferred_rebuilds.clear();
+        if rt_mesh_sig.1 {
+            // Going from Raster at long range to Solari must use the same
+            // bounded upload path as ordinary streaming.
+            entity_map.simplified_chunks.clear();
+            entity_map.last_lod_origin = None;
+            entity_map.last_evict_chunk = None;
+            for &key in world.0.loaded.keys() {
+                if chunk_distance_sq(key) <= retain_sq {
+                    entity_map.queue_rebuild(key);
+                }
+            }
+        } else {
+            spawn_loaded_chunk_meshes(
+                &mut commands,
+                &mut meshes,
+                &world.0,
+                &mut entity_map,
+                &render_assets.material,
+                &render_assets.water_material,
+                render_assets.tile_size,
+                render_assets.texture_layout.as_ref(),
+            );
+        }
     }
     entity_map.last_texture_layout_revision = Some(render_assets.texture_layout_revision);
     entity_map.last_rt_mesh_signature = Some(rt_mesh_sig);
@@ -3516,6 +3549,9 @@ fn stream_chunks(
     }
 
     drop(eviction_profile);
+    if pause_uploads {
+        return;
+    }
     let lod_origin = ((player_cx, player_cz), lod_radius);
     if entity_map.last_lod_origin != Some(lod_origin) {
         entity_map.last_lod_origin = Some(lod_origin);

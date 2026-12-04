@@ -127,6 +127,24 @@ pub fn load(images: &mut Assets<Image>, name: &str, hdr: bool) -> Handle<Image> 
         format,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
+    if !hdr {
+        let mut mip = image::RgbaImage::from_raw(
+            width,
+            height,
+            image.data.as_ref().unwrap().clone(),
+        )
+        .expect("environment normal texture contains RGBA8 pixels");
+        while mip.width() > 1 || mip.height() > 1 {
+            mip = image::imageops::resize(
+                &mip,
+                (mip.width() / 2).max(1),
+                (mip.height() / 2).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+            image.data.as_mut().unwrap().extend_from_slice(mip.as_raw());
+            image.texture_descriptor.mip_level_count += 1;
+        }
+    }
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: if hdr {
@@ -136,6 +154,7 @@ pub fn load(images: &mut Assets<Image>, name: &str, hdr: bool) -> Handle<Image> 
         },
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
         ..default()
     });
     images.add(image)

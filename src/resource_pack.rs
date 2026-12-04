@@ -66,19 +66,32 @@ fn compress_image_bc7(image: &mut Image, srgb: bool) -> usize {
     let Some(data) = image.data.as_ref() else {
         return 0;
     };
-    let width = image.texture_descriptor.size.width;
-    let height = image.texture_descriptor.size.height;
-    let Ok(view) = texture_compressor::ImageView::rgba8(data, width, height, width as usize * 4)
-    else {
-        return 0;
-    };
+    let mut width = image.texture_descriptor.size.width;
+    let mut height = image.texture_descriptor.size.height;
     let settings = texture_compressor::Settings::new(
         texture_compressor::Format::Bc7,
         texture_compressor::Effort::Fast,
     );
-    let Ok(blocks) = texture_compressor::encode_parallel(view, &settings) else {
-        return 0;
-    };
+    let mut blocks = Vec::new();
+    let mut offset = 0;
+    for _ in 0..image.texture_descriptor.mip_level_count {
+        let len = width as usize * height as usize * 4;
+        let Some(pixels) = data.get(offset..offset + len) else {
+            return 0;
+        };
+        let Ok(view) =
+            texture_compressor::ImageView::rgba8(pixels, width, height, width as usize * 4)
+        else {
+            return 0;
+        };
+        let Ok(mip_blocks) = texture_compressor::encode_parallel(view, &settings) else {
+            return 0;
+        };
+        blocks.extend(mip_blocks);
+        offset += len;
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
     image.data = Some(blocks);
     image.texture_descriptor.format = if srgb {
         TextureFormat::Bc7RgbaUnormSrgb
@@ -86,6 +99,40 @@ fn compress_image_bc7(image: &mut Image, srgb: bool) -> usize {
         TextureFormat::Bc7RgbaUnorm
     };
     1
+}
+
+fn add_material_atlas_mips(image: &mut Image, mut tile_size: u32) {
+    let mut width = image.texture_descriptor.size.width as usize;
+    let mut height = image.texture_descriptor.size.height as usize;
+    let data = image.data.as_mut().expect("material atlas has RGBA8 pixels");
+    let mut offset = 0;
+    // Each 2x2 filter stays inside one tile. End at 4x4 to also keep one
+    // complete BC7 block per tile at the smallest level.
+    while tile_size > 4 {
+        let stride = width * 4;
+        let end = offset + stride * height;
+        let mut next = Vec::with_capacity(width * height);
+        for rows in data[offset..end].chunks_exact(stride * 2) {
+            let (top, bottom) = rows.split_at(stride);
+            for (top, bottom) in top.chunks_exact(8).zip(bottom.chunks_exact(8)) {
+                for c in 0..4 {
+                    let sum = u16::from(top[c]) + u16::from(top[c + 4])
+                        + u16::from(bottom[c]) + u16::from(bottom[c + 4]);
+                    next.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        data.extend(next);
+        offset = end;
+        width /= 2;
+        height /= 2;
+        tile_size /= 2;
+        image.texture_descriptor.mip_level_count += 1;
+    }
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mipmap_filter: ImageFilterMode::Linear,
+        ..ResourcePack::nearest_sampler()
+    });
 }
 
 #[derive(Clone)]
@@ -787,7 +834,6 @@ impl ResourcePack {
             TextureFormat::Rgba8Unorm,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         );
-        normal_height_image.sampler = ImageSampler::Descriptor(Self::nearest_sampler());
 
         let mut orm_image = Image::new(
             Extent3d {
@@ -800,10 +846,12 @@ impl ResourcePack {
             TextureFormat::Rgba8Unorm,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
         );
-        orm_image.sampler = ImageSampler::Descriptor(Self::nearest_sampler());
 
         let mut specular_image = orm_image.clone();
         specular_image.data = Some(specular_atlas.into_raw());
+        for material_atlas in [&mut normal_height_image, &mut orm_image, &mut specular_image] {
+            add_material_atlas_mips(material_atlas, cell);
+        }
 
         let mut animation_image = Image::new(
             Extent3d {
@@ -2032,6 +2080,31 @@ mod tests {
     };
     use image::{DynamicImage, Rgba, RgbaImage};
     use std::io::{Cursor, Read};
+
+    #[test]
+    fn material_mips_keep_tile_boundaries_and_compress_all_levels() {
+        use super::*;
+
+        let source = RgbaImage::from_fn(16, 8, |x, _| {
+            image::Rgba(if x < 8 { [0, 0, 0, 255] } else { [255; 4] })
+        });
+        let mut atlas = Image::new(
+            Extent3d { width: 16, height: 8, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            source.into_raw(),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        add_material_atlas_mips(&mut atlas, 8);
+        assert_eq!(atlas.texture_descriptor.mip_level_count, 2);
+        let mip = &atlas.data.as_ref().unwrap()[16 * 8 * 4..];
+        for row in mip.chunks_exact(32) {
+            assert_eq!(row[..16], [0, 0, 0, 255].repeat(4));
+            assert_eq!(row[16..], [255; 16]);
+        }
+        assert_eq!(compress_image_bc7(&mut atlas, false), 1);
+        assert_eq!(atlas.data.unwrap().len(), (4 * 2 + 2) * 16);
+    }
 
     #[test]
     fn animated_and_component_textures_resolve_to_one_icon_per_item() {

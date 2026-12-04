@@ -717,6 +717,8 @@ pub struct SolariQuality {
     pub denoiser: u8,
     /// 0 = Custom/Auto, 1 = Lite, 2 = Balance, 3 = Max.
     pub preset: u8,
+    /// Keep the Lite scene radius when individual quality options are edited.
+    pub nearby_scene_only: Option<bool>,
 }
 
 impl Default for SolariQuality {
@@ -733,11 +735,21 @@ impl Default for SolariQuality {
             rt_colored_glass: true,
             denoiser: 0,
             preset: 0,
+            nearby_scene_only: None,
         }
     }
 }
 
 impl SolariQuality {
+    pub fn uses_nearby_scene(self) -> bool {
+        self.nearby_scene_only.unwrap_or(self.preset == 1)
+    }
+
+    pub fn mark_custom(&mut self) {
+        self.nearby_scene_only = Some(self.uses_nearby_scene());
+        self.preset = 0;
+    }
+
     pub const SAMPLES: [u8; 5] = [0, 1, 2, 4, 8];
     pub const BOUNCES: [u8; 7] = [0, 1, 2, 3, 4, 5, 7];
     pub const RESTIR: [u8; 3] = [0, 1, 2];
@@ -747,6 +759,7 @@ impl SolariQuality {
 
     pub fn apply_preset(&mut self, pathtracing: bool, preset: u8) {
         self.preset = preset;
+        self.nearby_scene_only = Some(preset == 1);
         // Dla wybieralnego Raytracingu preset Max (3) to teraz „Path Tracing” jako wyznacznik mocy.
         // Dlatego (false,3) dostaje parametry dawnego (true,3): 8/8/5/192 — najcięższy.
         match (pathtracing, preset) {
@@ -754,10 +767,10 @@ impl SolariQuality {
                 self.primary = 1;
                 self.secondary = 1;
                 self.bounces = 2;
-                self.restir = 1;
+                self.restir = 2;
                 self.world_cache = 1;
                 self.gi_distance = 48;
-                self.denoiser = 2;
+                self.denoiser = 0;
                 self.rt_shadows = true;
                 // Szkło: kolorowe szkło i odbicia RT domyślnie włączone nawet w Lite — szkło ma być farbowane kolorem obramówki i odbijać
                 self.rt_reflections = true;
@@ -1097,7 +1110,21 @@ impl GameSettings {
         let mut settings = fs::read_to_string(p)
             .ok()
             .and_then(|s| serde_json::from_str::<Self>(&s).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| Self {
+                shaders_enabled: false,
+                lightweight_terrain: true,
+                shadows_enabled: false,
+                bloom_enabled: false,
+                post_process_preset: PostProcessPreset::Minimal,
+                rt_clouds_enabled: false,
+                rt_fx_bloom_enabled: false,
+                solari_rt: {
+                    let mut quality = SolariQuality::default();
+                    quality.apply_preset(false, 1);
+                    quality
+                },
+                ..Self::default()
+            });
         settings.render_distance = settings.render_distance.clamp(2, 32);
         settings.terrain_detail_distance = match settings.terrain_detail_distance {
             0 => 0,
@@ -1496,6 +1523,30 @@ mod tests {
     }
 
     #[test]
+    fn fresh_settings_start_with_lightweight_raster_and_solari() {
+        let absent = std::env::temp_dir().join(format!(
+            "pbc-fresh-settings-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let settings = GameSettings::load_or_default(absent);
+        assert_eq!(settings.render_engine_mode(), RenderEngineMode::Raster);
+        assert!(settings.lightweight_terrain);
+        assert_eq!(settings.active_shader_effects(), 0);
+        assert_eq!(settings.post_process_preset, PostProcessPreset::Minimal);
+        assert_eq!(settings.solari_rt.preset, 1);
+        assert_eq!(settings.solari_rt.restir, 2);
+        let mut quality = settings.solari_rt;
+        quality.mark_custom();
+        assert!(quality.uses_nearby_scene());
+        quality.apply_preset(false, 2);
+        assert!(!quality.uses_nearby_scene());
+    }
+
+    #[test]
     fn old_settings_keep_existing_render_quality_and_post_effects() {
         let settings: GameSettings =
             serde_json::from_str(r#"{"render_engine":"UltraPerformance"}"#).unwrap();
@@ -1614,8 +1665,7 @@ mod tests {
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Raytracing);
         // Entering RT must not silently enable upscaling.
         assert_eq!(s.fsr_mode_enum(), FsrMode::Off);
-        s.step_render_engine(true);
-        assert_eq!(s.render_engine_mode(), RenderEngineMode::Pathtracing);
+        // Pathtracing Overdrive is a preset within Solari RT.
         s.step_render_engine(true);
         assert_eq!(s.render_engine_mode(), RenderEngineMode::Raster);
 

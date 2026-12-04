@@ -24,6 +24,16 @@ use bevy::render::settings::{Backends, PowerPreference, RenderCreation, WgpuSett
 #[derive(Default)]
 pub struct FfxVulkanInitPlugin;
 
+fn unused_diagnostic_features() -> wgpu::Features {
+    // The performance monitor and benchmark use timestamps. Pipeline statistics
+    // add queries to render passes and readback work without feeding either UI.
+    if std::env::var("PBC_RENDER_PIPELINE_STATS").as_deref() == Ok("1") {
+        wgpu::Features::empty()
+    } else {
+        wgpu::Features::PIPELINE_STATISTICS_QUERY
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 impl Plugin for FfxVulkanInitPlugin {
     fn build(&self, _app: &mut App) {}
@@ -37,6 +47,7 @@ pub fn build_render_creation(
     let mut settings = WgpuSettings {
         backends: Some(chosen_backends),
         power_preference,
+        disabled_features: Some(unused_diagnostic_features()),
         ..default()
     };
     settings.features |= supported_bc_compression(chosen_backends, power_preference);
@@ -428,6 +439,7 @@ mod imp {
             let mut settings = WgpuSettings {
                 backends: Some(chosen_backends),
                 power_preference,
+                disabled_features: Some(super::unused_diagnostic_features()),
                 ..default()
             };
             settings.features |= supported_bc_compression(chosen_backends, power_preference);
@@ -499,6 +511,7 @@ mod imp {
                 limits = adapter.limits();
             }
             features |= options.features;
+            features.remove(super::unused_diagnostic_features());
 
             let device_descriptor = wgpu::DeviceDescriptor {
                 label: options.device_label.as_ref().map(AsRef::as_ref),
@@ -535,6 +548,7 @@ mod imp {
             let mut settings = WgpuSettings {
                 backends: Some(Backends::VULKAN),
                 power_preference,
+                disabled_features: Some(super::unused_diagnostic_features()),
                 ..default()
             };
             settings.features |=

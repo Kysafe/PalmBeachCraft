@@ -84,10 +84,14 @@ pub fn mouse_look(
         || inventory_ui.open
         || crate::item_debug::is_open(&item_debug)
     {
+        mouse_motion.clear();
         return;
     }
 
     let delta: Vec2 = mouse_motion.read().map(|event| event.delta).sum();
+    if delta == Vec2::ZERO {
+        return;
+    }
     player.yaw -= delta.x * 0.0025;
     player.pitch = (player.pitch - delta.y * 0.0025).clamp(-FRAC_PI_2 + 0.01, FRAC_PI_2 - 0.01);
     transform.rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.0);
@@ -420,7 +424,10 @@ pub fn move_player(
             (keys.pressed(KeyCode::Space) as i8 - keys.pressed(KeyCode::ShiftLeft) as i8) as f32;
         player.velocity.y = vertical * fly_speed;
         player.on_ground = false;
-        transform.translation += player.velocity * dt;
+        let displacement = player.velocity * dt;
+        if displacement != Vec3::ZERO {
+            transform.translation += displacement;
+        }
         return;
     }
 
@@ -509,7 +516,10 @@ pub fn move_player(
     }
     player.on_ground = landed && !in_water;
     player.velocity = resolved_velocity;
-    transform.translation = resolved_center + Vec3::Y * 0.9;
+    let translation = resolved_center + Vec3::Y * 0.9;
+    if transform.translation != translation {
+        transform.translation = translation;
+    }
 
     let horiz_dist = Vec2::new(
         resolved_center.x - body_center.x,

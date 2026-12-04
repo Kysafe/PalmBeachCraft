@@ -43,6 +43,9 @@ pub struct TorchRtLight;
 #[derive(Component)]
 pub struct RtBvhProxy;
 
+#[derive(Component)]
+pub(super) struct SyncedRtChunkMesh(AssetId<Mesh>);
+
 /// Invisible raster proxy, but a real emissive area light in Solari's TLAS.
 #[derive(Component)]
 pub(super) struct HeldRtEmitter;
@@ -166,11 +169,6 @@ pub fn solari_lighting_for(
     if quality.primary > 0 { lighting.primary_di_samples = u32::from(quality.primary.min(cap_samples)); }
     if quality.secondary > 0 { lighting.secondary_di_samples = u32::from(quality.secondary.min(cap_samples)); }
     if quality.bounces > 0 { lighting.max_bounces = u32::from(quality.bounces.min(cap_bounces)); }
-    match quality.restir {
-        1 => lighting.restir = true,
-        2 => lighting.restir = false,
-        _ => {}
-    }
     match quality.world_cache {
         1 => {
             lighting.confidence_weight_cap = 4.0;
@@ -229,7 +227,24 @@ pub fn solari_lighting_for(
         }
         _ => {}
     }
+    match quality.restir {
+        1 => lighting.restir = true,
+        2 => lighting.restir = false,
+        _ => {}
+    }
     lighting
+}
+
+pub(super) fn solari_quality_changed(a: &SolariLighting, b: &SolariLighting) -> bool {
+    a.restir != b.restir
+        || a.confidence_weight_cap != b.confidence_weight_cap
+        || a.primary_di_samples != b.primary_di_samples
+        || a.secondary_di_samples != b.secondary_di_samples
+        || a.max_bounces != b.max_bounces
+        || a.world_cache_max_temporal_samples != b.world_cache_max_temporal_samples
+        || a.world_cache_direct_light_sample_count != b.world_cache_direct_light_sample_count
+        || a.world_cache_max_gi_ray_distance != b.world_cache_max_gi_ray_distance
+        || a.world_cache_cell_updates_soft_target != b.world_cache_cell_updates_soft_target
 }
 
 fn build_rt_standard_material(source: &VoxelMaterial) -> StandardMaterial {
@@ -428,7 +443,7 @@ fn build_rt_materials(
 /// - Full Solari RT / PT modes (`RaytracingMesh3d` + deferred `StandardMaterial` + emissive area-light torches/lava)
 /// - Raster-invisible `RtBvhProxy` water children so glass/water surfaces can appear in BVH reflections
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn sync_chunks(
+pub(super) fn sync_chunks(
     mut commands: Commands,
     assets: Res<ChunkRenderAssets>,
     sources: Res<Assets<VoxelMaterial>>,
@@ -441,25 +456,22 @@ pub fn sync_chunks(
             &Mesh3d,
             &ChunkMesh,
             Option<&Children>,
-            Option<&ChunkRtSourceMesh>,
+            Option<&SyncedRtChunkMesh>,
+            Has<MeshMaterial3d<StandardMaterial>>,
         ),
-        Or<(Changed<Mesh3d>, Without<RaytracingMesh3d>)>,
+        Or<(Changed<Mesh3d>, Without<SyncedRtChunkMesh>, Without<MeshMaterial3d<StandardMaterial>>)>,
     >,
-    water_rt_chunks: Query<
-        (Entity, &ChunkRtSourceMesh, Option<&Children>),
-        (With<ChunkWaterMesh>, Changed<ChunkRtSourceMesh>),
-    >,
-    stale_solari_chunks: Query<Entity, (With<ChunkMesh>, With<RaytracingMesh3d>)>,
+    stale_solari_chunks: Query<Entity, (With<ChunkMesh>, With<MeshMaterial3d<StandardMaterial>>)>,
     torch_lights: Query<Entity, With<TorchRtLight>>,
     bvh_proxies: Query<Entity, With<RtBvhProxy>>,
-    mut proxy_meshes: Query<&mut RaytracingMesh3d, (With<RtBvhProxy>, Without<ChunkMesh>)>,
     world: Res<crate::WorldState>,
 ) {
+    let _cpu_span = crate::cpu_profile::span("solari.sync_chunks");
     if !super::rt_bvh_active() {
         for entity in &stale_solari_chunks {
             commands
                 .entity(entity)
-                .remove::<(RaytracingMesh3d, MeshMaterial3d<StandardMaterial>)>()
+                .remove::<(RaytracingMesh3d, MeshMaterial3d<StandardMaterial>, SyncedRtChunkMesh)>()
                 .insert(MeshMaterial3d(assets.material.clone()));
         }
         for proxy in &bvh_proxies {
@@ -471,12 +483,19 @@ pub fn sync_chunks(
         return;
     }
 
+    if cached.as_ref().is_some_and(|materials| materials.revision == assets.texture_layout_revision)
+        && solari_chunks.is_empty()
+    {
+        return;
+    }
+
     let Some(source) = sources.get(&assets.material) else {
         return;
     };
 
-    let rt_mats = match cached.as_deref_mut() {
-        Some(rt_mats) if rt_mats.revision == assets.texture_layout_revision => rt_mats.clone(),
+    let uncached;
+    let rt_mats: &RtMaterials = match cached.as_deref_mut() {
+        Some(rt_mats) if rt_mats.revision == assets.texture_layout_revision => rt_mats,
         Some(rt_mats) => {
             if let Some(mut m) = materials.get_mut(&rt_mats.solari_deferred) {
                 *m = build_rt_standard_material(source);
@@ -489,7 +508,7 @@ pub fn sync_chunks(
             rt_mats.glow_meshes =
                 build_glow_meshes(assets.texture_layout.as_ref(), &mut meshes);
             rt_mats.revision = assets.texture_layout_revision;
-            rt_mats.clone()
+            rt_mats
         }
         None => {
             let mut built = build_rt_materials(
@@ -500,25 +519,27 @@ pub fn sync_chunks(
             );
             built.revision = assets.texture_layout_revision;
             commands.insert_resource(built.clone());
-            built
+            uncached = built;
+            &uncached
         }
     };
 
     if super::rt_active() {
-        for (entity, mesh, chunk, children, rt_src) in &solari_chunks {
-            // Prefer the transparent-filtered BLAS proxy when the chunk has
-            // one so glass does not block sun shadows or GI rays; otherwise the
-            // raster mesh is already the full geometry.
-            let blas = rt_src
-                .map(|src| src.0.clone())
-                .unwrap_or_else(|| mesh.0.clone());
-            commands
-                .entity(entity)
-                .remove::<MeshMaterial3d<VoxelMaterial>>()
-                .insert((
-                    MeshMaterial3d(rt_mats.solari_deferred.clone()),
-                    RaytracingMesh3d(blas),
-                ));
+        for (entity, mesh, chunk, children, synced, has_rt_material) in &solari_chunks {
+            // Bevy also marks Mesh3d changed when its material is re-extracted.
+            // Chunk rebuilds replace the mesh asset, so its ID tells us whether
+            // the geometry actually changed and emitters need rescanning.
+            let mesh_id = mesh.0.id();
+            if has_rt_material && synced.is_some_and(|synced| synced.0 == mesh_id) {
+                continue;
+            }
+            let mut chunk_entity = commands.entity(entity);
+            if !has_rt_material {
+                chunk_entity
+                    .remove::<MeshMaterial3d<VoxelMaterial>>()
+                    .insert(MeshMaterial3d(rt_mats.solari_deferred.clone()));
+            }
+            chunk_entity.insert(SyncedRtChunkMesh(mesh_id));
 
             if let Some(children) = children {
                 for child in children.iter() {
@@ -530,7 +551,8 @@ pub fn sync_chunks(
 
             if let Some(data) = world.0.loaded.get(&(chunk.cx, chunk.cz)) {
                 let mut count = 0usize;
-                'scan: for y in 0..crate::world::H as i32 {
+                let top = data.max_nonair_y.min(crate::world::H - 1) as i32;
+                'scan: for y in 0..=top {
                     for z in 0..crate::world::D as i32 {
                         for x in 0..crate::world::W as i32 {
                             let block = data.get(x, y, z);
@@ -540,7 +562,6 @@ pub fn sync_chunks(
                                     // the render world (and allocates the mesh) so Solari can
                                     // register the emissive box as a light source.
                                     Mesh3d(rt_mats.torch_emitter_mesh.clone()),
-                                    RaytracingMesh3d(rt_mats.torch_emitter_mesh.clone()),
                                     MeshMaterial3d(rt_mats.torch_emitter_mat.clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
@@ -559,7 +580,6 @@ pub fn sync_chunks(
                                     // See the torch branch: Mesh3d syncs the emitter so
                                     // Solari can register it as an emissive light.
                                     Mesh3d(rt_mats.lava_emitter_mesh.clone()),
-                                    RaytracingMesh3d(rt_mats.lava_emitter_mesh.clone()),
                                     MeshMaterial3d(rt_mats.lava_emitter_mat.clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
@@ -580,8 +600,7 @@ pub fn sync_chunks(
                                     .expect("glowing generated blocks have a prepared mesh")
                                     .clone();
                                 commands.spawn((
-                                    Mesh3d(mesh.clone()),
-                                    RaytracingMesh3d(mesh),
+                                    Mesh3d(mesh),
                                     MeshMaterial3d(rt_mats.glow_mats[style].clone()),
                                     Transform::from_xyz(
                                         x as f32 + 0.5,
@@ -605,37 +624,107 @@ pub fn sync_chunks(
         for entity in &stale_solari_chunks {
             commands
                 .entity(entity)
-                .remove::<(RaytracingMesh3d, MeshMaterial3d<StandardMaterial>)>()
+                .remove::<(RaytracingMesh3d, MeshMaterial3d<StandardMaterial>, SyncedRtChunkMesh)>()
                 .insert(MeshMaterial3d(assets.material.clone()));
         }
         for light in &torch_lights {
             commands.entity(light).despawn();
         }
     }
+}
 
-    // Water BVH proxies for hardware ray-traced water reflections & underwater aqua shadow tinting
-    for (entity, rt_src, children) in &water_rt_chunks {
-        let mut updated_existing = false;
-        if let Some(children) = children {
-            for child in children.iter() {
-                if let Ok(mut rt_mesh) = proxy_meshes.get_mut(child) {
-                    if !updated_existing {
-                        rt_mesh.0 = rt_src.0.clone();
-                        updated_existing = true;
-                    } else {
-                        commands.entity(child).despawn();
-                    }
-                }
+const LITE_RT_RADIUS: i32 = 4;
+
+fn lite_rt_chunk_visible(origin: IVec2, chunk: IVec2, registered: bool) -> bool {
+    let delta = chunk - origin;
+    // Keep an extra chunk until it leaves the scene so crossing a boundary
+    // does not immediately evict and reinsert the same group of instances.
+    let radius = LITE_RT_RADIUS + i32::from(registered);
+    delta.length_squared() <= radius * radius
+}
+
+fn sync_rt_instance(
+    commands: &mut Commands,
+    entity: Entity,
+    existing: Option<&RaytracingMesh3d>,
+    mesh: Option<&Handle<Mesh>>,
+) {
+    if existing.map(|instance| &instance.0) == mesh {
+        return;
+    }
+    if let Some(mesh) = mesh {
+        commands.entity(entity).insert(RaytracingMesh3d(mesh.clone()));
+    } else {
+        commands.entity(entity).remove::<RaytracingMesh3d>();
+    }
+}
+
+pub(super) fn sync_rt_scene(
+    mut commands: Commands,
+    settings: Res<crate::RuntimeSettings>,
+    session: Res<crate::GameSession>,
+    player: Query<&Transform, With<crate::player::Player>>,
+    materials: Option<Res<RtMaterials>>,
+    terrain: Query<(
+        Entity, &ChunkMesh, &Mesh3d, Option<&ChunkRtSourceMesh>, Option<&RaytracingMesh3d>,
+    ), With<MeshMaterial3d<StandardMaterial>>>,
+    emitters: Query<(Entity, &ChildOf, &Mesh3d, Option<&RaytracingMesh3d>), With<TorchRtLight>>,
+    water: Query<(Entity, &ChunkWaterMesh, Option<&ChunkRtSourceMesh>, Option<&Children>)>,
+    water_proxies: Query<&RaytracingMesh3d, With<RtBvhProxy>>,
+) {
+    let _cpu_span = crate::cpu_profile::span("solari.sync_rt_scene");
+    if !super::rt_active() {
+        return;
+    }
+    let Some(materials) = materials else { return };
+    let quality = settings.0.solari_quality(super::active_mode());
+    let center = if quality.uses_nearby_scene() && session.screen == crate::AppScreen::Playing {
+        player.single().ok().map(|p| {
+            let position = p.translation;
+            Vec2::new(position.x / crate::world::W as f32, position.z / crate::world::D as f32)
+                .floor()
+                .as_ivec2()
+        })
+    } else {
+        None
+    };
+    let in_scene = |cx, cz, registered| {
+        center.is_none_or(|origin| lite_rt_chunk_visible(origin, IVec2::new(cx, cz), registered))
+    };
+
+    for (entity, chunk, visible, proxy, existing) in &terrain {
+        let mesh = in_scene(chunk.cx, chunk.cz, existing.is_some())
+            .then(|| proxy.map_or(&visible.0, |source| &source.0));
+        sync_rt_instance(&mut commands, entity, existing, mesh);
+    }
+    for (entity, parent, mesh, existing) in &emitters {
+        let included = terrain.get(parent.parent()).is_ok_and(|(_, chunk, _, _, current)| {
+            in_scene(chunk.cx, chunk.cz, current.is_some())
+        });
+        sync_rt_instance(&mut commands, entity, existing, included.then_some(&mesh.0));
+    }
+    for (entity, chunk, source, children) in &water {
+        let existing = children.into_iter().flatten().find_map(|child| {
+            water_proxies.get(*child).ok().map(|mesh| (*child, mesh))
+        });
+        let source = source.filter(|_| {
+            quality.rt_reflections && in_scene(chunk.cx, chunk.cz, existing.is_some())
+        });
+        match (existing, source) {
+            (Some((child, existing)), Some(source)) => {
+                sync_rt_instance(&mut commands, child, Some(existing), Some(&source.0));
             }
-        }
-        if !updated_existing {
-            commands.spawn((
-                RtBvhProxy,
-                RaytracingMesh3d(rt_src.0.clone()),
-                MeshMaterial3d(rt_mats.bvh_water_proxy.clone()),
-                Transform::IDENTITY,
-                ChildOf(entity),
-            ));
+            (Some((child, _)), None) => commands.entity(child).despawn(),
+            (None, Some(source)) => {
+                commands.spawn((
+                    RtBvhProxy,
+                    RaytracingMesh3d(source.0.clone()),
+                    MeshMaterial3d(materials.bvh_water_proxy.clone()),
+                    Transform::IDENTITY,
+                    ChildOf(entity),
+                ));
+            }
+            (None, None) => {}
         }
     }
 }
@@ -672,21 +761,28 @@ pub fn reset_camera_history(
     *last_world = world;
 }
 
-/// Solari samples the environment on ray misses, so this controls actual
-/// indirect sky light rather than applying a screen-space brightness lift.
-const SKY_ENV_INTENSITY_PER_LUX: f32 = 0.85;
+fn sky_daylight(sun_factor: f32) -> f32 {
+    // The day cycle puts sunrise and sunset at 0.5. Diffuse twilight starts
+    // below the horizon and fades smoothly into the daytime sky.
+    let t = ((sun_factor - 0.30) / 0.70).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
-fn sky_environment_intensity(key_lux: f32, sun_factor: f32, storm: f32, lightning: f32, ambient: f32) -> f32 {
-    // The directional light is already dimmed by the weather system. Avoid
-    // applying a second heavy storm penalty to GI, but retain overcast contrast.
-    let day = sun_factor.clamp(0.0, 1.0);
-    // A modest daytime-only lift keeps tree shade readable without making
-    // moonlit nights or enclosed spaces artificially bright.
-    let sky_fill = (key_lux.max(0.0) * (SKY_ENV_INTENSITY_PER_LUX + day * 0.15)
-        + day * 300.0)
-        * (1.0 - storm.clamp(0.0, 1.0) * 0.35);
-    (sky_fill * ambient.clamp(0.0, 2.0) + lightning.clamp(0.0, 1.0) * 1800.0)
-        .clamp(0.0, 11000.0)
+fn sky_environment_intensity(
+    daylight: f32,
+    in_menu: bool,
+    storm: f32,
+    lightning: f32,
+    ambient: f32,
+) -> f32 {
+    // Sky radiance outlasts direct sunlight near the horizon and varies with
+    // cloud cover independently of the attenuation applied to the sun.
+    let sky_fill = if in_menu {
+        200.0
+    } else {
+        (80.0 + 12_000.0 * daylight) * (1.0 - storm * 0.45)
+    };
+    sky_fill * ambient + lightning * 1800.0
 }
 
 /// Keeps a hemispherical sky-gradient `EnvironmentMapLight` on the Solari
@@ -701,7 +797,6 @@ pub fn update_sky_environment_light(
     session: Res<crate::GameSession>,
     weather: Res<crate::weather::WeatherState>,
     settings: Res<crate::RuntimeSettings>,
-    lights: Query<&DirectionalLight>,
     solari_cameras: Query<Entity, (With<Camera3d>, With<SolariLighting>)>,
     env_cameras: Query<Entity, (With<Camera3d>, With<EnvironmentMapLight>)>,
     mut last_refresh: Local<Option<(f32, bool, f32, f32, f32, f32)>>,
@@ -747,6 +842,7 @@ pub fn update_sky_environment_light(
     }
     *last_refresh = Some((sun_factor, in_menu, now, storm, lightning, ambient));
 
+    let daylight = sky_daylight(sun_factor);
     let (horizon, zenith) = crate::sky::sky_colors(sun_factor);
     let (horizon, zenith) = if in_menu {
         (Color::srgb(0.20, 0.28, 0.46), Color::srgb(0.10, 0.18, 0.42))
@@ -755,10 +851,13 @@ pub fn update_sky_environment_light(
     };
     let h_lin = horizon.to_linear();
     let z_lin = zenith.to_linear();
-    // Burza przyciemnia mapę otoczenia, z której Solari zbiera GI.
+    // Use a softer, less saturated sky for bounce light than for the visible sky.
+    let fill_mix = daylight.sqrt();
     let mut h = Vec3::new(h_lin.red, h_lin.green, h_lin.blue)
+        .lerp(Vec3::new(0.45, 0.54, 0.66), fill_mix * 0.35)
         .lerp(Vec3::new(0.105, 0.125, 0.16), storm * 0.72);
     let mut z = Vec3::new(z_lin.red, z_lin.green, z_lin.blue)
+        .lerp(Vec3::new(0.34, 0.44, 0.59), fill_mix * 0.65)
         .lerp(Vec3::new(0.075, 0.09, 0.12), storm * 0.80);
     h += Vec3::new(0.35, 0.40, 0.55) * lightning;
     z += Vec3::new(0.25, 0.30, 0.50) * lightning;
@@ -768,8 +867,7 @@ pub fn update_sky_environment_light(
     // ambient term: Solari still traces visibility before reaching this map.
     let ground = Color::linear_rgb(h.x * 0.42, h.y * 0.42, h.z * 0.46);
 
-    let key_illuminance = lights.iter().map(|l| l.illuminance).fold(0.0_f32, f32::max);
-    let intensity = sky_environment_intensity(key_illuminance, sun_factor, storm, lightning, ambient);
+    let intensity = sky_environment_intensity(daylight, in_menu, storm, lightning, ambient);
 
     let env = EnvironmentMapLight::hemispherical_gradient(&mut images, zenith, horizon, ground)
         .with_intensity(intensity);
@@ -787,20 +885,53 @@ fn torch_rt_emitter_is_above_torch_geometry() {
 }
 
 #[cfg(test)]
+mod scene_budget_tests {
+    use super::*;
+
+    #[test]
+    fn lite_scene_budget_keeps_nearby_chunks_and_has_hysteresis() {
+        let origin = IVec2::new(-8, 12);
+        assert!(lite_rt_chunk_visible(origin, origin + IVec2::new(4, 0), false));
+        assert!(!lite_rt_chunk_visible(origin, origin + IVec2::new(5, 0), false));
+        assert!(lite_rt_chunk_visible(origin, origin + IVec2::new(5, 0), true));
+        assert!(!lite_rt_chunk_visible(origin, origin + IVec2::new(4, 4), true));
+    }
+
+    #[test]
+    fn camera_detects_lighting_changes_independent_of_sample_counts() {
+        let mut quality = crate::settings::SolariQuality::default();
+        quality.apply_preset(false, 1);
+        let original = solari_lighting_for(RenderEngineMode::Raytracing, quality);
+        quality.gi_distance = 96;
+        let updated = solari_lighting_for(RenderEngineMode::Raytracing, quality);
+        assert_eq!(original.max_bounces, updated.max_bounces);
+        assert!(solari_quality_changed(&original, &updated));
+        let mut same_settings = updated.clone();
+        same_settings.reset = !same_settings.reset;
+        assert!(!solari_quality_changed(&updated, &same_settings));
+
+        quality.denoiser = 2;
+        quality.restir = 2;
+        assert!(!solari_lighting_for(RenderEngineMode::Raytracing, quality).restir);
+    }
+}
+
+#[cfg(test)]
 mod sky_fill_tests {
-    use super::{sky_environment_intensity, SKY_ENV_INTENSITY_PER_LUX};
+    use super::{sky_daylight, sky_environment_intensity};
 
     #[test]
     fn sky_fill_is_brighter_by_day_but_preserves_weather_and_night() {
-        let clear = sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 1.0);
-        let storm = sky_environment_intensity(8000.0 * (1.0 - 0.85 * 0.78), 1.0, 0.85, 0.0, 1.0);
-        let night = sky_environment_intensity(95.0, 0.0, 0.0, 0.0, 1.0);
-        assert!(clear > 8000.0);
-        assert!((night - 95.0 * SKY_ENV_INTENSITY_PER_LUX).abs() < 0.001);
-        assert!(clear < 11000.0);
+        let clear = sky_environment_intensity(sky_daylight(1.0), false, 0.0, 0.0, 1.0);
+        let storm = sky_environment_intensity(sky_daylight(1.0), false, 1.0, 0.0, 1.0);
+        let sunset = sky_environment_intensity(sky_daylight(0.5), false, 0.0, 0.0, 1.0);
+        let night = sky_environment_intensity(sky_daylight(0.04), false, 0.0, 0.0, 1.0);
+        assert!(clear > 11_000.0);
         assert!(storm < clear * 0.6);
-        assert!(night < clear * 0.05);
-        assert_eq!(sky_environment_intensity(8000.0, 1.0, 0.0, 0.0, 0.0), 0.0);
-        assert!(sky_environment_intensity(8000.0, 1.0, 0.0, 1.0, 1.0) > clear);
+        assert!(sunset > 1500.0 && sunset < storm);
+        assert!(night < sunset * 0.05);
+        assert_eq!(sky_environment_intensity(1.0, false, 0.0, 0.0, 0.0), 0.0);
+        assert_eq!(sky_environment_intensity(1.0, false, 0.0, 0.0, 2.0), clear * 2.0);
+        assert!(sky_environment_intensity(1.0, false, 0.0, 1.0, 1.0) > clear);
     }
 }

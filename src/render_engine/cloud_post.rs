@@ -8,6 +8,7 @@ use bevy::{
     },
     prelude::*,
     render::{
+        diagnostic::RecordDiagnostics as _,
         extract_component::{
             ComponentUniforms, DynamicUniformIndex, ExtractComponentPlugin, UniformComponentPlugin,
         },
@@ -213,12 +214,11 @@ fn prepare(
 ) {
     for (entity, view, settings, prepass, existing) in &views {
         let rt_clouds = settings.rt_cloud_quality.z > 0.5;
-        let rt_mode = settings.rt_mode != 0;
+        let rt_puddles = settings.rt_mode != 0 && settings.wetness > 0.01;
         let raster_clouds = settings.effects & crate::settings::ShaderEffect::Clouds.bit() != 0
             && settings.profile_level >= 1;
-        // W RT pass zostaje nawet przy wyłączonych chmurach: composite rysuje
-        // screen-space kałuże i odbicia na mokrym terenie.
-        if (!rt_clouds && !raster_clouds && !rt_mode && settings.classic_clouds == 0)
+        // The composite is also used for puddles on wet terrain in RT.
+        if (!rt_clouds && !raster_clouds && !rt_puddles && settings.classic_clouds == 0)
             || prepass.depth_only_view().is_none() {
             commands.entity(entity).remove::<CloudTarget>();
             continue;
@@ -504,6 +504,8 @@ fn draw_pass(
             })
         })
         .collect::<Vec<_>>();
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -514,10 +516,12 @@ fn draw_pass(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    let timing = diagnostics.time_span(&mut pass, label);
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, shared, offsets);
     if let Some(images) = images {
         pass.set_bind_group(1, images, &[]);
     }
     pass.draw(0..3, 0..1);
+    timing.end(&mut pass);
 }
